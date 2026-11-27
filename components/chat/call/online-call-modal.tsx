@@ -16,8 +16,10 @@ import {
   Minimize2,
   ShieldCheck,
   Radio,
+  Activity,
 } from 'lucide-react';
 import { Avatar } from '@/components/ui/avatar';
+import { WebRtcDiagnosticsOverlay } from '@/components/chat/call/webrtc-diagnostics-overlay';
 import { generateConversationSafetyFingerprint } from '@/lib/crypto/e2ee-service';
 import {
   RTC_ICE_SERVERS,
@@ -73,16 +75,21 @@ export function OnlineCallModal({
   const [isSpeakerOn, setIsSpeakerOn] = React.useState(true);
   const [isMinimized, setIsMinimized] = React.useState(false);
   const [hasRemoteVideo, setHasRemoteVideo] = React.useState(false);
+  const [hasLocalVideo, setHasLocalVideo] = React.useState(false);
   const [elapsedSeconds, setElapsedSeconds] = React.useState(0);
   const [safetyEmojis, setSafetyEmojis] = React.useState<string[]>(['🔒', '⚡', '🛡️', '✨']);
   const [micLevel, setMicLevel] = React.useState(18);
+  const [streamRevision, setStreamRevision] = React.useState(0);
+  const [showDiagnostics, setShowDiagnostics] = React.useState(false);
 
   const localVideoRef = React.useRef<HTMLVideoElement | null>(null);
   const remoteVideoRef = React.useRef<HTMLVideoElement | null>(null);
   const remoteAudioRef = React.useRef<HTMLAudioElement | null>(null);
 
   const localStreamRef = React.useRef<MediaStream | null>(null);
-  const remoteStreamRef = React.useRef<MediaStream | null>(null);
+  const visualizerStreamRef = React.useRef<MediaStream | null>(null);
+  const remoteAudioStreamRef = React.useRef<MediaStream | null>(null);
+  const remoteVideoStreamRef = React.useRef<MediaStream | null>(null);
   const screenStreamRef = React.useRef<MediaStream | null>(null);
   const peerConnectionRef = React.useRef<RTCPeerConnection | null>(null);
   const addedIceCandidatesRef = React.useRef<Set<string>>(new Set());
@@ -97,9 +104,27 @@ export function OnlineCallModal({
   const participantsKey = participants.join(',');
   const onCloseRef = React.useRef(onClose);
 
+  // Store latest non-structural metadata in a ref so parent re-renders never tear down the active RTCPeerConnection
+  const callMetaRef = React.useRef({
+    currentUserName,
+    currentUserAvatar,
+    participantsKey,
+    incomingSession,
+    title,
+    isSpeakerOn,
+  });
+
   React.useEffect(() => {
     onCloseRef.current = onClose;
-  }, [onClose]);
+    callMetaRef.current = {
+      currentUserName,
+      currentUserAvatar,
+      participantsKey,
+      incomingSession,
+      title,
+      isSpeakerOn,
+    };
+  }, [onClose, currentUserName, currentUserAvatar, participantsKey, incomingSession, title, isSpeakerOn]);
 
   // Load E2EE verification emojis for call verification header
   React.useEffect(() => {
@@ -122,6 +147,30 @@ export function OnlineCallModal({
     };
   }, [open, conversationId]);
 
+  const bindAndPlayMedia = React.useCallback(
+    (el: HTMLMediaElement | null, stream: MediaStream | null, muted: boolean) => {
+      if (!el || !stream || stream.getTracks().length === 0) return;
+      try {
+        if (el.srcObject !== stream) {
+          el.srcObject = stream;
+        }
+        el.muted = muted;
+        if (!muted) {
+          el.volume = 1.0;
+        }
+        if (el.paused) {
+          const playPromise = el.play();
+          if (playPromise && typeof playPromise.catch === 'function') {
+            playPromise.catch(() => {});
+          }
+        }
+      } catch {
+        // Ignore transient DOM media binding error
+      }
+    },
+    []
+  );
+
   const stopAllStreams = React.useCallback(() => {
     if (analyserFrameRef.current !== null) {
       window.cancelAnimationFrame(analyserFrameRef.current);
@@ -131,10 +180,15 @@ export function OnlineCallModal({
       audioCtxRef.current.close().catch(() => {});
       audioCtxRef.current = null;
     }
+    if (visualizerStreamRef.current) {
+      visualizerStreamRef.current.getTracks().forEach((t) => t.stop());
+      visualizerStreamRef.current = null;
+    }
     if (peerConnectionRef.current) {
       try {
         peerConnectionRef.current.ontrack = null;
         peerConnectionRef.current.onicecandidate = null;
+        peerConnectionRef.current.oniceconnectionstatechange = null;
         peerConnectionRef.current.close();
       } catch {
         // Ignore close errors
@@ -149,7 +203,8 @@ export function OnlineCallModal({
       screenStreamRef.current.getTracks().forEach((t) => t.stop());
       screenStreamRef.current = null;
     }
-    remoteStreamRef.current = null;
+    remoteAudioStreamRef.current = null;
+    remoteVideoStreamRef.current = null;
     remoteDescSetRef.current = false;
     addedIceCandidatesRef.current.clear();
     pendingIceCandidatesRef.current = [];
@@ -157,11 +212,17 @@ export function OnlineCallModal({
 
   const attachVoiceActivityMeter = React.useCallback((stream: MediaStream) => {
     try {
+      const audioTrack = stream.getAudioTracks()[0];
+      if (!audioTrack) return;
+      // Clone track for WebAudio visualizer so Android Chrome AudioContext never hijacks the WebRTC mic track
+      const clonedStream = new MediaStream([audioTrack.clone()]);
+      visualizerStreamRef.current = clonedStream;
+
       const AudioCtx =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       const ctx = new AudioCtx();
-      const source = ctx.createMediaStreamSource(stream);
+      const source = ctx.createMediaStreamSource(clonedStream);
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 64;
       source.connect(analyser);
@@ -194,10 +255,32 @@ export function OnlineCallModal({
     closedByRemoteRef.current = false;
     elapsedRef.current = 0;
 
-    const callId = incomingSession?.callId || buildCallDocId(conversationId);
+    const meta = callMetaRef.current;
+    const callId = meta.incomingSession?.callId || buildCallDocId(conversationId);
     activeCallIdRef.current = callId;
     let unsubscribeSignaling: (() => void) | null = null;
-    const participantsList = participantsKey ? participantsKey.split(',').filter(Boolean) : [];
+
+    const waitForInitialIceGathering = (pc: RTCPeerConnection, timeoutMs = 850): Promise<void> => {
+      if (pc.iceGatheringState === 'complete') {
+        return Promise.resolve();
+      }
+      return new Promise<void>((resolve) => {
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          pc.removeEventListener('icegatheringstatechange', onStateChange);
+          resolve();
+        };
+        const onStateChange = () => {
+          if (pc.iceGatheringState === 'complete') {
+            finish();
+          }
+        };
+        pc.addEventListener('icegatheringstatechange', onStateChange);
+        window.setTimeout(finish, timeoutMs);
+      });
+    };
 
     const setupCall = async () => {
       await Promise.resolve();
@@ -207,6 +290,7 @@ export function OnlineCallModal({
       setIsVideoEnabled(mode === 'video');
       setIsScreenSharing(false);
       setHasRemoteVideo(false);
+      setHasLocalVideo(false);
       setElapsedSeconds(0);
 
       // 1. Acquire local camera/microphone with graceful fallback
@@ -230,8 +314,27 @@ export function OnlineCallModal({
       } catch {
         if (mode === 'video') {
           try {
-            localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
-            setIsVideoEnabled(false);
+            localStream = await navigator.mediaDevices.getUserMedia({
+              audio: true,
+              video: true,
+            });
+          } catch {
+            try {
+              localStream = await navigator.mediaDevices.getUserMedia({
+                audio: true,
+                video: false,
+              });
+              setIsVideoEnabled(false);
+            } catch {
+              localStream = null;
+            }
+          }
+        } else {
+          try {
+            localStream = await navigator.mediaDevices.getUserMedia({
+              audio: true,
+              video: false,
+            });
           } catch {
             localStream = null;
           }
@@ -245,53 +348,152 @@ export function OnlineCallModal({
 
       if (localStream) {
         localStreamRef.current = localStream;
-        if (localVideoRef.current && mode === 'video') {
-          localVideoRef.current.srcObject = localStream;
+        const hasVid = localStream.getVideoTracks().length > 0;
+        setHasLocalVideo(hasVid);
+        if (hasVid) {
+          bindAndPlayMedia(localVideoRef.current, localStream, true);
         }
         attachVoiceActivityMeter(localStream);
+        setStreamRevision((n) => n + 1);
       }
 
-      // 2. Initialize RTCPeerConnection
-      const pc = new RTCPeerConnection({ iceServers: RTC_ICE_SERVERS });
+      // 2. Initialize RTCPeerConnection with STUN + TURN servers
+      const pc = new RTCPeerConnection({
+        iceServers: RTC_ICE_SERVERS,
+        iceCandidatePoolSize: 4,
+      });
       peerConnectionRef.current = pc;
 
-      const remoteMediaStream = new MediaStream();
-      remoteStreamRef.current = remoteMediaStream;
+      const remoteTracksMap = new Map<string, MediaStreamTrack>();
+      let isSignalingDocReady = false;
+      const localCandidatesBuffer: string[] = [];
+
+      const syncRemoteTracksToDom = () => {
+        if (cancelled) return;
+        const activeTracks = Array.from(remoteTracksMap.values()).filter(
+          (t) => t.readyState !== 'ended'
+        );
+        if (activeTracks.length === 0) return;
+
+        const audioTracks = activeTracks.filter((t) => t.kind === 'audio');
+        const videoTracks = activeTracks.filter((t) => t.kind === 'video');
+
+        if (audioTracks.length > 0) {
+          const currentAudioIds = (remoteAudioStreamRef.current?.getTracks() || [])
+            .map((t) => t.id)
+            .sort()
+            .join(',');
+          const nextAudioIds = audioTracks
+            .map((t) => t.id)
+            .sort()
+            .join(',');
+          if (!remoteAudioStreamRef.current || currentAudioIds !== nextAudioIds) {
+            remoteAudioStreamRef.current = new MediaStream(audioTracks);
+          }
+          bindAndPlayMedia(
+            remoteAudioRef.current,
+            remoteAudioStreamRef.current,
+            !callMetaRef.current.isSpeakerOn
+          );
+        }
+
+        if (videoTracks.length > 0) {
+          const currentVideoIds = (remoteVideoStreamRef.current?.getTracks() || [])
+            .map((t) => t.id)
+            .sort()
+            .join(',');
+          const nextVideoIds = videoTracks
+            .map((t) => t.id)
+            .sort()
+            .join(',');
+          if (!remoteVideoStreamRef.current || currentVideoIds !== nextVideoIds) {
+            remoteVideoStreamRef.current = new MediaStream(videoTracks);
+          }
+          // Remote video element stays muted=true so mobile autoplay never blocks video decoding;
+          // voice audio is played cleanly through remoteAudioRef
+          bindAndPlayMedia(remoteVideoRef.current, remoteVideoStreamRef.current, true);
+
+          if (videoTracks.some((t) => t.readyState === 'live' && !t.muted)) {
+            setHasRemoteVideo(true);
+          }
+        }
+
+        setStreamRevision((n) => n + 1);
+      };
 
       pc.ontrack = (event) => {
-        const incomingTracks = event.streams?.[0]?.getTracks() || [event.track];
+        const incomingTracks =
+          event.streams && event.streams[0]
+            ? event.streams[0].getTracks()
+            : [event.track];
+
         incomingTracks.forEach((track) => {
-          if (!remoteMediaStream.getTracks().some((t) => t.id === track.id)) {
-            remoteMediaStream.addTrack(track);
-          }
-          if (track.kind === 'video') {
-            setHasRemoteVideo(true);
-            track.onended = () => setHasRemoteVideo(false);
-          }
+          remoteTracksMap.set(track.id, track);
+          track.onunmute = () => {
+            if (track.kind === 'video') {
+              setHasRemoteVideo(true);
+            }
+            syncRemoteTracksToDom();
+          };
+          track.onended = () => {
+            remoteTracksMap.delete(track.id);
+            const stillHasVideo = Array.from(remoteTracksMap.values()).some(
+              (t) => t.kind === 'video' && t.readyState === 'live'
+            );
+            setHasRemoteVideo(stillHasVideo);
+            syncRemoteTracksToDom();
+          };
         });
 
-        if (remoteVideoRef.current) {
-          remoteVideoRef.current.srcObject = remoteMediaStream;
-        }
-        if (remoteAudioRef.current) {
-          remoteAudioRef.current.srcObject = remoteMediaStream;
+        syncRemoteTracksToDom();
+      };
+
+      pc.oniceconnectionstatechange = () => {
+        if (cancelled) return;
+        const state = pc.iceConnectionState;
+        if (state === 'connected' || state === 'completed') {
+          setCallState('connected');
+          syncRemoteTracksToDom();
         }
       };
 
       pc.onicecandidate = (event) => {
-        if (event.candidate) {
-          void addCallIceCandidate({
-            callId,
-            role,
-            candidateJson: JSON.stringify(event.candidate.toJSON()),
-          });
+        if (!event.candidate || cancelled) return;
+        const candidateJson = JSON.stringify(event.candidate.toJSON());
+        if (!isSignalingDocReady) {
+          localCandidatesBuffer.push(candidateJson);
+          return;
         }
+        void addCallIceCandidate({
+          callId,
+          role,
+          candidateJson,
+        });
       };
 
-      if (localStream) {
-        localStream.getTracks().forEach((track) => {
-          pc.addTrack(track, localStream!);
-        });
+      // Add local media tracks (or fallback recvonly transceivers so 1-way camera/mic still receives remote media)
+      const addedAudio =
+        localStream &&
+        localStream.getAudioTracks().length > 0 &&
+        localStream.getAudioTracks().map((track) => pc.addTrack(track, localStream!));
+      if (!addedAudio || addedAudio.length === 0) {
+        try {
+          pc.addTransceiver('audio', { direction: 'recvonly' });
+        } catch {
+          // Ignore if unsupported
+        }
+      }
+
+      const addedVideo =
+        localStream &&
+        localStream.getVideoTracks().length > 0 &&
+        localStream.getVideoTracks().map((track) => pc.addTrack(track, localStream!));
+      if (mode === 'video' && (!addedVideo || addedVideo.length === 0)) {
+        try {
+          pc.addTransceiver('video', { direction: 'recvonly' });
+        } catch {
+          // Ignore if unsupported
+        }
       }
 
       const flushPendingIceCandidates = async () => {
@@ -313,7 +515,7 @@ export function OnlineCallModal({
           addedIceCandidatesRef.current.add(rawJson);
           try {
             const parsed = JSON.parse(rawJson) as RTCIceCandidateInit;
-            if (remoteDescSetRef.current) {
+            if (remoteDescSetRef.current && pc.remoteDescription) {
               await pc.addIceCandidate(new RTCIceCandidate(parsed));
             } else {
               pendingIceCandidatesRef.current.push(parsed);
@@ -324,51 +526,87 @@ export function OnlineCallModal({
         }
       };
 
+      const flushBufferedLocalCandidates = async () => {
+        isSignalingDocReady = true;
+        const buffered = [...localCandidatesBuffer];
+        localCandidatesBuffer.length = 0;
+        for (const candidateJson of buffered) {
+          await addCallIceCandidate({
+            callId,
+            role,
+            candidateJson,
+          });
+        }
+      };
+
       // 3. Branch by Role: Caller creates Offer & rings Receiver; Receiver answers Offer
+      const latestMeta = callMetaRef.current;
+      const participantsList = latestMeta.participantsKey
+        ? latestMeta.participantsKey.split(',').filter(Boolean)
+        : [];
+
       if (role === 'caller') {
         try {
-          const offer = await pc.createOffer({
-            offerToReceiveAudio: true,
-            offerToReceiveVideo: mode === 'video',
-          });
+          const offer = await pc.createOffer();
           await pc.setLocalDescription(offer);
+          // Wait up to 850ms so initial host + STUN candidates are embedded directly in localDescription SDP
+          await waitForInitialIceGathering(pc, 850);
+
+          if (cancelled) return;
+          const finalOffer = pc.localDescription || offer;
+          const initialCandidates = [...localCandidatesBuffer];
+          localCandidatesBuffer.length = 0;
 
           if (currentUserId && participantsList.length >= 2) {
             await initiateOutgoingCallSession({
               conversationId,
               callerId: currentUserId,
-              callerName: currentUserName || 'Silica User',
-              callerAvatar: currentUserAvatar,
-              conversationTitle: title,
+              callerName: latestMeta.currentUserName || 'Silica User',
+              callerAvatar: latestMeta.currentUserAvatar,
+              conversationTitle: latestMeta.title,
               participants: participantsList,
               mode,
-              offerSdp: JSON.stringify(offer),
+              offerSdp: JSON.stringify(finalOffer),
+              initialCandidates,
             });
           }
+          await flushBufferedLocalCandidates();
         } catch (err) {
           console.warn('Call offer initialization warning:', err);
         }
       } else {
-        // Receiver role: read offerSdp from incomingSession or Firestore
-        const sessionDoc = incomingSession || (await fetchCallSession(callId));
+        // Receiver role: fetch fresh call session from Firestore to ensure all callerCandidates are loaded
+        const fetchedSession = await fetchCallSession(callId);
+        const sessionDoc = fetchedSession || latestMeta.incomingSession;
         if (sessionDoc?.offerSdp) {
           try {
             const offerDesc = JSON.parse(sessionDoc.offerSdp) as RTCSessionDescriptionInit;
-            await pc.setRemoteDescription(new RTCSessionDescription(offerDesc));
             remoteDescSetRef.current = true;
+            await pc.setRemoteDescription(new RTCSessionDescription(offerDesc));
             await applyRemoteCandidates(sessionDoc.callerCandidates || []);
             await flushPendingIceCandidates();
 
             const answer = await pc.createAnswer();
             await pc.setLocalDescription(answer);
+            // Wait up to 850ms so initial host + STUN candidates are embedded directly in answer SDP
+            await waitForInitialIceGathering(pc, 850);
+
+            if (cancelled) return;
+            const finalAnswer = pc.localDescription || answer;
+            const initialCandidates = [...localCandidatesBuffer];
+            localCandidatesBuffer.length = 0;
 
             await answerIncomingCallSession({
               callId,
               receiverId: currentUserId || 'receiver',
-              answerSdp: JSON.stringify(answer),
+              answerSdp: JSON.stringify(finalAnswer),
+              initialCandidates,
             });
+            await flushBufferedLocalCandidates();
             setCallState('connected');
+            syncRemoteTracksToDom();
           } catch (err) {
+            remoteDescSetRef.current = false;
             console.warn('Failed to answer WebRTC offer:', err);
           }
         }
@@ -382,7 +620,7 @@ export function OnlineCallModal({
           if (!closedByRemoteRef.current) {
             closedByRemoteRef.current = true;
             if (session.status === 'declined' && role === 'caller') {
-              toast.info(`${title} declined the call.`);
+              toast.info(`${callMetaRef.current.title} declined the call.`);
             }
             setCallState('ending');
             stopAllStreams();
@@ -396,13 +634,15 @@ export function OnlineCallModal({
             setCallState('connected');
           }
           if (session.answerSdp && !remoteDescSetRef.current && pc.signalingState !== 'closed') {
+            // Set guard synchronously BEFORE awaiting setRemoteDescription to prevent concurrent duplicate snapshot calls
+            remoteDescSetRef.current = true;
             try {
               const answerDesc = JSON.parse(session.answerSdp) as RTCSessionDescriptionInit;
               await pc.setRemoteDescription(new RTCSessionDescription(answerDesc));
-              remoteDescSetRef.current = true;
               await flushPendingIceCandidates();
+              syncRemoteTracksToDom();
             } catch {
-              // Ignore if already applied
+              remoteDescSetRef.current = Boolean(pc.remoteDescription);
             }
           }
           if (session.calleeCandidates?.length > 0) {
@@ -431,28 +671,33 @@ export function OnlineCallModal({
     role,
     conversationId,
     currentUserId,
-    currentUserName,
-    currentUserAvatar,
-    participantsKey,
-    incomingSession,
-    title,
     stopAllStreams,
     attachVoiceActivityMeter,
+    bindAndPlayMedia,
   ]);
 
-  // Attach streams when toggling minimize/video view
+  // Keep media elements bound and playing whenever stream/layout state changes
   React.useEffect(() => {
-    if (localVideoRef.current && (screenStreamRef.current || localStreamRef.current)) {
-      localVideoRef.current.srcObject = screenStreamRef.current || localStreamRef.current;
+    const activeLocalStream = screenStreamRef.current || localStreamRef.current;
+    if (localVideoRef.current && activeLocalStream) {
+      bindAndPlayMedia(localVideoRef.current, activeLocalStream, true);
     }
-    if (remoteVideoRef.current && remoteStreamRef.current) {
-      remoteVideoRef.current.srcObject = remoteStreamRef.current;
+    if (remoteVideoRef.current && remoteVideoStreamRef.current) {
+      bindAndPlayMedia(remoteVideoRef.current, remoteVideoStreamRef.current, true);
     }
-    if (remoteAudioRef.current && remoteStreamRef.current) {
-      remoteAudioRef.current.srcObject = remoteStreamRef.current;
-      remoteAudioRef.current.muted = !isSpeakerOn;
+    if (remoteAudioRef.current && remoteAudioStreamRef.current) {
+      bindAndPlayMedia(remoteAudioRef.current, remoteAudioStreamRef.current, !isSpeakerOn);
     }
-  }, [isVideoEnabled, isMinimized, isScreenSharing, hasRemoteVideo, isSpeakerOn]);
+  }, [
+    isVideoEnabled,
+    isMinimized,
+    isScreenSharing,
+    hasRemoteVideo,
+    hasLocalVideo,
+    isSpeakerOn,
+    streamRevision,
+    bindAndPlayMedia,
+  ]);
 
   // Call duration timer once connected
   React.useEffect(() => {
@@ -486,6 +731,8 @@ export function OnlineCallModal({
           t.enabled = true;
         });
         setIsVideoEnabled(true);
+        setHasLocalVideo(true);
+        setStreamRevision((n) => n + 1);
       } else {
         try {
           const camStream = await navigator.mediaDevices.getUserMedia({
@@ -496,15 +743,22 @@ export function OnlineCallModal({
             if (localStreamRef.current) {
               localStreamRef.current.addTrack(videoTrack);
               if (peerConnectionRef.current) {
-                peerConnectionRef.current.addTrack(videoTrack, localStreamRef.current);
+                const sender = peerConnectionRef.current
+                  .getSenders()
+                  .find((s) => s.track?.kind === 'video');
+                if (sender) {
+                  await sender.replaceTrack(videoTrack);
+                } else {
+                  peerConnectionRef.current.addTrack(videoTrack, localStreamRef.current);
+                }
               }
             } else {
               localStreamRef.current = camStream;
             }
-            if (localVideoRef.current) {
-              localVideoRef.current.srcObject = localStreamRef.current;
-            }
+            bindAndPlayMedia(localVideoRef.current, localStreamRef.current, true);
             setIsVideoEnabled(true);
+            setHasLocalVideo(true);
+            setStreamRevision((n) => n + 1);
           }
         } catch {
           toast.error('Camera permission denied or camera unavailable.');
@@ -535,8 +789,9 @@ export function OnlineCallModal({
       }
       setIsScreenSharing(false);
       if (localVideoRef.current && localStreamRef.current) {
-        localVideoRef.current.srcObject = localStreamRef.current;
+        bindAndPlayMedia(localVideoRef.current, localStreamRef.current, true);
       }
+      setStreamRevision((n) => n + 1);
       return;
     }
 
@@ -558,17 +813,17 @@ export function OnlineCallModal({
         }
       }
 
-      if (localVideoRef.current) {
-        localVideoRef.current.srcObject = displayStream;
-      }
+      bindAndPlayMedia(localVideoRef.current, displayStream, true);
+      setStreamRevision((n) => n + 1);
 
       if (screenTrack) {
         screenTrack.onended = () => {
           setIsScreenSharing(false);
           screenStreamRef.current = null;
           if (localVideoRef.current && localStreamRef.current) {
-            localVideoRef.current.srcObject = localStreamRef.current;
+            bindAndPlayMedia(localVideoRef.current, localStreamRef.current, true);
           }
+          setStreamRevision((n) => n + 1);
         };
       }
     } catch {
@@ -595,6 +850,8 @@ export function OnlineCallModal({
   };
 
   if (!open) return null;
+
+  const showLocalVideoFeed = (isVideoEnabled && hasLocalVideo) || isScreenSharing;
 
   // Compact Picture-in-Picture Floating Bar when minimized
   if (isMinimized) {
@@ -644,48 +901,77 @@ export function OnlineCallModal({
   }
 
   return (
-    <div className="fixed inset-0 z-[95] flex items-center justify-center bg-black/75 p-3 sm:p-5 backdrop-blur-md animate-in fade-in duration-200">
+    <div
+      onClick={() => {
+        // Ensure browser audio autoplay policy is unlocked on any tap inside the call stage
+        if (remoteAudioRef.current && remoteAudioRef.current.paused) {
+          remoteAudioRef.current.play().catch(() => {});
+        }
+        if (remoteVideoRef.current && remoteVideoRef.current.paused) {
+          remoteVideoRef.current.play().catch(() => {});
+        }
+      }}
+      className="fixed inset-0 z-[95] flex items-center justify-center bg-black/75 p-3 sm:p-5 backdrop-blur-md animate-in fade-in duration-200"
+    >
       <audio ref={remoteAudioRef} autoPlay playsInline />
       <div className="relative flex h-[min(640px,92dvh)] w-full max-w-3xl flex-col justify-between overflow-hidden rounded-[2rem] border border-[#A855F7]/30 bg-gradient-to-b from-[#161328] via-[#100E1D] to-[#0A0913] p-5 sm:p-6 text-white shadow-[0_28px_90px_rgba(0,0,0,0.75)]">
         {/* Ambient Neon Purple Glow Orbs */}
         <div className="pointer-events-none absolute -top-24 left-1/2 h-64 w-64 -translate-x-1/2 rounded-full bg-[#A855F7]/20 blur-3xl" />
         <div className="pointer-events-none absolute -bottom-24 right-10 h-56 w-56 rounded-full bg-[#6D5CE7]/15 blur-3xl" />
 
-        {/* Remote / Local Video Stage when Video or Screen Sharing is active */}
-        {(hasRemoteVideo || isVideoEnabled || isScreenSharing) && (
-          <div className="absolute inset-0 z-0 bg-[#0B0A14]">
-            {hasRemoteVideo ? (
-              <video
-                ref={remoteVideoRef}
-                autoPlay
-                playsInline
-                className="h-full w-full object-cover"
-              />
-            ) : (
-              <video
-                ref={localVideoRef}
-                autoPlay
-                playsInline
-                muted
-                className={`h-full w-full object-cover ${isScreenSharing ? '' : 'scale-x-[-1]'}`}
-              />
-            )}
-            <div className="absolute inset-0 bg-gradient-to-b from-black/70 via-transparent to-black/85" />
-          </div>
-        )}
+        {/* Always-Mounted Remote Video Stage */}
+        <div
+          className={`absolute inset-0 z-0 bg-[#0B0A14] transition-opacity duration-300 ${
+            hasRemoteVideo ? 'opacity-100' : 'opacity-0 pointer-events-none'
+          }`}
+        >
+          <video
+            ref={remoteVideoRef}
+            autoPlay
+            playsInline
+            muted
+            onLoadedMetadata={(e) => {
+              e.currentTarget.play().catch(() => {});
+            }}
+            onLoadedData={(e) => {
+              if (e.currentTarget.videoWidth > 0) {
+                setHasRemoteVideo(true);
+              }
+            }}
+            onPlaying={(e) => {
+              if (e.currentTarget.videoWidth > 0) {
+                setHasRemoteVideo(true);
+              }
+            }}
+            className="h-full w-full object-cover"
+          />
+          <div className="absolute inset-0 bg-gradient-to-b from-black/65 via-transparent to-black/80" />
+        </div>
 
-        {/* Picture-in-Picture Local Camera Tile when Remote Video is active */}
-        {hasRemoteVideo && (isVideoEnabled || isScreenSharing) && (
-          <div className="absolute bottom-24 right-5 z-20 h-32 w-24 sm:h-40 sm:w-28 overflow-hidden rounded-2xl border-2 border-[#A855F7]/60 bg-[#141222] shadow-2xl">
-            <video
-              ref={localVideoRef}
-              autoPlay
-              playsInline
-              muted
-              className={`h-full w-full object-cover ${isScreenSharing ? '' : 'scale-x-[-1]'}`}
-            />
-          </div>
-        )}
+        {/* Always-Mounted Single Local Camera Stage (Full-Screen when waiting for remote video, Corner PiP once remote video is active) */}
+        <div
+          className={
+            !showLocalVideoFeed
+              ? 'opacity-0 pointer-events-none absolute h-1 w-1 overflow-hidden'
+              : hasRemoteVideo
+              ? 'absolute bottom-24 right-5 z-20 h-32 w-24 sm:h-40 sm:w-28 overflow-hidden rounded-2xl border-2 border-[#A855F7]/70 bg-[#141222] shadow-2xl transition-all duration-300'
+              : 'absolute inset-0 z-0 bg-[#0B0A14] transition-all duration-300'
+          }
+        >
+          <video
+            ref={localVideoRef}
+            autoPlay
+            playsInline
+            muted
+            onLoadedMetadata={(e) => {
+              e.currentTarget.play().catch(() => {});
+            }}
+            className={`h-full w-full object-cover ${isScreenSharing ? '' : 'scale-x-[-1]'}`}
+          />
+          {!hasRemoteVideo && (
+            <div className="absolute inset-0 bg-gradient-to-b from-black/65 via-transparent to-black/80" />
+          )}
+        </div>
 
         {/* Top Bar: E2EE Verification Badge + Safety Emoji Strip + Minimize */}
         <div className="relative z-10 flex items-center justify-between gap-2">
@@ -713,6 +999,20 @@ export function OnlineCallModal({
 
             <button
               type="button"
+              onClick={() => setShowDiagnostics((prev) => !prev)}
+              className={`flex h-8 w-8 items-center justify-center rounded-full border transition-colors backdrop-blur-md cursor-pointer ${
+                showDiagnostics
+                  ? 'border-[#D9F99D]/60 bg-[#D9F99D]/20 text-[#D9F99D]'
+                  : 'border-white/15 bg-black/40 text-white/80 hover:bg-white/15 hover:text-white'
+              }`}
+              title="Toggle WebRTC Connection & Track Diagnostics"
+              aria-label="Toggle WebRTC Diagnostics"
+            >
+              <Activity className="h-3.5 w-3.5" />
+            </button>
+
+            <button
+              type="button"
               onClick={() => setIsMinimized(true)}
               className="flex h-8 w-8 items-center justify-center rounded-full border border-white/15 bg-black/40 text-white/80 hover:bg-white/15 hover:text-white transition-colors backdrop-blur-md cursor-pointer"
               title="Minimize to Picture-in-Picture"
@@ -722,9 +1022,37 @@ export function OnlineCallModal({
           </div>
         </div>
 
+        {/* Real-Time WebRTC PeerConnection, ICE Gathering & Media Track Diagnostics Inspector */}
+        <WebRtcDiagnosticsOverlay
+          open={showDiagnostics}
+          onClose={() => setShowDiagnostics(false)}
+          role={role}
+          callId={incomingSession?.callId || buildCallDocId(conversationId)}
+          peerConnectionRef={peerConnectionRef}
+          localStreamRef={localStreamRef}
+          remoteAudioStreamRef={remoteAudioStreamRef}
+          remoteVideoStreamRef={remoteVideoStreamRef}
+          localVideoRef={localVideoRef}
+          remoteVideoRef={remoteVideoRef}
+          remoteAudioRef={remoteAudioRef}
+          onForcePlayMedia={() => {
+            const activeLocalStream = screenStreamRef.current || localStreamRef.current;
+            if (localVideoRef.current && activeLocalStream) {
+              bindAndPlayMedia(localVideoRef.current, activeLocalStream, true);
+            }
+            if (remoteVideoRef.current && remoteVideoStreamRef.current) {
+              bindAndPlayMedia(remoteVideoRef.current, remoteVideoStreamRef.current, true);
+            }
+            if (remoteAudioRef.current && remoteAudioStreamRef.current) {
+              bindAndPlayMedia(remoteAudioRef.current, remoteAudioStreamRef.current, !isSpeakerOn);
+            }
+            setStreamRevision((n) => n + 1);
+          }}
+        />
+
         {/* Center Stage: Avatar + Acoustic Ring Pulse + Status */}
         <div className="relative z-10 my-auto flex flex-col items-center text-center">
-          {!hasRemoteVideo && (
+          {!hasRemoteVideo && !showLocalVideoFeed && (
             <div className="relative mb-5 flex items-center justify-center">
               {/* Animated Acoustic / Ringing Ripples */}
               <div

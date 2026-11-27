@@ -119,11 +119,14 @@ export function StoriesTray({
                     className="h-full w-full"
                   />
                 </div>
-                {group.stories.length > 1 && (
-                  <span className="absolute -bottom-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#242136] px-1 text-[9px] font-bold font-mono text-white ring-2 ring-white dark:bg-[#7A68F0] dark:ring-[#151520]">
-                    {group.stories.length}
+                {group.stories.some((s) => s.media_type === 'video') ||
+                group.stories.length > 1 ? (
+                  <span className="absolute -bottom-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#242136] px-1 text-[0.5625rem] font-bold font-mono text-white ring-2 ring-white dark:bg-[#7A68F0] dark:ring-[#151520]">
+                    {group.stories.some((s) => s.media_type === 'video')
+                      ? '▶'
+                      : group.stories.length}
                   </span>
-                )}
+                ) : null}
               </div>
               <span
                 className={cn(

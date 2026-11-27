@@ -3,7 +3,7 @@ import type { MessageAttachment, NewAttachmentPayload } from '@/types/chat.types
 
 export const MAX_IMAGE_SIZE = 15 * 1024 * 1024;
 export const MAX_AUDIO_SIZE = 25 * 1024 * 1024;
-export const MAX_VIDEO_SIZE = 25 * 1024 * 1024;
+export const MAX_VIDEO_SIZE = 100 * 1024 * 1024;
 export const MAX_DOCUMENT_SIZE = 25 * 1024 * 1024;
 export const MAX_FILE_SIZE = 25 * 1024 * 1024;
 
@@ -116,7 +116,12 @@ export function validateAttachmentFile(file: File): FileValidationResult {
     : mime.startsWith('video/')
     ? 'video'
     : 'file';
-  const maxSize = category === 'image' ? MAX_IMAGE_SIZE : MAX_FILE_SIZE;
+  const maxSize =
+    category === 'image'
+      ? MAX_IMAGE_SIZE
+      : category === 'video'
+      ? MAX_VIDEO_SIZE
+      : MAX_FILE_SIZE;
 
   if (file.size <= 0) {
     return { valid: false, error: 'File is empty (0 bytes).', category, sanitizedName: name };

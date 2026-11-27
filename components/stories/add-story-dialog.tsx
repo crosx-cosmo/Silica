@@ -6,19 +6,26 @@ import {
   X,
   Type,
   Image as ImageIcon,
+  Film,
   UploadCloud,
   Sparkles,
   Loader2,
   Clock,
   Check,
+  Volume2,
+  VolumeX,
+  Maximize2,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
   STORY_BACKGROUNDS,
+  MAX_VIDEO_STORY_DURATION_SECONDS,
   getStoryBackground,
   createTextStory,
-  createImageStory,
+  createMediaStory,
+  formatStoryDurationBadge,
 } from '@/lib/services/story-service';
+import { formatFileSize } from '@/lib/services/attachment-service';
 import type { StoryBackgroundStyle } from '@/types/chat.types';
 import type { UserProfile } from '@/types/database.types';
 import { toast } from 'sonner';
@@ -29,17 +36,51 @@ interface AddStoryDialogProps {
   currentUserProfile: UserProfile | null;
 }
 
+/**
+ * Probes an uploaded video file's duration in seconds using an offscreen HTML5 <video> element.
+ */
+function probeVideoDurationSeconds(objectUrl: string): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const video = document.createElement('video');
+    video.preload = 'metadata';
+    const cleanup = () => {
+      video.removeAttribute('src');
+      video.load();
+    };
+    const timer = window.setTimeout(() => {
+      cleanup();
+      resolve(30);
+    }, 6000);
+
+    video.onloadedmetadata = () => {
+      window.clearTimeout(timer);
+      const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 15;
+      cleanup();
+      resolve(dur);
+    };
+    video.onerror = () => {
+      window.clearTimeout(timer);
+      cleanup();
+      reject(new Error('Could not read video file metadata.'));
+    };
+    video.src = objectUrl;
+  });
+}
+
 export function AddStoryDialog({
   open,
   onOpenChange,
   currentUserProfile,
 }: AddStoryDialogProps) {
-  const [mode, setMode] = React.useState<'text' | 'image'>('text');
+  const [mode, setMode] = React.useState<'text' | 'image' | 'video'>('text');
   const [textContent, setTextContent] = React.useState('');
   const [backgroundStyle, setBackgroundStyle] =
     React.useState<StoryBackgroundStyle>('lavender-dream');
   const [selectedFile, setSelectedFile] = React.useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = React.useState<string | null>(null);
+  const [videoDurationSec, setVideoDurationSec] = React.useState<number>(0);
+  const [isVideoMuted, setIsVideoMuted] = React.useState(false);
+  const [fitContain, setFitContain] = React.useState(true);
   const [caption, setCaption] = React.useState('');
   const [uploadProgress, setUploadProgress] = React.useState(0);
   const [isPublishing, setIsPublishing] = React.useState(false);
@@ -67,6 +108,9 @@ export function AddStoryDialog({
     setBackgroundStyle('lavender-dream');
     setSelectedFile(null);
     setPreviewUrl(null);
+    setVideoDurationSec(0);
+    setIsVideoMuted(false);
+    setFitContain(true);
     setCaption('');
     setUploadProgress(0);
   }, [revokePreview]);
@@ -86,21 +130,67 @@ export function AddStoryDialog({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, handleClose]);
 
-  const handlePickFile = (file: File | null) => {
+  const handleSwitchMode = (nextMode: 'text' | 'image' | 'video') => {
+    if (nextMode === mode) return;
+    revokePreview();
+    setSelectedFile(null);
+    setPreviewUrl(null);
+    setVideoDurationSec(0);
+    setMode(nextMode);
+  };
+
+  const handlePickFile = async (file: File | null) => {
     if (!file) return;
-    if (!file.type.startsWith('image/')) {
-      toast.error('Please pick an image file (JPG, PNG, WebP, or GIF).');
+    const mime = (file.type || '').toLowerCase();
+
+    if (mode === 'image' || (mode !== 'video' && mime.startsWith('image/'))) {
+      if (!mime.startsWith('image/')) {
+        toast.error('Please pick an image file (JPG, PNG, WebP, or GIF).');
+        return;
+      }
+      if (file.size > 15 * 1024 * 1024) {
+        toast.error('Story photo must be under 15 MB.');
+        return;
+      }
+      revokePreview();
+      const nextUrl = URL.createObjectURL(file);
+      previewUrlRef.current = nextUrl;
+      setMode('image');
+      setSelectedFile(file);
+      setPreviewUrl(nextUrl);
+      setVideoDurationSec(0);
       return;
     }
-    if (file.size > 15 * 1024 * 1024) {
-      toast.error('Story photo must be under 15 MB.');
+
+    if (!mime.startsWith('video/')) {
+      toast.error('Please pick a video file (MP4, WebM, MOV).');
       return;
     }
+    if (file.size > 100 * 1024 * 1024) {
+      toast.error('Story video must be under 100 MB.');
+      return;
+    }
+
     revokePreview();
     const nextUrl = URL.createObjectURL(file);
-    previewUrlRef.current = nextUrl;
-    setSelectedFile(file);
-    setPreviewUrl(nextUrl);
+    try {
+      const durationSec = await probeVideoDurationSeconds(nextUrl);
+      if (durationSec > MAX_VIDEO_STORY_DURATION_SECONDS + 0.5) {
+        URL.revokeObjectURL(nextUrl);
+        toast.error(
+          `Video is ${formatStoryDurationBadge(durationSec)} long. Maximum story video length is 05:00 (5 minutes).`
+        );
+        return;
+      }
+      previewUrlRef.current = nextUrl;
+      setMode('video');
+      setSelectedFile(file);
+      setPreviewUrl(nextUrl);
+      setVideoDurationSec(Math.max(1, Math.round(durationSec)));
+    } catch {
+      URL.revokeObjectURL(nextUrl);
+      toast.error('Could not load video preview. Please try an MP4 or WebM video.');
+    }
   };
 
   const handlePublish = async () => {
@@ -134,15 +224,21 @@ export function AddStoryDialog({
     }
 
     if (!selectedFile) {
-      toast.error('Select a photo to share on your story.');
+      toast.error(
+        mode === 'video'
+          ? 'Select a video (up to 5 minutes) to share on your story.'
+          : 'Select a photo to share on your story.'
+      );
       return;
     }
 
     setIsPublishing(true);
     setUploadProgress(10);
-    const res = await createImageStory({
+    const res = await createMediaStory({
       author: currentUserProfile,
       file: selectedFile,
+      mediaType: mode === 'video' ? 'video' : 'image',
+      durationSeconds: mode === 'video' ? videoDurationSec || 30 : 6,
       caption,
       backgroundStyle: 'obsidian-plum',
       onProgress: (pct) => setUploadProgress(pct),
@@ -155,7 +251,11 @@ export function AddStoryDialog({
       return;
     }
 
-    toast.success('Your photo story is live for 24 hours!');
+    toast.success(
+      mode === 'video'
+        ? `Your ${formatStoryDurationBadge(videoDurationSec)} video story is live for 24 hours!`
+        : 'Your photo story is live for 24 hours!'
+    );
     resetForm();
     onOpenChange(false);
   };
@@ -169,7 +269,7 @@ export function AddStoryDialog({
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#12101F]/70 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#12101F]/75 p-2.5 sm:p-4 backdrop-blur-sm"
           onClick={handleClose}
         >
           <motion.div
@@ -178,21 +278,21 @@ export function AddStoryDialog({
             exit={{ opacity: 0, scale: 0.96, y: 12 }}
             transition={{ duration: 0.18 }}
             onClick={(e) => e.stopPropagation()}
-            className="flex max-h-[90vh] w-full max-w-md flex-col overflow-hidden rounded-3xl border border-[#E5E1F6] bg-white shadow-2xl dark:border-[#2B2840] dark:bg-[#171624]"
+            className="flex max-h-[95dvh] w-full max-w-[34rem] flex-col overflow-hidden rounded-3xl border border-[#E5E1F6] bg-white shadow-2xl dark:border-[#2B2840] dark:bg-[#171624]"
           >
             {/* Header */}
-            <div className="flex items-center justify-between px-5 py-4 border-b border-[#F0EEF8] dark:border-[#242236]">
+            <div className="flex items-center justify-between px-5 py-3.5 border-b border-[#F0EEF8] dark:border-[#242236]">
               <div className="flex items-center gap-2.5">
                 <div className="flex h-9 w-9 items-center justify-center rounded-2xl bg-gradient-to-tr from-[#6D5CE7] via-[#B47BFF] to-[#D9F99D] text-white shadow-xs">
                   <Sparkles className="h-4 w-4" />
                 </div>
                 <div>
-                  <h2 className="text-[15px] font-bold tracking-tight text-[#1D1B2B] dark:text-white">
+                  <h2 className="text-[0.95rem] font-bold tracking-tight text-[#1D1B2B] dark:text-white">
                     Add to Your Story
                   </h2>
-                  <p className="inline-flex items-center gap-1 text-[11px] text-[#847FA0] dark:text-[#A09BB8]">
+                  <p className="inline-flex items-center gap-1 text-[0.6875rem] text-[#847FA0] dark:text-[#A09BB8]">
                     <Clock className="h-3 w-3" />
-                    <span>Disappears automatically after 24 hours</span>
+                    <span>24h expiry · Full-stage preview · Up to 5:00 min video</span>
                   </p>
                 </div>
               </div>
@@ -207,57 +307,69 @@ export function AddStoryDialog({
               </button>
             </div>
 
-            {/* Mode Switcher */}
-            <div className="grid grid-cols-2 gap-1.5 px-5 pt-3.5">
+            {/* 3-Mode Switcher: Text / Photo / Video (5:00 Max) */}
+            <div className="grid grid-cols-3 gap-1.5 px-5 pt-3">
               <button
                 type="button"
-                onClick={() => setMode('text')}
-                className={`flex items-center justify-center gap-2 rounded-xl py-2 text-xs font-semibold transition-all ${
+                onClick={() => handleSwitchMode('text')}
+                className={`flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-semibold transition-all ${
                   mode === 'text'
                     ? 'bg-[#242136] text-white shadow-xs dark:bg-[#7A68F0]'
                     : 'bg-[#F5F4FA] text-[#6B6685] hover:bg-[#ECEAF7] dark:bg-[#201F30] dark:text-[#A4A0BC]'
                 }`}
               >
                 <Type className="h-3.5 w-3.5" />
-                <span>Text Story</span>
+                <span>Text</span>
               </button>
               <button
                 type="button"
-                onClick={() => setMode('image')}
-                className={`flex items-center justify-center gap-2 rounded-xl py-2 text-xs font-semibold transition-all ${
+                onClick={() => handleSwitchMode('image')}
+                className={`flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-semibold transition-all ${
                   mode === 'image'
                     ? 'bg-[#242136] text-white shadow-xs dark:bg-[#7A68F0]'
                     : 'bg-[#F5F4FA] text-[#6B6685] hover:bg-[#ECEAF7] dark:bg-[#201F30] dark:text-[#A4A0BC]'
                 }`}
               >
                 <ImageIcon className="h-3.5 w-3.5" />
-                <span>Photo Story</span>
+                <span>Photo</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSwitchMode('video')}
+                className={`flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-semibold transition-all ${
+                  mode === 'video'
+                    ? 'bg-[#242136] text-white shadow-xs dark:bg-[#7A68F0]'
+                    : 'bg-[#F5F4FA] text-[#6B6685] hover:bg-[#ECEAF7] dark:bg-[#201F30] dark:text-[#A4A0BC]'
+                }`}
+              >
+                <Film className="h-3.5 w-3.5" />
+                <span>Video · 5m</span>
               </button>
             </div>
 
-            {/* Preview & Editor */}
-            <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
+            {/* Maximized Preview & Editor */}
+            <div className="flex-1 overflow-y-auto px-5 py-3.5 space-y-3.5">
               {mode === 'text' ? (
                 <>
-                  {/* Live 9:16-proportioned Gradient Canvas */}
+                  {/* Maximized Live Story Gradient Canvas */}
                   <div
-                    className={`relative mx-auto flex aspect-[4/5] max-h-[300px] w-full flex-col items-center justify-center rounded-3xl p-6 shadow-inner transition-all ${activeBg.gradientClass}`}
+                    className={`relative mx-auto flex h-[54dvh] min-h-[22rem] max-h-[32rem] w-full flex-col items-center justify-center rounded-3xl p-6 shadow-inner transition-all ${activeBg.gradientClass}`}
                   >
                     <textarea
                       value={textContent}
                       onChange={(e) => setTextContent(e.target.value.slice(0, 400))}
                       placeholder="Share a thought, update, or vibe..."
-                      rows={5}
-                      className="w-full resize-none bg-transparent text-center text-lg font-bold leading-snug text-white placeholder:text-white/60 focus:outline-none"
+                      rows={6}
+                      className="w-full resize-none bg-transparent text-center text-xl font-bold leading-snug text-white placeholder:text-white/60 focus:outline-none"
                     />
-                    <span className="absolute bottom-3 right-4 text-[10px] font-mono text-white/70">
+                    <span className="absolute bottom-3 right-4 text-[0.6875rem] font-mono text-white/75">
                       {textContent.length}/400
                     </span>
                   </div>
 
                   {/* Curated Gradient Swatches */}
                   <div>
-                    <p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-[#847FA0]">
+                    <p className="mb-2 text-[0.6875rem] font-semibold uppercase tracking-wider text-[#847FA0]">
                       Backdrop Theme
                     </p>
                     <div className="flex items-center justify-between gap-2">
@@ -288,32 +400,104 @@ export function AddStoryDialog({
                   <input
                     ref={fileInputRef}
                     type="file"
-                    accept="image/*"
+                    accept={mode === 'video' ? 'video/*' : 'image/*'}
                     className="hidden"
-                    onChange={(e) => handlePickFile(e.target.files?.[0] || null)}
+                    onChange={(e) => {
+                      void handlePickFile(e.target.files?.[0] || null);
+                      e.target.value = '';
+                    }}
                   />
 
                   {previewUrl ? (
-                    <div className="relative mx-auto aspect-[4/5] max-h-[300px] w-full overflow-hidden rounded-3xl bg-[#161524] shadow-md">
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img
-                        src={previewUrl}
-                        alt="Story preview"
-                        className="h-full w-full object-cover"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelectedFile(null);
-                          setPreviewUrl(null);
-                        }}
-                        className="absolute right-3 top-3 flex h-8 w-8 items-center justify-center rounded-full bg-black/55 text-white hover:bg-black/75 transition-colors"
-                        title="Choose another photo"
-                      >
-                        <X className="h-4 w-4" />
-                      </button>
+                    <div className="relative mx-auto flex h-[56dvh] min-h-[23rem] max-h-[33rem] w-full items-center justify-center overflow-hidden rounded-3xl bg-[#100F1B] shadow-md ring-1 ring-black/10">
+                      {mode === 'video' ? (
+                        <video
+                          src={previewUrl}
+                          controls
+                          autoPlay
+                          loop
+                          playsInline
+                          muted={isVideoMuted}
+                          className={`h-full w-full ${
+                            fitContain ? 'object-contain' : 'object-cover'
+                          }`}
+                        />
+                      ) : (
+                        /* eslint-disable-next-line @next/next/no-img-element */
+                        <img
+                          src={previewUrl}
+                          alt="Story preview"
+                          className={`h-full w-full ${
+                            fitContain ? 'object-contain' : 'object-cover'
+                          }`}
+                        />
+                      )}
+
+                      {/* Top Metadata Pill (Duration / File Size) */}
+                      <div className="absolute left-3 top-3 flex items-center gap-1.5 rounded-full bg-black/65 px-3 py-1 text-[0.6875rem] font-semibold text-white backdrop-blur-xs">
+                        {mode === 'video' ? (
+                          <>
+                            <Film className="h-3 w-3 text-[#D9F99D]" />
+                            <span className="font-mono">
+                              {formatStoryDurationBadge(videoDurationSec)} / 05:00 MAX
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            <ImageIcon className="h-3 w-3 text-[#D9F99D]" />
+                            <span>Photo Story</span>
+                          </>
+                        )}
+                        {selectedFile && (
+                          <span className="text-white/70 font-mono">
+                            · {formatFileSize(selectedFile.size)}
+                          </span>
+                        )}
+                      </div>
+
+                      {/* Top-Right Controls: Fit/Fill Toggle, Mute Toggle (Video), Remove */}
+                      <div className="absolute right-3 top-3 flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setFitContain((prev) => !prev)}
+                          className="flex h-8 w-8 items-center justify-center rounded-full bg-black/60 text-white hover:bg-black/80 transition-colors"
+                          title={fitContain ? 'Switch to Full Bleed Crop' : 'Switch to Max Fit View'}
+                        >
+                          <Maximize2 className="h-3.5 w-3.5" />
+                        </button>
+
+                        {mode === 'video' && (
+                          <button
+                            type="button"
+                            onClick={() => setIsVideoMuted((m) => !m)}
+                            className="flex h-8 w-8 items-center justify-center rounded-full bg-black/60 text-white hover:bg-black/80 transition-colors"
+                            title={isVideoMuted ? 'Unmute preview' : 'Mute preview'}
+                          >
+                            {isVideoMuted ? (
+                              <VolumeX className="h-3.5 w-3.5 text-amber-300" />
+                            ) : (
+                              <Volume2 className="h-3.5 w-3.5 text-[#D9F99D]" />
+                            )}
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            revokePreview();
+                            setSelectedFile(null);
+                            setPreviewUrl(null);
+                            setVideoDurationSec(0);
+                          }}
+                          className="flex h-8 w-8 items-center justify-center rounded-full bg-black/60 text-white hover:bg-black/80 transition-colors"
+                          title={`Choose another ${mode}`}
+                        >
+                          <X className="h-4 w-4" />
+                        </button>
+                      </div>
+
                       {caption.trim() && (
-                        <div className="absolute inset-x-3 bottom-3 rounded-2xl bg-black/55 px-3.5 py-2 text-center text-xs font-medium text-white backdrop-blur-xs">
+                        <div className="pointer-events-none absolute inset-x-3 bottom-11 rounded-2xl bg-black/60 px-3.5 py-2 text-center text-xs font-medium text-white backdrop-blur-xs">
                           {caption}
                         </div>
                       )}
@@ -332,19 +516,27 @@ export function AddStoryDialog({
                       onDragOver={(e) => e.preventDefault()}
                       onDrop={(e) => {
                         e.preventDefault();
-                        handlePickFile(e.dataTransfer.files?.[0] || null);
+                        void handlePickFile(e.dataTransfer.files?.[0] || null);
                       }}
-                      className="mx-auto flex aspect-[4/5] max-h-[280px] w-full cursor-pointer flex-col items-center justify-center gap-3 rounded-3xl border-2 border-dashed border-[#D6D0F0] bg-[#F8F7FD] p-6 text-center transition-colors hover:border-[#8C71F5] hover:bg-[#F2EEFF] dark:border-[#322E4F] dark:bg-[#1D1C2C] dark:hover:border-[#8C71F5]"
+                      className="mx-auto flex h-[54dvh] min-h-[21rem] max-h-[31rem] w-full cursor-pointer flex-col items-center justify-center gap-3.5 rounded-3xl border-2 border-dashed border-[#D6D0F0] bg-[#F8F7FD] p-6 text-center transition-colors hover:border-[#8C71F5] hover:bg-[#F2EEFF] dark:border-[#322E4F] dark:bg-[#1D1C2C] dark:hover:border-[#8C71F5]"
                     >
-                      <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#EFEAFF] text-[#6D5CE7] dark:bg-[#2B264A] dark:text-[#D5CEFF]">
-                        <UploadCloud className="h-6 w-6" />
+                      <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-[#EFEAFF] text-[#6D5CE7] dark:bg-[#2B264A] dark:text-[#D5CEFF]">
+                        {mode === 'video' ? (
+                          <Film className="h-7 w-7" />
+                        ) : (
+                          <UploadCloud className="h-7 w-7" />
+                        )}
                       </div>
-                      <div>
+                      <div className="max-w-xs">
                         <p className="text-sm font-bold text-[#1D1B2B] dark:text-white">
-                          Choose or drop a photo
+                          {mode === 'video'
+                            ? 'Choose or drop a video (up to 5:00 minutes)'
+                            : 'Choose or drop a photo'}
                         </p>
-                        <p className="mt-1 text-[11px] text-[#847FA0] dark:text-[#9D98B5]">
-                          Stored privately in Cloudflare R2 · JPG, PNG, WebP up to 15 MB
+                        <p className="mt-1.5 text-[0.7rem] leading-relaxed text-[#847FA0] dark:text-[#9D98B5]">
+                          {mode === 'video'
+                            ? 'Full-length 5:00 minute (300s) story preview & playback · MP4, WebM, MOV up to 100 MB'
+                            : 'Maximized full-canvas story preview · JPG, PNG, WebP, GIF up to 15 MB'}
                         </p>
                       </div>
                     </div>
@@ -362,8 +554,10 @@ export function AddStoryDialog({
 
                   {isPublishing && uploadProgress > 0 && (
                     <div className="space-y-1">
-                      <div className="flex justify-between text-[10.5px] font-medium text-[#7A7594]">
-                        <span>Uploading to Cloudflare R2...</span>
+                      <div className="flex justify-between text-[0.6875rem] font-medium text-[#7A7594]">
+                        <span>
+                          Uploading {mode === 'video' ? 'video' : 'photo'} story...
+                        </span>
                         <span className="font-mono tabular-nums">{uploadProgress}%</span>
                       </div>
                       <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#EAE7F8] dark:bg-[#28253E]">
@@ -408,7 +602,11 @@ export function AddStoryDialog({
                 ) : (
                   <>
                     <Sparkles className="h-3.5 w-3.5 text-[#D9F99D]" />
-                    <span>Share 24h Story</span>
+                    <span>
+                      {mode === 'video' && videoDurationSec > 0
+                        ? `Share Video (${formatStoryDurationBadge(videoDurationSec)})`
+                        : 'Share 24h Story'}
+                    </span>
                   </>
                 )}
               </Button>

@@ -126,11 +126,13 @@ export interface StoryItem {
   author_name: string;
   author_username: string;
   author_avatar_url: string;
-  media_type: 'text' | 'image';
+  media_type: 'text' | 'image' | 'video';
   text_content: string;
   background_style: StoryBackgroundStyle;
   storage_path: string;
   signed_url?: string | null;
+  inline_data?: string | null;
+  duration_seconds?: number;
   created_at: string;
   expires_at: string;
   has_viewed: boolean;

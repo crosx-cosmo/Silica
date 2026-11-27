@@ -42,7 +42,20 @@ export const RTC_ICE_SERVERS: RTCIceServer[] = [
       'stun:stun.l.google.com:19302',
       'stun:stun1.l.google.com:19302',
       'stun:stun2.l.google.com:19302',
+      'stun:stun3.l.google.com:19302',
+      'stun:stun4.l.google.com:19302',
+      'stun:global.stun.twilio.com:3478',
     ],
+  },
+  {
+    urls: [
+      'turn:openrelay.metered.ca:80',
+      'turn:openrelay.metered.ca:443',
+      'turn:openrelay.metered.ca:443?transport=tcp',
+      'turns:openrelay.metered.ca:443?transport=tcp',
+    ],
+    username: 'openrelayproject',
+    credential: 'openrelayproject',
   },
 ];
 
@@ -115,9 +128,16 @@ export async function initiateOutgoingCallSession(params: {
   participants: string[];
   mode: OnlineCallMode;
   offerSdp: string;
+  initialCandidates?: string[];
 }): Promise<{ callId: string; error?: string }> {
   const callId = buildCallDocId(params.conversationId);
   const callRef = doc(db, 'calls', callId);
+
+  const rawAvatar = (params.callerAvatar || '').trim();
+  const safeAvatar =
+    rawAvatar.startsWith('data:') && rawAvatar.length > 1800
+      ? ''
+      : rawAvatar.slice(0, 1800);
 
   try {
     await setDoc(callRef, {
@@ -125,7 +145,7 @@ export async function initiateOutgoingCallSession(params: {
       conversationId: params.conversationId,
       callerId: params.callerId,
       callerName: (params.callerName || 'Silica User').slice(0, 80),
-      callerAvatar: (params.callerAvatar || '').slice(0, 2000),
+      callerAvatar: safeAvatar,
       conversationTitle: (
         params.conversationTitle ||
         params.callerName ||
@@ -137,7 +157,7 @@ export async function initiateOutgoingCallSession(params: {
       acceptedBy: '',
       offerSdp: params.offerSdp,
       answerSdp: '',
-      callerCandidates: [],
+      callerCandidates: Array.from(new Set(params.initialCandidates || [])),
       calleeCandidates: [],
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -156,13 +176,18 @@ export async function answerIncomingCallSession(params: {
   callId: string;
   receiverId: string;
   answerSdp: string;
+  initialCandidates?: string[];
 }): Promise<{ success: boolean; error?: string }> {
   const callRef = doc(db, 'calls', params.callId);
   try {
+    const uniqueCandidates = Array.from(new Set(params.initialCandidates || []));
     await updateDoc(callRef, {
       status: 'accepted',
       acceptedBy: params.receiverId,
       answerSdp: params.answerSdp,
+      ...(uniqueCandidates.length > 0
+        ? { calleeCandidates: arrayUnion(...uniqueCandidates) }
+        : {}),
       updatedAt: serverTimestamp(),
     });
     return { success: true };

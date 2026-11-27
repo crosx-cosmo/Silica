@@ -1,7 +1,7 @@
 /**
- * Story Service — Ephemeral 24-Hour Text & Photo Stories
+ * Story Service — Ephemeral 24-Hour Text, Photo & Video Stories (Up to 5:00 Min Video Duration)
  * Backed by Firebase Firestore (/stories/{storyId} & /stories/{storyId}/views/{viewerId})
- * and private Cloudflare R2 storage (story_{authorId}/{file}).
+ * and private Cloudflare R2 storage (story_{authorId}/{file}) with inline fallback.
  */
 
 import {
@@ -32,6 +32,13 @@ import type {
   StoryViewerEntry,
 } from '@/types/chat.types';
 import type { UserProfile } from '@/types/database.types';
+
+/**
+ * Maximum video story preview & playback duration: 5 minutes (300 seconds),
+ * compared to WhatsApp's 1:30 (90 seconds) default limit.
+ */
+export const MAX_VIDEO_STORY_DURATION_SECONDS = 300;
+export const DEFAULT_STORY_DURATION_SECONDS = 6;
 
 export interface StoryBackgroundConfig {
   id: StoryBackgroundStyle;
@@ -91,6 +98,8 @@ export function getStoryBackground(style: StoryBackgroundStyle): StoryBackground
 }
 
 const VIEWED_STORAGE_KEY = 'whisper_viewed_story_ids_v1';
+// In-memory cache of checked story IDs for the current session to prevent N+1 Firestore receipt queries
+const checkedReceiptCache = new Map<string, boolean>();
 
 function readLocallyViewedIds(): Set<string> {
   if (typeof window === 'undefined') return new Set();
@@ -108,11 +117,12 @@ function readLocallyViewedIds(): Set<string> {
 }
 
 function saveLocallyViewedId(storyId: string): void {
+  checkedReceiptCache.set(storyId, true);
   if (typeof window === 'undefined') return;
   try {
     const set = readLocallyViewedIds();
     set.add(storyId);
-    const trimmed = Array.from(set).slice(-200);
+    const trimmed = Array.from(set).slice(-250);
     window.localStorage.setItem(VIEWED_STORAGE_KEY, JSON.stringify(trimmed));
   } catch {
     // Non-fatal
@@ -125,11 +135,17 @@ function buildStoryId(uid: string): string {
 }
 
 function normalizeUsername(username?: string | null): string {
-  const clean = (username || 'whisper_user')
+  const clean = (username || 'silica_user')
     .toLowerCase()
     .replace(/[^a-z0-9_.]/g, '_')
     .slice(0, 30);
   return clean.length >= 3 ? clean : `${clean}_usr`.slice(0, 30);
+}
+
+function sanitizeAvatarUrl(avatarUrl?: string | null): string {
+  const raw = (avatarUrl || '').trim();
+  if (!raw) return '';
+  return raw.length <= 145000 ? raw : '';
 }
 
 /**
@@ -153,11 +169,12 @@ export async function createTextStory(params: {
       authorId: params.author.id,
       authorName: (params.author.display_name || 'Silica User').slice(0, 80),
       authorUsername: normalizeUsername(params.author.username),
-      authorAvatarUrl: (params.author.avatar_url || '').slice(0, 1000),
+      authorAvatarUrl: sanitizeAvatarUrl(params.author.avatar_url),
       mediaType: 'text',
       textContent: trimmed,
       backgroundStyle: params.backgroundStyle,
       storagePath: '',
+      durationSeconds: DEFAULT_STORY_DURATION_SECONDS,
       isActive: true,
       createdAt: serverTimestamp(),
       expiresAt,
@@ -170,7 +187,102 @@ export async function createTextStory(params: {
 }
 
 /**
- * Publishes a 24-hour photo story backed by private Cloudflare R2 storage.
+ * Publishes a 24-hour photo or video story (up to 5:00 minutes / 300 seconds for video)
+ * backed by private Cloudflare R2 storage (with automatic inline fallback for compact files).
+ */
+export async function createMediaStory(params: {
+  author: UserProfile;
+  file: File;
+  mediaType?: 'image' | 'video';
+  durationSeconds?: number;
+  caption?: string;
+  backgroundStyle?: StoryBackgroundStyle;
+  onProgress?: (percent: number) => void;
+}): Promise<{ storyId: string | null; error?: string }> {
+  const isVideo =
+    params.mediaType === 'video' || params.file.type.toLowerCase().startsWith('video/');
+  const isImage =
+    params.mediaType === 'image' || params.file.type.toLowerCase().startsWith('image/');
+
+  if (!isVideo && !isImage) {
+    return {
+      storyId: null,
+      error: 'Only image or video files are supported for media stories.',
+    };
+  }
+
+  const clampedDuration = isVideo
+    ? Math.min(
+        MAX_VIDEO_STORY_DURATION_SECONDS,
+        Math.max(1, Math.round(params.durationSeconds || 15))
+      )
+    : DEFAULT_STORY_DURATION_SECONDS;
+
+  if (
+    isVideo &&
+    params.durationSeconds &&
+    params.durationSeconds > MAX_VIDEO_STORY_DURATION_SECONDS + 0.5
+  ) {
+    return {
+      storyId: null,
+      error: 'Video story exceeds the 5:00 minute (300s) maximum duration.',
+    };
+  }
+
+  const scopeId = `story_${params.author.id}`;
+  const uploadRes = await uploadAttachmentToStorage(scopeId, params.file, params.onProgress);
+  if (uploadRes.error || !uploadRes.payload) {
+    return {
+      storyId: null,
+      error:
+        uploadRes.error ||
+        `Failed to upload story ${isVideo ? 'video' : 'photo'}.`,
+    };
+  }
+
+  const storyId = buildStoryId(params.author.id);
+  const expiresAt = Timestamp.fromMillis(Date.now() + 24 * 60 * 60 * 1000);
+  const caption = (params.caption || '').trim().slice(0, 400);
+
+  const storyDocPayload: Record<string, unknown> = {
+    authorId: params.author.id,
+    authorName: (params.author.display_name || 'Silica User').slice(0, 80),
+    authorUsername: normalizeUsername(params.author.username),
+    authorAvatarUrl: sanitizeAvatarUrl(params.author.avatar_url),
+    mediaType: isVideo ? 'video' : 'image',
+    textContent: caption,
+    backgroundStyle: params.backgroundStyle || 'obsidian-plum',
+    storagePath: uploadRes.payload.storagePath,
+    durationSeconds: clampedDuration,
+    isActive: true,
+    createdAt: serverTimestamp(),
+    expiresAt,
+  };
+
+  if (
+    uploadRes.payload.inlineData &&
+    uploadRes.payload.inlineData.length <= 840000
+  ) {
+    storyDocPayload.inlineData = uploadRes.payload.inlineData;
+  }
+
+  try {
+    await setDoc(doc(db, 'stories', storyId), storyDocPayload);
+    return { storyId };
+  } catch (err: unknown) {
+    if (!uploadRes.payload.inlineData) {
+      await cleanupOrphanedStorageFile(uploadRes.payload.storagePath);
+    }
+    const msg =
+      err instanceof Error
+        ? err.message
+        : `Failed to publish ${isVideo ? 'video' : 'photo'} story.`;
+    return { storyId: null, error: msg };
+  }
+}
+
+/**
+ * Backwards-compatible wrapper for creating photo stories.
  */
 export async function createImageStory(params: {
   author: UserProfile;
@@ -179,40 +291,21 @@ export async function createImageStory(params: {
   backgroundStyle?: StoryBackgroundStyle;
   onProgress?: (percent: number) => void;
 }): Promise<{ storyId: string | null; error?: string }> {
-  if (!params.file.type.startsWith('image/')) {
-    return { storyId: null, error: 'Only image files are supported for photo stories.' };
-  }
+  return createMediaStory({ ...params, mediaType: 'image' });
+}
 
-  const scopeId = `story_${params.author.id}`;
-  const uploadRes = await uploadAttachmentToStorage(scopeId, params.file, params.onProgress);
-  if (uploadRes.error || !uploadRes.payload) {
-    return { storyId: null, error: uploadRes.error || 'Failed to upload story photo.' };
-  }
-
-  const storyId = buildStoryId(params.author.id);
-  const expiresAt = Timestamp.fromMillis(Date.now() + 24 * 60 * 60 * 1000);
-  const caption = (params.caption || '').trim().slice(0, 400);
-
-  try {
-    await setDoc(doc(db, 'stories', storyId), {
-      authorId: params.author.id,
-      authorName: (params.author.display_name || 'Silica User').slice(0, 80),
-      authorUsername: normalizeUsername(params.author.username),
-      authorAvatarUrl: (params.author.avatar_url || '').slice(0, 1000),
-      mediaType: 'image',
-      textContent: caption,
-      backgroundStyle: params.backgroundStyle || 'obsidian-plum',
-      storagePath: uploadRes.payload.storagePath,
-      isActive: true,
-      createdAt: serverTimestamp(),
-      expiresAt,
-    });
-    return { storyId };
-  } catch (err: unknown) {
-    await cleanupOrphanedStorageFile(uploadRes.payload.storagePath);
-    const msg = err instanceof Error ? err.message : 'Failed to publish photo story.';
-    return { storyId: null, error: msg };
-  }
+/**
+ * Convenience wrapper for creating 24-hour video stories (up to 5 minutes / 300s).
+ */
+export async function createVideoStory(params: {
+  author: UserProfile;
+  file: File;
+  durationSeconds?: number;
+  caption?: string;
+  backgroundStyle?: StoryBackgroundStyle;
+  onProgress?: (percent: number) => void;
+}): Promise<{ storyId: string | null; error?: string }> {
+  return createMediaStory({ ...params, mediaType: 'video' });
 }
 
 /**
@@ -256,7 +349,7 @@ export async function recordStoryView(params: {
       storyAuthorId: params.storyAuthorId,
       viewerId: params.viewer.id,
       viewerName: (params.viewer.display_name || 'Silica User').slice(0, 80),
-      viewerAvatarUrl: (params.viewer.avatar_url || '').slice(0, 1000),
+      viewerAvatarUrl: sanitizeAvatarUrl(params.viewer.avatar_url),
       viewedAt: serverTimestamp(),
     });
   } catch {
@@ -317,42 +410,73 @@ export function subscribeActiveStories(
           const createdAtIso = tsToIso(data.createdAt);
           const expiresAtIso = tsToIso(data.expiresAt);
           const expiresMs = new Date(expiresAtIso).getTime();
+          const rawMediaType = String(data.mediaType || 'text');
+          const mediaType: 'text' | 'image' | 'video' =
+            rawMediaType === 'video'
+              ? 'video'
+              : rawMediaType === 'image'
+              ? 'image'
+              : 'text';
+          const rawDuration = Number(data.durationSeconds);
+          const durationSeconds =
+            Number.isFinite(rawDuration) && rawDuration > 0
+              ? Math.min(MAX_VIDEO_STORY_DURATION_SECONDS, rawDuration)
+              : mediaType === 'video'
+              ? 30
+              : DEFAULT_STORY_DURATION_SECONDS;
+
+          const authorId = String(data.authorId || '');
+          const isViewedLocalOrCached =
+            authorId === currentUserId ||
+            locallyViewed.has(docSnap.id) ||
+            checkedReceiptCache.get(docSnap.id) === true;
 
           return {
             id: docSnap.id,
-            author_id: String(data.authorId || ''),
+            author_id: authorId,
             author_name: String(data.authorName || 'Silica User'),
             author_username: String(data.authorUsername || 'user'),
             author_avatar_url: String(data.authorAvatarUrl || ''),
-            media_type: (data.mediaType === 'image' ? 'image' : 'text') as 'text' | 'image',
+            media_type: mediaType,
             text_content: String(data.textContent || ''),
             background_style: (data.backgroundStyle || 'lavender-dream') as StoryBackgroundStyle,
             storage_path: String(data.storagePath || ''),
+            inline_data: typeof data.inlineData === 'string' ? data.inlineData : null,
+            duration_seconds: durationSeconds,
             signed_url: null as string | null,
             created_at: createdAtIso,
             expires_at: expiresAtIso,
             expiresMs,
-            has_viewed:
-              String(data.authorId || '') === currentUserId || locallyViewed.has(docSnap.id),
+            has_viewed: isViewedLocalOrCached,
           };
         })
         .filter((item) => !Number.isNaN(item.expiresMs) && item.expiresMs > nowMs);
 
-      // Hydrate R2 signed URLs for photo stories and check Firestore view receipts
+      // Hydrate R2 signed URLs (or inline fallback) for photo & video stories and check view receipts once per session
       const hydratedItems: StoryItem[] = await Promise.all(
         rawItems.map(async (item) => {
-          let signedUrl: string | null = null;
-          if (item.media_type === 'image' && item.storage_path) {
+          let signedUrl: string | null = item.inline_data || null;
+          if (
+            !signedUrl &&
+            (item.media_type === 'image' || item.media_type === 'video') &&
+            item.storage_path
+          ) {
             signedUrl = await getSignedAttachmentUrl(item.storage_path);
           }
 
           let hasViewed = item.has_viewed;
-          if (!hasViewed && item.author_id !== currentUserId) {
+          if (
+            !hasViewed &&
+            item.author_id !== currentUserId &&
+            !checkedReceiptCache.has(item.id)
+          ) {
             try {
               const viewSnap = await getDoc(
                 doc(db, 'stories', item.id, 'views', currentUserId)
               );
-              if (viewSnap.exists()) {
+              const exists = viewSnap.exists();
+              checkedReceiptCache.set(item.id, exists);
+              if (exists) {
                 hasViewed = true;
                 saveLocallyViewedId(item.id);
               }
@@ -371,6 +495,8 @@ export function subscribeActiveStories(
             text_content: item.text_content,
             background_style: item.background_style,
             storage_path: item.storage_path,
+            inline_data: item.inline_data,
+            duration_seconds: item.duration_seconds,
             signed_url: signedUrl,
             created_at: item.created_at,
             expires_at: item.expires_at,
@@ -429,6 +555,16 @@ export function subscribeActiveStories(
       }
     }
   );
+}
+
+/**
+ * Formats seconds as MM:SS (e.g., 300 -> "05:00", 90 -> "01:30").
+ */
+export function formatStoryDurationBadge(seconds?: number): string {
+  const total = Math.max(0, Math.round(seconds || 0));
+  const mins = Math.floor(total / 60);
+  const secs = total % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
 /**

@@ -444,6 +444,10 @@ export const ALLOWED_SERVER_MIME_TYPES = new Set([
   'video/mp4',
   'video/webm',
   'video/quicktime',
+  'video/ogg',
+  'video/3gpp',
+  'video/x-m4v',
+  'video/x-matroska',
   'audio/webm',
   'audio/ogg',
   'audio/mp4',
@@ -464,7 +468,7 @@ export const ALLOWED_SERVER_MIME_TYPES = new Set([
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
 ]);
 
-export const MAX_SERVER_FILE_SIZE = 25 * 1024 * 1024; // 25 MB
+export const MAX_SERVER_FILE_SIZE = 100 * 1024 * 1024; // 100 MB (supports up to 5-minute video stories via R2 presigned PUT)
 
 /**
  * Inspects file magic bytes for images and audio/video containers to prevent MIME spoofing.
@@ -479,7 +483,7 @@ export function validateServerUploadFile(
   }
 
   if (byteLength > MAX_SERVER_FILE_SIZE) {
-    return { valid: false, error: 'File exceeds the 25MB maximum size limit.' };
+    return { valid: false, error: 'File exceeds the 100MB maximum size limit.' };
   }
 
   const normalizedMime = (mimeType || '').split(';')[0].trim().toLowerCase();

@@ -164,9 +164,9 @@ export async function POST(req: NextRequest) {
       if (!fileCheck.valid) {
         return NextResponse.json({ error: fileCheck.error }, { status: 400 });
       }
-    } else if (body.fileSize <= 0 || body.fileSize > 25 * 1024 * 1024) {
+    } else if (body.fileSize <= 0 || body.fileSize > 100 * 1024 * 1024) {
       return NextResponse.json(
-        { error: 'File size must be between 1B and 25MB.' },
+        { error: 'File size must be between 1B and 100MB.' },
         { status: 400 }
       );
     }

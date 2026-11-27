@@ -13,21 +13,28 @@ import {
   Send,
   Plus,
   Loader2,
+  Volume2,
+  VolumeX,
+  Maximize2,
+  Film,
 } from 'lucide-react';
 import { Avatar } from '@/components/ui/avatar';
 import {
+  MAX_VIDEO_STORY_DURATION_SECONDS,
   getStoryBackground,
   recordStoryView,
   fetchStoryViewers,
   deleteStory,
   formatStoryRelativeTime,
+  formatStoryDurationBadge,
 } from '@/lib/services/story-service';
 import type { StoryGroup, StoryViewerEntry } from '@/types/chat.types';
 import type { UserProfile } from '@/types/database.types';
 import { toast } from 'sonner';
 
 const QUICK_REACTIONS = ['❤️', '🔥', '😂', '😮', '👏'];
-const STORY_DURATION_MS = 5500;
+const DEFAULT_STORY_DURATION_MS = 6000;
+const MAX_VIDEO_STORY_DURATION_MS = MAX_VIDEO_STORY_DURATION_SECONDS * 1000; // 5:00 minutes (300,000 ms)
 
 interface StoryViewerModalProps {
   storyGroups: StoryGroup[];
@@ -72,9 +79,14 @@ export function StoryViewerModal({
   const isOwnStory = Boolean(
     currentStory && currentUserProfile && currentStory.author_id === currentUserProfile.id
   );
+  const isVideoStory = currentStory?.media_type === 'video';
 
   const [isPaused, setIsPaused] = React.useState(false);
+  const [isMuted, setIsMuted] = React.useState(false);
+  const [fitContain, setFitContain] = React.useState(true);
   const [progress, setProgress] = React.useState(0);
+  const [videoElapsedSec, setVideoElapsedSec] = React.useState(0);
+  const [videoTotalSec, setVideoTotalSec] = React.useState(0);
   const [replyText, setReplyText] = React.useState('');
   const [isSendingReply, setIsSendingReply] = React.useState(false);
   const [isDeleting, setIsDeleting] = React.useState(false);
@@ -82,10 +94,14 @@ export function StoryViewerModal({
   const [viewers, setViewers] = React.useState<StoryViewerEntry[]>([]);
   const [isLoadingViewers, setIsLoadingViewers] = React.useState(false);
 
+  const videoRef = React.useRef<HTMLVideoElement | null>(null);
+
   const goTo = React.useCallback(
     (groupIdx: number, storyIdx: number) => {
       setNavState({ seed: initialGroupIndex, groupIdx, storyIdx });
       setProgress(0);
+      setVideoElapsedSec(0);
+      setVideoTotalSec(0);
       setShowViewers(false);
     },
     [initialGroupIndex]
@@ -113,6 +129,9 @@ export function StoryViewerModal({
       goTo(activeGroupIdx - 1, Math.max(0, (prevGroup?.stories.length || 1) - 1));
     } else {
       setProgress(0);
+      if (videoRef.current) {
+        videoRef.current.currentTime = 0;
+      }
     }
   }, [activeStoryIdx, activeGroupIdx, storyGroups, goTo]);
 
@@ -129,14 +148,42 @@ export function StoryViewerModal({
     });
   }, [isOpen, currentStoryId, currentStoryAuthorId, currentUserProfile]);
 
-  // Auto-advance progress bar timer (pauses while typing, viewing viewers, or holding)
   const shouldPause = isPaused || showViewers || replyText.trim().length > 0 || isSendingReply;
 
+  // Synchronize HTML5 <video> play/pause with story viewer pause state
   React.useEffect(() => {
-    if (!isOpen || !currentStoryId || shouldPause) return;
+    const vid = videoRef.current;
+    if (!vid || !isVideoStory) return;
+    if (shouldPause) {
+      vid.pause();
+    } else {
+      vid.play().catch(() => {
+        // If browser blocks unmuted autoplay, fallback to muted playback
+        vid.muted = true;
+        setIsMuted(true);
+        vid.play().catch(() => undefined);
+      });
+    }
+  }, [shouldPause, isVideoStory, currentStoryId]);
+
+  // Auto-advance timer for text & photo stories (and fallback timer up to 5:00 min for video stories)
+  const targetDurationMs = React.useMemo(() => {
+    if (!currentStory) return DEFAULT_STORY_DURATION_MS;
+    if (currentStory.media_type === 'video') {
+      const sec = Math.min(
+        MAX_VIDEO_STORY_DURATION_SECONDS,
+        Math.max(1, videoTotalSec || currentStory.duration_seconds || 30)
+      );
+      return Math.min(MAX_VIDEO_STORY_DURATION_MS, sec * 1000);
+    }
+    return DEFAULT_STORY_DURATION_MS;
+  }, [currentStory, videoTotalSec]);
+
+  React.useEffect(() => {
+    if (!isOpen || !currentStoryId || shouldPause || isVideoStory) return;
 
     const tickMs = 50;
-    const step = (tickMs / STORY_DURATION_MS) * 100;
+    const step = (tickMs / targetDurationMs) * 100;
 
     const interval = window.setInterval(() => {
       setProgress((prev) => {
@@ -150,7 +197,7 @@ export function StoryViewerModal({
     }, tickMs);
 
     return () => window.clearInterval(interval);
-  }, [isOpen, currentStoryId, shouldPause, handleNext]);
+  }, [isOpen, currentStoryId, shouldPause, isVideoStory, targetDurationMs, handleNext]);
 
   // Keyboard navigation
   React.useEffect(() => {
@@ -167,6 +214,8 @@ export function StoryViewerModal({
       else if (e.key === ' ') {
         e.preventDefault();
         setIsPaused((p) => !p);
+      } else if (e.key === 'm' || e.key === 'M') {
+        setIsMuted((m) => !m);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -215,6 +264,11 @@ export function StoryViewerModal({
   if (!isOpen || !activeGroup || !currentStory) return null;
 
   const bgConfig = getStoryBackground(currentStory.background_style);
+  const mediaSrc = currentStory.signed_url || currentStory.inline_data || null;
+  const effectiveVideoCapSec = Math.min(
+    MAX_VIDEO_STORY_DURATION_SECONDS,
+    Math.max(1, videoTotalSec || currentStory.duration_seconds || 30)
+  );
 
   return (
     <AnimatePresence>
@@ -222,7 +276,7 @@ export function StoryViewerModal({
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
         exit={{ opacity: 0 }}
-        className="fixed inset-0 z-50 flex items-center justify-center bg-[#0C0B14]/92 p-3 sm:p-6 backdrop-blur-md"
+        className="fixed inset-0 z-50 flex items-center justify-center bg-[#0C0B14]/94 p-1.5 sm:p-4 backdrop-blur-md"
         onClick={onClose}
       >
         {/* Left Navigation Arrow (Desktop) */}
@@ -232,30 +286,73 @@ export function StoryViewerModal({
             e.stopPropagation();
             handlePrev();
           }}
-          className="hidden sm:flex mr-4 h-10 w-10 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20 transition-colors"
+          className="hidden sm:flex mr-4 h-11 w-11 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20 transition-colors"
           aria-label="Previous story"
         >
           <ChevronLeft className="h-5 w-5" />
         </button>
 
-        {/* Story Frame */}
+        {/* Maximized Story Stage Frame */}
         <motion.div
-          initial={{ scale: 0.95, opacity: 0 }}
+          initial={{ scale: 0.96, opacity: 0 }}
           animate={{ scale: 1, opacity: 1 }}
-          exit={{ scale: 0.95, opacity: 0 }}
+          exit={{ scale: 0.96, opacity: 0 }}
           transition={{ duration: 0.16 }}
           onClick={(e) => e.stopPropagation()}
-          className="relative flex h-[86vh] max-h-[760px] w-full max-w-[420px] flex-col overflow-hidden rounded-[28px] bg-[#171625] shadow-2xl ring-1 ring-white/15"
+          className="relative flex h-[95dvh] max-h-[58rem] w-full max-w-[33rem] sm:max-w-[35rem] flex-col overflow-hidden rounded-[1.75rem] bg-[#141322] shadow-2xl ring-1 ring-white/15"
         >
-          {/* Background Layer */}
-          {currentStory.media_type === 'image' && currentStory.signed_url ? (
-            <div className="absolute inset-0 bg-[#100F1B]">
+          {/* Background / Media Layer */}
+          {currentStory.media_type === 'video' && mediaSrc ? (
+            <div className="absolute inset-0 flex items-center justify-center bg-[#090810]">
+              <video
+                key={currentStory.id}
+                ref={videoRef}
+                src={mediaSrc}
+                autoPlay
+                playsInline
+                muted={isMuted}
+                onLoadedMetadata={(e) => {
+                  const vid = e.currentTarget;
+                  if (Number.isFinite(vid.duration) && vid.duration > 0) {
+                    setVideoTotalSec(
+                      Math.min(MAX_VIDEO_STORY_DURATION_SECONDS, Math.round(vid.duration))
+                    );
+                  }
+                }}
+                onTimeUpdate={(e) => {
+                  const vid = e.currentTarget;
+                  const current = vid.currentTime || 0;
+                  const maxAllowed = Math.min(
+                    MAX_VIDEO_STORY_DURATION_SECONDS,
+                    Number.isFinite(vid.duration) && vid.duration > 0
+                      ? vid.duration
+                      : currentStory.duration_seconds || 30
+                  );
+                  setVideoElapsedSec(Math.floor(current));
+                  if (current >= maxAllowed) {
+                    handleNext();
+                    return;
+                  }
+                  setProgress(Math.min(100, (current / Math.max(1, maxAllowed)) * 100));
+                }}
+                onEnded={() => handleNext()}
+                className={`h-full w-full ${
+                  fitContain ? 'object-contain' : 'object-cover'
+                }`}
+              />
+              <div className="pointer-events-none absolute inset-x-0 top-0 h-32 bg-gradient-to-b from-black/75 to-transparent" />
+              <div className="pointer-events-none absolute inset-x-0 bottom-0 h-44 bg-gradient-to-t from-black/85 via-black/35 to-transparent" />
+            </div>
+          ) : currentStory.media_type === 'image' && mediaSrc ? (
+            <div className="absolute inset-0 flex items-center justify-center bg-[#0D0C17]">
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
-                src={currentStory.signed_url}
+                src={mediaSrc}
                 alt={currentStory.text_content || `${activeGroup.author_name}'s story`}
                 referrerPolicy="no-referrer"
-                className="h-full w-full object-cover"
+                className={`h-full w-full ${
+                  fitContain ? 'object-contain' : 'object-cover'
+                }`}
               />
               <div className="pointer-events-none absolute inset-x-0 top-0 h-32 bg-gradient-to-b from-black/70 to-transparent" />
               <div className="pointer-events-none absolute inset-x-0 bottom-0 h-40 bg-gradient-to-t from-black/80 via-black/35 to-transparent" />
@@ -296,17 +393,52 @@ export function StoryViewerModal({
                 <p className="text-xs font-bold text-white truncate drop-shadow-xs">
                   {isOwnStory ? 'Your Story' : activeGroup.author_name}
                 </p>
-                <p className="text-[10.5px] text-white/80 font-medium">
-                  {formatStoryRelativeTime(currentStory.created_at)}
-                </p>
+                <div className="flex items-center gap-1.5 text-[0.65rem] text-white/80 font-medium">
+                  <span>{formatStoryRelativeTime(currentStory.created_at)}</span>
+                  {isVideoStory && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-black/45 px-2 py-0.5 font-mono text-[0.625rem] text-[#D9F99D]">
+                      <Film className="h-2.5 w-2.5" />
+                      {formatStoryDurationBadge(videoElapsedSec)} /{' '}
+                      {formatStoryDurationBadge(effectiveVideoCapSec)}
+                    </span>
+                  )}
+                </div>
               </div>
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
+              {(currentStory.media_type === 'image' || currentStory.media_type === 'video') && (
+                <button
+                  type="button"
+                  onClick={() => setFitContain((prev) => !prev)}
+                  className="flex h-8 w-8 items-center justify-center rounded-full bg-black/35 text-white hover:bg-black/55 backdrop-blur-xs transition-colors"
+                  title={fitContain ? 'Fill screen' : 'Fit full media'}
+                  aria-label="Toggle story aspect fit"
+                >
+                  <Maximize2 className="h-3.5 w-3.5" />
+                </button>
+              )}
+
+              {isVideoStory && (
+                <button
+                  type="button"
+                  onClick={() => setIsMuted((m) => !m)}
+                  className="flex h-8 w-8 items-center justify-center rounded-full bg-black/35 text-white hover:bg-black/55 backdrop-blur-xs transition-colors"
+                  title={isMuted ? 'Unmute video' : 'Mute video'}
+                  aria-label={isMuted ? 'Unmute video' : 'Mute video'}
+                >
+                  {isMuted ? (
+                    <VolumeX className="h-3.5 w-3.5 text-amber-300" />
+                  ) : (
+                    <Volume2 className="h-3.5 w-3.5 text-[#D9F99D]" />
+                  )}
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => setIsPaused((p) => !p)}
-                className="flex h-8 w-8 items-center justify-center rounded-full bg-black/30 text-white hover:bg-black/50 backdrop-blur-xs transition-colors"
+                className="flex h-8 w-8 items-center justify-center rounded-full bg-black/35 text-white hover:bg-black/55 backdrop-blur-xs transition-colors"
                 title={isPaused ? 'Resume' : 'Pause'}
                 aria-label={isPaused ? 'Resume story' : 'Pause story'}
               >
@@ -318,7 +450,7 @@ export function StoryViewerModal({
                   type="button"
                   onClick={handleDeleteCurrentStory}
                   disabled={isDeleting}
-                  className="flex h-8 w-8 items-center justify-center rounded-full bg-black/30 text-red-200 hover:bg-red-500/80 hover:text-white backdrop-blur-xs transition-colors"
+                  className="flex h-8 w-8 items-center justify-center rounded-full bg-black/35 text-red-200 hover:bg-red-500/80 hover:text-white backdrop-blur-xs transition-colors"
                   title="Delete story"
                   aria-label="Delete story"
                 >
@@ -333,7 +465,7 @@ export function StoryViewerModal({
               <button
                 type="button"
                 onClick={onClose}
-                className="flex h-8 w-8 items-center justify-center rounded-full bg-black/30 text-white hover:bg-black/50 backdrop-blur-xs transition-colors"
+                className="flex h-8 w-8 items-center justify-center rounded-full bg-black/35 text-white hover:bg-black/55 backdrop-blur-xs transition-colors"
                 aria-label="Close story viewer"
               >
                 <X className="h-4 w-4" />
@@ -347,6 +479,8 @@ export function StoryViewerModal({
             onMouseDown={() => setIsPaused(true)}
             onMouseUp={() => setIsPaused(false)}
             onMouseLeave={() => setIsPaused(false)}
+            onTouchStart={() => setIsPaused(true)}
+            onTouchEnd={() => setIsPaused(false)}
           >
             {/* Left & Right Invisible Tap Zones */}
             <button
@@ -363,16 +497,17 @@ export function StoryViewerModal({
             />
 
             {currentStory.media_type === 'text' && (
-              <p className="pointer-events-none relative z-10 max-w-[330px] whitespace-pre-wrap break-words text-xl font-bold leading-relaxed text-white drop-shadow">
+              <p className="pointer-events-none relative z-10 max-w-[24rem] whitespace-pre-wrap break-words text-xl sm:text-2xl font-bold leading-relaxed text-white drop-shadow">
                 {currentStory.text_content}
               </p>
             )}
 
-            {currentStory.media_type === 'image' && currentStory.text_content && (
-              <div className="pointer-events-none absolute inset-x-4 bottom-4 z-10 rounded-2xl bg-black/55 px-4 py-2.5 text-center text-sm font-medium text-white backdrop-blur-xs">
-                {currentStory.text_content}
-              </div>
-            )}
+            {(currentStory.media_type === 'image' || currentStory.media_type === 'video') &&
+              currentStory.text_content && (
+                <div className="pointer-events-none absolute inset-x-4 bottom-4 z-10 rounded-2xl bg-black/60 px-4 py-2.5 text-center text-sm font-medium text-white backdrop-blur-xs">
+                  {currentStory.text_content}
+                </div>
+              )}
           </div>
 
           {/* Bottom Bar: Viewers (Own Story) OR Quick Reactions + Reply (Contact Story) */}
@@ -382,7 +517,7 @@ export function StoryViewerModal({
                 <button
                   type="button"
                   onClick={handleToggleViewers}
-                  className="inline-flex items-center gap-2 rounded-full bg-black/45 px-3.5 py-2 text-xs font-semibold text-white hover:bg-black/65 backdrop-blur-sm transition-colors"
+                  className="inline-flex items-center gap-2 rounded-full bg-black/50 px-3.5 py-2 text-xs font-semibold text-white hover:bg-black/70 backdrop-blur-sm transition-colors"
                 >
                   <Eye className="h-3.5 w-3.5 text-[#D9F99D]" />
                   <span>{showViewers ? 'Hide Viewers' : 'Viewed by'}</span>
@@ -410,7 +545,7 @@ export function StoryViewerModal({
                       type="button"
                       disabled={isSendingReply}
                       onClick={() => void handleSendReply(emoji)}
-                      className="flex h-9 w-9 items-center justify-center rounded-full bg-black/40 text-lg hover:scale-115 hover:bg-black/60 backdrop-blur-xs transition-all active:scale-95"
+                      className="flex h-9 w-9 items-center justify-center rounded-full bg-black/45 text-lg hover:scale-115 hover:bg-black/65 backdrop-blur-xs transition-all active:scale-95"
                       title={`React with ${emoji}`}
                     >
                       {emoji}
@@ -431,7 +566,7 @@ export function StoryViewerModal({
                     value={replyText}
                     onChange={(e) => setReplyText(e.target.value)}
                     placeholder={`Reply to ${activeGroup.author_name.split(' ')[0]}...`}
-                    className="h-10 flex-1 rounded-full border border-white/25 bg-black/45 px-4 text-xs text-white placeholder:text-white/65 backdrop-blur-sm focus:border-white/60 focus:outline-none"
+                    className="h-10 flex-1 rounded-full border border-white/25 bg-black/50 px-4 text-xs text-white placeholder:text-white/65 backdrop-blur-sm focus:border-white/60 focus:outline-none"
                   />
                   <button
                     type="submit"
@@ -502,7 +637,7 @@ export function StoryViewerModal({
                             {viewer.viewer_name}
                           </span>
                         </div>
-                        <span className="text-[10px] text-white/60 font-mono">
+                        <span className="text-[0.625rem] text-white/60 font-mono">
                           {formatStoryRelativeTime(viewer.viewed_at)}
                         </span>
                       </div>
@@ -521,7 +656,7 @@ export function StoryViewerModal({
             e.stopPropagation();
             handleNext();
           }}
-          className="hidden sm:flex ml-4 h-10 w-10 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20 transition-colors"
+          className="hidden sm:flex ml-4 h-11 w-11 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20 transition-colors"
           aria-label="Next story"
         >
           <ChevronRight className="h-5 w-5" />

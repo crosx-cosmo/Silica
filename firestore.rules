@@ -475,6 +475,8 @@ service cloud.firestore {
           'textContent',
           'backgroundStyle',
           'storagePath',
+          'inlineData',
+          'durationSeconds',
           'isActive',
           'createdAt',
           'expiresAt'
@@ -486,9 +488,9 @@ service cloud.firestore {
         && data.authorName.size() <= 80
         && isValidUsernameId(data.authorUsername)
         && data.authorAvatarUrl is string
-        && data.authorAvatarUrl.size() <= 1000
+        && data.authorAvatarUrl.size() <= 150000
         && data.mediaType is string
-        && data.mediaType in ['text', 'image']
+        && data.mediaType in ['text', 'image', 'video']
         && data.textContent is string
         && data.textContent.size() <= 400
         && data.backgroundStyle is string
@@ -503,9 +505,24 @@ service cloud.firestore {
         && data.storagePath is string
         && data.storagePath.size() <= 512
         && (
+          !('inlineData' in data)
+          || (data.inlineData is string && data.inlineData.size() <= 850000)
+        )
+        && (
+          !('durationSeconds' in data)
+          || (
+            (data.durationSeconds is int || data.durationSeconds is float)
+            && data.durationSeconds >= 1
+            && data.durationSeconds <= 300
+          )
+        )
+        && (
           (data.mediaType == 'text' && data.storagePath == '' && data.textContent.size() >= 1)
           ||
-          (data.mediaType == 'image' && data.storagePath.matches('^story_' + data.authorId + '/[a-zA-Z0-9._\\-]+$'))
+          (
+            data.mediaType in ['image', 'video']
+            && data.storagePath.matches('^story_' + data.authorId + '/[a-zA-Z0-9._\\-]+$')
+          )
         )
         && data.isActive is bool
         && data.createdAt is timestamp
@@ -539,7 +556,7 @@ service cloud.firestore {
         && data.viewerName.size() >= 1
         && data.viewerName.size() <= 80
         && data.viewerAvatarUrl is string
-        && data.viewerAvatarUrl.size() <= 1000
+        && data.viewerAvatarUrl.size() <= 150000
         && data.viewedAt is timestamp;
     }
 

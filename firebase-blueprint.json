@@ -447,7 +447,7 @@
     },
     "Story": {
       "title": "Story",
-      "description": "Ephemeral 24-hour text or Cloudflare R2 photo story shared by a verified Whisper user.",
+      "description": "Ephemeral 24-hour text, photo, or video story (up to 5 minutes / 300 seconds) shared by a verified Silica user.",
       "type": "object",
       "properties": {
         "authorId": {
@@ -469,11 +469,11 @@
         },
         "authorAvatarUrl": {
           "type": "string",
-          "maxLength": 1000
+          "maxLength": 150000
         },
         "mediaType": {
           "type": "string",
-          "enum": ["text", "image"]
+          "enum": ["text", "image", "video"]
         },
         "textContent": {
           "type": "string",
@@ -493,6 +493,15 @@
         "storagePath": {
           "type": "string",
           "maxLength": 512
+        },
+        "inlineData": {
+          "type": "string",
+          "maxLength": 850000,
+          "description": "Optional inline data URL fallback when R2 is not configured."
+        },
+        "durationSeconds": {
+          "type": "number",
+          "description": "Story playback duration in seconds (up to 300 seconds / 5 minutes for video stories)."
         },
         "isActive": {
           "type": "boolean"
@@ -550,7 +559,7 @@
         },
         "viewerAvatarUrl": {
           "type": "string",
-          "maxLength": 1000
+          "maxLength": 150000
         },
         "viewedAt": {
           "type": "string",
