@@ -47,6 +47,24 @@ function pickValid(candidate: string | undefined, pattern: RegExp, fallback: str
 }
 
 export function resolveFirebaseConfig() {
+  const rawEnvProject = (process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID || '').trim();
+  const isCustomExternalProject =
+    Boolean(rawEnvProject) &&
+    /^[a-z][a-z0-9-]{4,29}$/.test(rawEnvProject) &&
+    rawEnvProject !== firebaseAppletConfig.projectId;
+
+  if (!isCustomExternalProject && firebaseAppletConfig.apiKey && firebaseAppletConfig.projectId) {
+    return {
+      apiKey: firebaseAppletConfig.apiKey.trim(),
+      authDomain: firebaseAppletConfig.authDomain.trim(),
+      projectId: firebaseAppletConfig.projectId.trim(),
+      storageBucket: firebaseAppletConfig.storageBucket.trim(),
+      messagingSenderId: firebaseAppletConfig.messagingSenderId.trim(),
+      appId: firebaseAppletConfig.appId.trim(),
+      firestoreDatabaseId: firebaseAppletConfig.firestoreDatabaseId.trim(),
+    };
+  }
+
   const envDbId =
     process.env.NEXT_PUBLIC_FIREBASE_FIRESTORE_DATABASE_ID ||
     process.env.NEXT_PUBLIC_FIREBASE_DATABASE_ID;
