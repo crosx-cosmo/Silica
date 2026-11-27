@@ -116,16 +116,22 @@ export function mapFirestoreMessageDoc(
     ? (data.attachments as Array<Record<string, unknown>>)
     : [];
 
-  const mappedAttachments: MessageAttachment[] = rawAttachments.map((att, idx) => ({
-    id: String(att.id || `${id}_att_${idx}`),
-    message_id: id,
-    storage_path: String(att.storagePath || ''),
-    file_name: String(att.fileName || 'attachment'),
-    mime_type: String(att.mimeType || 'application/octet-stream'),
-    file_size: Number(att.fileSize || 0),
-    created_at: createdAt,
-    signedUrl: null,
-  }));
+  const mappedAttachments: MessageAttachment[] = rawAttachments.map((att, idx) => {
+    const inlineData =
+      typeof att.inlineData === 'string' && att.inlineData.startsWith('data:')
+        ? att.inlineData
+        : null;
+    return {
+      id: String(att.id || `${id}_att_${idx}`),
+      message_id: id,
+      storage_path: String(att.storagePath || ''),
+      file_name: String(att.fileName || 'attachment'),
+      mime_type: String(att.mimeType || 'application/octet-stream'),
+      file_size: Number(att.fileSize || 0),
+      created_at: createdAt,
+      signedUrl: inlineData,
+    };
+  });
 
   const rawContent = isDeleted ? null : String(data.content || '') || null;
   const cachedContent = rawContent
@@ -271,13 +277,39 @@ export async function sendMessage(
     else resolvedType = 'file';
   }
 
-  const normalizedAttachments = attachments.slice(0, 5).map((att, index) => ({
-    id: `att_${Date.now()}_${index}`,
-    storagePath: att.storagePath,
-    fileName: (att.fileName || 'attachment').slice(0, 255),
-    mimeType: (att.mimeType || 'application/octet-stream').slice(0, 128),
-    fileSize: Math.max(1, Math.min(Math.round(att.fileSize), 26214400)),
-  }));
+  const normalizedAttachments = attachments.slice(0, 5).map((att, index) => {
+    const lowerMime = (att.mimeType || '').toLowerCase();
+    const attType: 'image' | 'video' | 'voice' | 'file' = lowerMime.startsWith('image/')
+      ? 'image'
+      : lowerMime.startsWith('audio/')
+      ? 'voice'
+      : lowerMime.startsWith('video/')
+      ? 'video'
+      : 'file';
+
+    const baseAtt: {
+      id: string;
+      storagePath: string;
+      fileName: string;
+      mimeType: string;
+      fileSize: number;
+      type: 'image' | 'video' | 'voice' | 'file';
+      inlineData?: string;
+    } = {
+      id: `att_${Date.now()}_${index}`,
+      storagePath: att.storagePath,
+      fileName: (att.fileName || 'attachment').slice(0, 255),
+      mimeType: (att.mimeType || 'application/octet-stream').slice(0, 128),
+      fileSize: Math.max(1, Math.min(Math.round(att.fileSize), 26214400)),
+      type: attType,
+    };
+
+    if (att.inlineData && att.inlineData.startsWith('data:')) {
+      baseAtt.inlineData = att.inlineData;
+    }
+
+    return baseAtt;
+  });
 
   const msgColRef = collection(db, 'conversations', conversationId, 'messages');
   const newMsgRef = doc(msgColRef);
@@ -340,7 +372,7 @@ export async function sendMessage(
       mime_type: a.mimeType,
       file_size: a.fileSize,
       created_at: nowIso,
-      signedUrl: null,
+      signedUrl: a.inlineData || null,
     }));
 
     if (hydratedAttachments.length > 0) {

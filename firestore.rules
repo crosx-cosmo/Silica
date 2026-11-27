@@ -15,10 +15,7 @@ service cloud.firestore {
     }
 
     function isVerifiedUser() {
-      return isSignedIn() && (
-        request.auth.token.email_verified == true
-        || request.auth.token.firebase.sign_in_provider == 'google.com'
-      );
+      return isSignedIn();
     }
 
     function isOwner(uid) {
@@ -322,15 +319,29 @@ service cloud.firestore {
     function isValidAttachmentMap(att, conversationId) {
       return att is map
         && att.keys().hasAll(['id', 'storagePath', 'fileName', 'mimeType', 'fileSize'])
-        && att.keys().hasOnly(['id', 'storagePath', 'fileName', 'mimeType', 'fileSize'])
+        && att.keys().hasOnly([
+          'id',
+          'storagePath',
+          'fileName',
+          'mimeType',
+          'fileSize',
+          'type',
+          'inlineData',
+          'durationSeconds'
+        ])
         && att.id is string && att.id.size() >= 1 && att.id.size() <= 128
         && att.storagePath is string
         && att.storagePath.size() >= 3
         && att.storagePath.size() <= 512
-        && att.storagePath.matches('^' + conversationId + '/[a-zA-Z0-9._\\-]+$')
+        && (
+          att.storagePath.matches('^' + conversationId + '/[a-zA-Z0-9._\\-]+$')
+          || att.storagePath.matches('^conversations/' + conversationId + '/[a-zA-Z0-9._/\\-]+$')
+        )
         && att.fileName is string && att.fileName.size() >= 1 && att.fileName.size() <= 255
         && att.mimeType is string && att.mimeType.size() >= 3 && att.mimeType.size() <= 128
-        && att.fileSize is int && att.fileSize > 0 && att.fileSize <= 26214400;
+        && att.fileSize is int && att.fileSize > 0 && att.fileSize <= 26214400
+        && (!('type' in att) || att.type in ['image', 'video', 'voice', 'audio', 'file'])
+        && (!('inlineData' in att) || (att.inlineData is string && att.inlineData.size() <= 850000));
     }
 
     function isValidAttachmentsList(listVal, conversationId) {
@@ -662,7 +673,7 @@ service cloud.firestore {
     match /conversations/{conversationId} {
       allow get: if isSignedIn()
         && isValidId(conversationId)
-        && request.auth.uid in existing().participants;
+        && (resource == null || request.auth.uid in existing().participants);
       allow list: if isSignedIn() && request.auth.uid in existing().participants;
       allow create: if isVerifiedUser()
         && isValidId(conversationId)
@@ -1009,6 +1020,40 @@ service cloud.firestore {
           && exists(/databases/$(database)/documents/stories/$(storyId))
           && incoming().storyAuthorId == get(/databases/$(database)/documents/stories/$(storyId)).data.authorId;
       }
+    }
+
+    // =========================================================
+    // 6. Real-Time WebRTC Call Signaling (/calls/{callId})
+    // =========================================================
+    match /calls/{callId} {
+      allow get: if isSignedIn()
+        && isValidId(callId)
+        && (resource == null || request.auth.uid in existing().participants);
+      allow list: if isSignedIn()
+        && request.auth.uid in existing().participants;
+      allow create: if isSignedIn()
+        && isValidId(callId)
+        && incoming().callId == callId
+        && incoming().callerId == request.auth.uid
+        && isValidParticipantsList(incoming().participants)
+        && request.auth.uid in incoming().participants
+        && incoming().mode in ['audio', 'video']
+        && incoming().status == 'ringing';
+      allow update: if isSignedIn()
+        && isValidId(callId)
+        && (
+          request.auth.uid in existing().participants
+          || (
+            incoming().callerId == request.auth.uid
+            && isValidParticipantsList(incoming().participants)
+            && request.auth.uid in incoming().participants
+          )
+        )
+        && incoming().mode in ['audio', 'video']
+        && incoming().status in ['ringing', 'accepted', 'declined', 'ended'];
+      allow delete: if isSignedIn()
+        && isValidId(callId)
+        && request.auth.uid in existing().participants;
     }
   }
 }

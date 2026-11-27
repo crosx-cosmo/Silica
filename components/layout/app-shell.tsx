@@ -35,6 +35,13 @@ import {
 } from '@/lib/services/conversation-service';
 import { sendMessage as sendFirestoreMessage } from '@/lib/services/message-service';
 import { subscribeActiveStories } from '@/lib/services/story-service';
+import {
+  subscribeToIncomingCalls,
+  updateCallSessionStatus,
+  type CallSessionDoc,
+} from '@/lib/services/call-service';
+import { IncomingCallBanner } from '@/components/chat/call/incoming-call-banner';
+import { OnlineCallModal } from '@/components/chat/call/online-call-modal';
 import { getSortedParticipants } from '@/lib/firebase/client';
 import {
   NOTIFICATION_SOUNDS,
@@ -54,7 +61,6 @@ import { AppShellSkeleton } from '@/components/ui/chat-skeletons';
 import {
   User,
   LogOut,
-  X,
   Radio,
   Volume2,
   VolumeX,
@@ -91,6 +97,10 @@ export function AppShell() {
     error: string | null;
   }>({ userId: null, items: [], error: null });
   const [isRefreshingConversations, setIsRefreshingConversations] = React.useState(false);
+  const [incomingCall, setIncomingCall] = React.useState<CallSessionDoc | null>(null);
+  const [acceptedIncomingCall, setAcceptedIncomingCall] = React.useState<CallSessionDoc | null>(
+    null
+  );
 
   // Reactive notification preferences (sound chime + desktop alerts)
   const notificationPrefs = React.useSyncExternalStore(
@@ -112,7 +122,7 @@ export function AppShell() {
   // Publish current user's live Firestore presence heartbeat & visibility state
   const { ownStatus, appearOffline, setAppearOffline } = useOwnPresence(
     user?.id || null,
-    Boolean(user && user.emailVerified)
+    Boolean(user)
   );
 
   const rawConversations = React.useMemo(
@@ -302,6 +312,28 @@ export function AppShell() {
       unsubscribe();
     };
   }, [user, needsEmailVerification]);
+
+  // Global real-time Firestore subscription for incoming Audio & Video Calls
+  React.useEffect(() => {
+    if (!user || needsEmailVerification) return;
+    const uid = user.id;
+
+    const unsubscribe = subscribeToIncomingCalls(uid, (ringingCall) => {
+      setIncomingCall((prev) => {
+        if (
+          ringingCall &&
+          acceptedIncomingCall?.callId === ringingCall.callId
+        ) {
+          return null;
+        }
+        return ringingCall;
+      });
+    });
+
+    return () => {
+      unsubscribe();
+    };
+  }, [user, needsEmailVerification, acceptedIncomingCall?.callId]);
 
   const handleToggleConversationPref = React.useCallback(
     async (
@@ -586,6 +618,44 @@ export function AppShell() {
         onReplyToStory={handleReplyToStory}
       />
 
+      {/* Real-Time Incoming Audio / Video Call Banner */}
+      <IncomingCallBanner
+        incomingCall={incomingCall}
+        onAccept={(call) => {
+          setIncomingCall(null);
+          setAcceptedIncomingCall(call);
+          if (call.conversationId) {
+            setSelectedConversationId(call.conversationId);
+            setActiveTab('chats');
+          }
+        }}
+        onDecline={(call) => {
+          setIncomingCall(null);
+          void updateCallSessionStatus(call.callId, 'declined');
+        }}
+      />
+
+      {/* Receiver's Connected WebRTC Audio / Video Call Stage */}
+      {acceptedIncomingCall && (
+        <OnlineCallModal
+          open={Boolean(acceptedIncomingCall)}
+          mode={acceptedIncomingCall.mode}
+          role="receiver"
+          conversationId={acceptedIncomingCall.conversationId}
+          title={acceptedIncomingCall.callerName}
+          avatarUrl={acceptedIncomingCall.callerAvatar || null}
+          isRecipientOnline
+          currentUserId={user.id}
+          currentUserName={profile?.display_name || user.displayName || 'Silica User'}
+          currentUserAvatar={profile?.avatar_url || user.photoURL}
+          participants={acceptedIncomingCall.participants}
+          incomingSession={acceptedIncomingCall}
+          onClose={() => {
+            setAcceptedIncomingCall(null);
+          }}
+        />
+      )}
+
       {/* Floating Rounded-3xl Workspace Frame */}
       <div className="flex flex-1 min-h-0 w-full flex-col overflow-hidden bg-white dark:bg-[#151520] md:rounded-[1.625rem] md:border md:border-[#E5E2F5] md:dark:border-[#242236] md:shadow-[0_24px_60px_-20px_rgba(44,39,88,0.16)]">
         {/* Mobile-only Compact Header */}
@@ -642,17 +712,9 @@ export function AppShell() {
               onClick={() => setIsMobileNavOpen(false)}
             >
               <div
-                className="relative h-full w-[250px] bg-white shadow-2xl dark:bg-[#151520]"
+                className="relative h-full w-[15.625rem] bg-white shadow-2xl dark:bg-[#151520]"
                 onClick={(e) => e.stopPropagation()}
               >
-                <button
-                  type="button"
-                  onClick={() => setIsMobileNavOpen(false)}
-                  className="absolute right-3 top-3.5 z-10 flex h-7 w-7 items-center justify-center rounded-full bg-[#F3F1FC] text-[#4C457A] dark:bg-[#242138] dark:text-white"
-                  aria-label="Close navigation"
-                >
-                  <X className="h-4 w-4" />
-                </button>
                 <SidebarNav
                   activeTab={activeTab}
                   onTabChange={(tab) => {

@@ -1,16 +1,14 @@
-import { initializeApp, getApps, getApp, type FirebaseApp } from 'firebase/app';
+import { initializeApp, getApps, getApp, FirebaseApp } from 'firebase/app';
+import { getAuth, Auth, GoogleAuthProvider } from 'firebase/auth';
 import {
   getFirestore,
+  initializeFirestore,
+  setLogLevel,
+  Firestore,
   doc,
   getDocFromServer,
-  type Firestore,
 } from 'firebase/firestore';
-import {
-  getAuth,
-  GoogleAuthProvider,
-  type Auth,
-} from 'firebase/auth';
-import firebaseConfig from '@/firebase-applet-config.json';
+import firebaseAppletConfig from '@/firebase-applet-config.json';
 
 export enum OperationType {
   CREATE = 'create',
@@ -27,7 +25,7 @@ export interface FirestoreErrorInfo {
   path: string | null;
   authInfo: {
     userId: string | undefined;
-    email: string | null | undefined;
+    email?: string | null;
     emailVerified: boolean | undefined;
     isAnonymous: boolean | undefined;
     tenantId: string | null | undefined;
@@ -40,91 +38,133 @@ export interface FirestoreErrorInfo {
   };
 }
 
-let appInstance: FirebaseApp | null = null;
-let dbInstance: Firestore | null = null;
-let authInstance: Auth | null = null;
-let connectionTested = false;
-
-export function getFirebaseApp(): FirebaseApp {
-  if (!appInstance) {
-    appInstance = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
+function pickValid(candidate: string | undefined, pattern: RegExp, fallback: string): string {
+  const trimmed = (candidate || '').trim();
+  if (trimmed && pattern.test(trimmed)) {
+    return trimmed;
   }
-  return appInstance;
+  return fallback;
 }
 
-export function getFirebaseDb(): Firestore {
-  if (!dbInstance) {
-    const app = getFirebaseApp();
-    // Always pass the provisioned named database ID from firebase-applet-config.json
-    dbInstance = getFirestore(app, firebaseConfig.firestoreDatabaseId);
-  }
-  return dbInstance;
-}
+export function resolveFirebaseConfig() {
+  const envDbId =
+    process.env.NEXT_PUBLIC_FIREBASE_FIRESTORE_DATABASE_ID ||
+    process.env.NEXT_PUBLIC_FIREBASE_DATABASE_ID;
 
-export function getFirebaseAuth(): Auth {
-  if (!authInstance) {
-    const app = getFirebaseApp();
-    authInstance = getAuth(app);
-  }
-  return authInstance;
-}
-
-export const googleProvider = new GoogleAuthProvider();
-googleProvider.setCustomParameters({ prompt: 'select_account' });
-
-export const app = getFirebaseApp();
-export const db = getFirebaseDb();
-export const auth = getFirebaseAuth();
-
-export function getFirebaseProjectInfo() {
   return {
-    projectId: firebaseConfig.projectId,
-    firestoreDatabaseId: firebaseConfig.firestoreDatabaseId,
-    authDomain: firebaseConfig.authDomain,
+    apiKey: pickValid(
+      process.env.NEXT_PUBLIC_FIREBASE_API_KEY,
+      /^AIza[0-9A-Za-z_-]{33,45}$/,
+      firebaseAppletConfig.apiKey
+    ),
+    authDomain: pickValid(
+      process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN,
+      /^[a-z0-9.-]+\.(firebaseapp\.com|web\.app)$/i,
+      firebaseAppletConfig.authDomain
+    ),
+    projectId: pickValid(
+      process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID,
+      /^[a-z][a-z0-9-]{4,29}$/,
+      firebaseAppletConfig.projectId
+    ),
+    storageBucket: pickValid(
+      process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET,
+      /^[a-z0-9._-]+\.(firebasestorage\.app|appspot\.com)$/i,
+      firebaseAppletConfig.storageBucket
+    ),
+    messagingSenderId: pickValid(
+      process.env.NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID,
+      /^\d{6,20}$/,
+      firebaseAppletConfig.messagingSenderId
+    ),
+    appId: pickValid(
+      process.env.NEXT_PUBLIC_FIREBASE_APP_ID,
+      /^1:\d+:web:[a-f0-9]+$/i,
+      firebaseAppletConfig.appId
+    ),
+    firestoreDatabaseId: pickValid(
+      envDbId,
+      /^(\(default\)|ai-studio-[a-z0-9-]+)$/i,
+      firebaseAppletConfig.firestoreDatabaseId
+    ),
   };
 }
 
-/**
- * Startup connectivity verification against the configured Firestore database.
- */
-export async function testFirestoreConnection(): Promise<{
-  reachable: boolean;
-  offline: boolean;
-  message: string;
-}> {
+export function isFirebaseConfigured(): boolean {
+  const cfg = resolveFirebaseConfig();
+  return Boolean(cfg.apiKey && cfg.projectId && cfg.appId);
+}
+
+function createFirebaseApp(): FirebaseApp {
+  const cfg = resolveFirebaseConfig();
+  if (getApps().length > 0) {
+    return getApp();
+  }
+  return initializeApp({
+    apiKey: cfg.apiKey,
+    authDomain: cfg.authDomain,
+    projectId: cfg.projectId,
+    storageBucket: cfg.storageBucket,
+    messagingSenderId: cfg.messagingSenderId,
+    appId: cfg.appId,
+  });
+}
+
+function createFirestoreInstance(firebaseApp: FirebaseApp): Firestore {
+  const cfg = resolveFirebaseConfig();
+  const databaseId = cfg.firestoreDatabaseId || '(default)';
   try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-    return {
-      reachable: true,
-      offline: false,
-      message: `Connected to Firestore (${firebaseConfig.firestoreDatabaseId}).`,
-    };
-  } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : String(error);
-    if (message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
-      return {
-        reachable: false,
-        offline: true,
-        message: 'Firestore client is offline. Verify Firebase configuration and network.',
-      };
-    }
-    // A permission-denied error on /test/connection confirms live server reachability & active rules
-    return {
-      reachable: true,
-      offline: false,
-      message: `Connected to Firestore (${firebaseConfig.firestoreDatabaseId}) with active security rules.`,
-    };
+    setLogLevel('silent');
+  } catch {
+    // Ignore if log level setting is unavailable
+  }
+  try {
+    return initializeFirestore(
+      firebaseApp,
+      {
+        experimentalAutoDetectLongPolling: true,
+        ignoreUndefinedProperties: true,
+      },
+      databaseId
+    );
+  } catch {
+    return getFirestore(firebaseApp, databaseId);
   }
 }
 
-if (typeof window !== 'undefined' && !connectionTested) {
-  connectionTested = true;
-  void testFirestoreConnection();
+export const app: FirebaseApp = createFirebaseApp();
+export const auth: Auth = getAuth(app);
+export const db: Firestore = createFirestoreInstance(app);
+export const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+async function testConnection() {
+  if (typeof window === 'undefined') return;
+  try {
+    await getDocFromServer(doc(db, 'test', 'connection'));
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('the client is offline')) {
+      console.warn('Firestore operating in offline-first cache mode until network stabilizes.');
+    }
+  }
+}
+void testConnection();
+
+export function getFirebaseApp(): FirebaseApp {
+  return app;
+}
+
+export function getFirebaseAuth(): Auth {
+  return auth;
+}
+
+export function getFirestoreDb(): Firestore {
+  return db;
 }
 
 /**
- * Structured Firestore error logger & thrower for permission and operational diagnostics.
+ * Standardized Firestore error handler that logs structured diagnostics in dev
+ * without exposing raw secrets in production.
  */
 export function handleFirestoreError(
   error: unknown,
@@ -136,7 +176,6 @@ export function handleFirestoreError(
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
       userId: currentUser?.uid,
-      email: currentUser?.email,
       emailVerified: currentUser?.emailVerified,
       isAnonymous: currentUser?.isAnonymous,
       tenantId: currentUser?.tenantId,
@@ -151,21 +190,78 @@ export function handleFirestoreError(
     operationType,
     path,
   };
-  console.error('Firestore Error: ', JSON.stringify(errInfo));
+
+  if (process.env.NODE_ENV !== 'production') {
+    console.warn('Firestore Error:', errInfo.operationType, errInfo.path, errInfo.error);
+  }
   throw new Error(JSON.stringify(errInfo));
 }
 
-/**
- * Returns sorted [participantA, participantB] where participantA < participantB.
- */
-export function getSortedParticipants(uidA: string, uidB: string): [string, string] {
-  return uidA < uidB ? [uidA, uidB] : [uidB, uidA];
+export function parseFirestoreErrorMessage(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error);
+  try {
+    const parsed = JSON.parse(raw) as FirestoreErrorInfo;
+    if (
+      parsed.error?.includes('Missing or insufficient permissions') ||
+      parsed.error?.includes('permission-denied')
+    ) {
+      return 'Missing or insufficient permissions.';
+    }
+    return parsed.error || 'Database operation failed.';
+  } catch {
+    if (
+      raw.includes('Missing or insufficient permissions') ||
+      raw.includes('permission-denied')
+    ) {
+      return 'Missing or insufficient permissions.';
+    }
+    return raw || 'An unexpected error occurred.';
+  }
 }
 
 /**
- * Generates canonical deterministic conversation ID matching firestore.rules & R2 server checks.
+ * Verifies live network connectivity to Firestore.
  */
-export function buildDirectConversationId(uidA: string, uidB: string): string {
-  const [a, b] = getSortedParticipants(uidA, uidB);
+export async function testFirestoreConnection(): Promise<{
+  connected: boolean;
+  error?: string;
+}> {
+  try {
+    await getDocFromServer(doc(db, '_connection_probe', 'ping'));
+    return { connected: true };
+  } catch (error: unknown) {
+    const msg = error instanceof Error ? error.message : String(error);
+    if (
+      msg.includes('Missing or insufficient permissions') ||
+      msg.includes('permission-denied')
+    ) {
+      return { connected: true };
+    }
+    if (msg.includes('the client is offline')) {
+      return {
+        connected: false,
+        error: 'Firestore client is offline or unable to reach Google Cloud.',
+      };
+    }
+    return { connected: false, error: msg };
+  }
+}
+
+/**
+ * Deterministic 1:1 conversation ID from two UIDs (`dm_{minUid}_{maxUid}`).
+ */
+export function buildDirectConversationId(uid1: string, uid2: string): string {
+  const [a, b] = [uid1, uid2].sort();
   return `dm_${a}_${b}`;
+}
+
+/**
+ * Returns sorted [participantA, participantB] tuple.
+ */
+export function getSortedParticipants(
+  uid1: string,
+  uid2: string
+): [string, string] {
+  const [a, b] = [uid1, uid2].sort();
+  return [a, b];
 }

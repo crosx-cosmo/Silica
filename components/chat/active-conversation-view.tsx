@@ -13,7 +13,6 @@ import { ConversationDetailsPanel } from '@/components/chat/conversation-details
 import { Avatar } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
 import { ThemeToggle } from '@/components/ui/theme-toggle';
-import { DatabaseSetupModal } from '@/components/chat/database-setup-modal';
 import { MessageFeedSkeleton } from '@/components/ui/chat-skeletons';
 import { formatLastSeen } from '@/lib/services/presence-service';
 import {
@@ -125,7 +124,6 @@ export function ActiveConversationView({
     return map;
   }, [profile, otherUser, conversation.participant_profiles]);
 
-  const [isSetupModalOpen, setIsSetupModalOpen] = React.useState(false);
   const [isThemePickerOpen, setIsThemePickerOpen] = React.useState(false);
   const [isExportModalOpen, setIsExportModalOpen] = React.useState(false);
   const [activeCallMode, setActiveCallMode] = React.useState<OnlineCallMode | null>(null);
@@ -618,23 +616,23 @@ export function ActiveConversationView({
           </div>
         )}
         {/* 1. Signature Pastel Lavender-Orchid / Reading Parchment / Obsidian Dark Chat Header */}
-        <div className="flex h-16 items-center justify-between bg-gradient-to-r from-[#FAF9FF] via-[#F2EAFF] to-[#E2C0FA] px-4 shrink-0 z-10 border-b border-[#EDE6FA] dark:from-[#1B1A2B] dark:via-[#241F3B] dark:to-[#32214A] dark:border-white/8 reading:from-[#FBF6EC] reading:via-[#F3E6CE] reading:to-[#E6D1AE] reading:border-[#DECBB0]">
-          <div className="flex items-center gap-3 min-w-0">
+        <div className="flex h-[4rem] items-center justify-between gap-[0.5rem] bg-gradient-to-r from-[#FAF9FF] via-[#F2EAFF] to-[#E2C0FA] px-[0.75rem] sm:px-[1rem] shrink-0 z-10 border-b border-[#EDE6FA] dark:from-[#1B1A2B] dark:via-[#241F3B] dark:to-[#32214A] dark:border-white/8 reading:from-[#FBF6EC] reading:via-[#F3E6CE] reading:to-[#E6D1AE] reading:border-[#DECBB0]">
+          <div className="flex flex-1 items-center gap-[0.625rem] sm:gap-[0.75rem] min-w-0 overflow-hidden">
             {isMobile && onBack && (
               <button
                 type="button"
                 onClick={onBack}
                 aria-label="Back to conversations"
-                className="flex h-8 w-8 items-center justify-center rounded-full bg-[#242235] text-white hover:bg-[#35324D] shrink-0 transition-colors"
+                className="flex h-[2rem] w-[2rem] items-center justify-center rounded-full bg-[#242235] text-white hover:bg-[#35324D] shrink-0 transition-colors cursor-pointer"
               >
-                <ArrowLeft className="h-4 w-4" />
+                <ArrowLeft className="h-[1rem] w-[1rem]" />
               </button>
             )}
 
-            <div className="rounded-full p-0.5 bg-[#242235] shadow-xs shrink-0">
+            <div className="rounded-full p-[0.125rem] bg-[#242235] shadow-xs shrink-0">
               {isGroup && !conversation.avatar_url ? (
-                <div className="flex h-10 w-10 items-center justify-center rounded-full bg-gradient-to-br from-[#6D5CE7] to-[#A78BFA] text-white">
-                  <Users className="h-4 w-4" />
+                <div className="flex h-[2.375rem] w-[2.375rem] sm:h-[2.5rem] sm:w-[2.5rem] items-center justify-center rounded-full bg-gradient-to-br from-[#6D5CE7] to-[#A78BFA] text-white">
+                  <Users className="h-[1rem] w-[1rem]" />
                 </div>
               ) : (
                 <Avatar
@@ -646,31 +644,31 @@ export function ActiveConversationView({
               )}
             </div>
 
-            <div className="min-w-0 text-left">
-              <div className="flex items-center gap-1.5 min-w-0">
-                <h2 className="text-[14.5px] font-bold tracking-tight text-[#1D1B2B] dark:text-white truncate">
+            <div className="flex-1 min-w-0 text-left overflow-hidden">
+              <div className="flex items-center gap-[0.375rem] min-w-0">
+                <h2 className="text-[0.90625rem] font-bold tracking-tight text-[#1D1B2B] dark:text-white truncate">
                   {displayName}
                 </h2>
                 {conversation.is_pinned && (
-                  <Pin className="h-3 w-3 shrink-0 text-[#6B5CE7] dark:text-[#C5BAFF]" />
+                  <Pin className="h-[0.75rem] w-[0.75rem] shrink-0 text-[#6B5CE7] dark:text-[#C5BAFF]" />
                 )}
                 {conversation.is_muted && (
-                  <VolumeX className="h-3 w-3 shrink-0 text-[#8D89A6]" />
+                  <VolumeX className="h-[0.75rem] w-[0.75rem] shrink-0 text-[#8D89A6]" />
                 )}
               </div>
-              <div className="flex items-center gap-1.5 text-[11.5px] text-[#665F85] dark:text-[#BDB6DC]">
+              <div className="flex items-center gap-[0.375rem] text-[0.71875rem] text-[#665F85] dark:text-[#BDB6DC] min-w-0 overflow-hidden">
                 {isOtherTyping ? (
-                  <span className="inline-flex items-center gap-1.5 font-semibold text-[#5E4BD8] dark:text-[#D9F99D]">
-                    <span className="inline-flex items-center gap-0.5">
-                      <span className="h-1.5 w-1.5 rounded-full bg-current animate-bounce [animation-delay:-0.25s]" />
-                      <span className="h-1.5 w-1.5 rounded-full bg-current animate-bounce [animation-delay:-0.12s]" />
-                      <span className="h-1.5 w-1.5 rounded-full bg-current animate-bounce" />
+                  <span className="inline-flex items-center gap-[0.375rem] font-semibold text-[#5E4BD8] dark:text-[#D9F99D] truncate">
+                    <span className="inline-flex items-center gap-[0.125rem] shrink-0">
+                      <span className="h-[0.375rem] w-[0.375rem] rounded-full bg-current animate-bounce [animation-delay:-0.25s]" />
+                      <span className="h-[0.375rem] w-[0.375rem] rounded-full bg-current animate-bounce [animation-delay:-0.12s]" />
+                      <span className="h-[0.375rem] w-[0.375rem] rounded-full bg-current animate-bounce" />
                     </span>
                     <span className="truncate">{typingDisplayText}...</span>
                   </span>
                 ) : isGroup ? (
-                  <span className="inline-flex items-center gap-1.5 font-semibold text-[#534B78] dark:text-[#CFC9EA]">
-                    <Users className="h-3 w-3 text-[#6D5CE7] dark:text-[#C5BAFF]" />
+                  <span className="inline-flex items-center gap-[0.375rem] font-semibold text-[#534B78] dark:text-[#CFC9EA] truncate">
+                    <Users className="h-[0.75rem] w-[0.75rem] shrink-0 text-[#6D5CE7] dark:text-[#C5BAFF]" />
                     <span className="truncate">
                       {groupMemberCount} members
                       {groupOnlineCount > 0 ? ` · ${groupOnlineCount} online` : ''}
@@ -678,14 +676,14 @@ export function ActiveConversationView({
                   </span>
                 ) : (
                   <span
-                    className={`inline-flex items-center gap-1.5 font-semibold ${
+                    className={`inline-flex items-center gap-[0.375rem] font-semibold truncate ${
                       status === 'online'
                         ? 'text-[#7E22CE] dark:text-[#E9D5FF]'
                         : 'text-[#736D8E] dark:text-[#A49EC0]'
                     }`}
                   >
                     <span
-                      className={`h-2 w-2 rounded-full ${
+                      className={`h-[0.5rem] w-[0.5rem] shrink-0 rounded-full ${
                         status === 'online'
                           ? 'bg-[#A855F7] shadow-[0_0_9px_2px_rgba(168,85,247,0.9)] animate-pulse'
                           : status === 'away'
@@ -698,17 +696,17 @@ export function ActiveConversationView({
                 )}
                 {handle && !isOtherTyping && (
                   <>
-                    <span className="opacity-50" aria-hidden="true">
+                    <span className="opacity-50 hidden sm:inline" aria-hidden="true">
                       ·
                     </span>
                     <span className="truncate font-medium hidden sm:inline">{handle}</span>
                   </>
                 )}
-                <span className="opacity-50" aria-hidden="true">
+                <span className="opacity-50 hidden sm:inline" aria-hidden="true">
                   ·
                 </span>
-                <span className="inline-flex items-center gap-1 font-medium text-[#4F449C] dark:text-[#D5C9FF] reading:text-[#7D521E] shrink-0">
-                  <Lock className="h-2.5 w-2.5" />
+                <span className="hidden sm:inline-flex items-center gap-[0.25rem] font-medium text-[#4F449C] dark:text-[#D5C9FF] reading:text-[#7D521E] shrink-0">
+                  <Lock className="h-[0.625rem] w-[0.625rem]" />
                   <span>Encrypted</span>
                 </span>
               </div>
@@ -716,18 +714,18 @@ export function ActiveConversationView({
           </div>
 
           {/* Right Dark Circular Action Buttons */}
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-[0.375rem] shrink-0">
             {/* Encrypted Online Voice Call */}
             <motion.button
               type="button"
               whileHover={{ scale: 1.08 }}
               whileTap={{ scale: 0.91 }}
               onClick={() => setActiveCallMode('audio')}
-              className="flex h-8 w-8 items-center justify-center rounded-full bg-[#252336] text-white transition-colors hover:bg-[#A855F7] hover:shadow-[0_0_12px_rgba(168,85,247,0.65)] dark:bg-[#191727] dark:hover:bg-[#A855F7] cursor-pointer"
+              className="flex h-[2rem] w-[2rem] items-center justify-center rounded-full bg-[#252336] text-white transition-colors hover:bg-[#A855F7] hover:shadow-[0_0_12px_rgba(168,85,247,0.65)] dark:bg-[#191727] dark:hover:bg-[#A855F7] cursor-pointer"
               title={`Start encrypted voice call with ${displayName}`}
               aria-label="Start encrypted voice call"
             >
-              <Phone className="h-3.5 w-3.5" />
+              <Phone className="h-[0.875rem] w-[0.875rem]" />
             </motion.button>
 
             {/* Encrypted Online Video Call */}
@@ -736,20 +734,20 @@ export function ActiveConversationView({
               whileHover={{ scale: 1.08 }}
               whileTap={{ scale: 0.91 }}
               onClick={() => setActiveCallMode('video')}
-              className="flex h-8 w-8 items-center justify-center rounded-full bg-[#252336] text-white transition-colors hover:bg-[#A855F7] hover:shadow-[0_0_12px_rgba(168,85,247,0.65)] dark:bg-[#191727] dark:hover:bg-[#A855F7] cursor-pointer"
+              className="flex h-[2rem] w-[2rem] items-center justify-center rounded-full bg-[#252336] text-white transition-colors hover:bg-[#A855F7] hover:shadow-[0_0_12px_rgba(168,85,247,0.65)] dark:bg-[#191727] dark:hover:bg-[#A855F7] cursor-pointer"
               title={`Start encrypted video call with ${displayName}`}
               aria-label="Start encrypted video call"
             >
-              <Video className="h-3.5 w-3.5" />
+              <Video className="h-[0.875rem] w-[0.875rem]" />
             </motion.button>
 
-            {/* Custom Chat Theme & Device Wallpaper Upload */}
+            {/* Custom Chat Theme & Device Wallpaper Upload (Desktop/Tablet inline, Mobile in menu) */}
             <motion.button
               type="button"
               whileHover={{ scale: 1.08 }}
               whileTap={{ scale: 0.91 }}
               onClick={() => setIsThemePickerOpen(true)}
-              className={`flex h-8 w-8 items-center justify-center rounded-full transition-colors cursor-pointer ${
+              className={`hidden md:flex h-[2rem] w-[2rem] items-center justify-center rounded-full transition-colors cursor-pointer ${
                 activeChatTheme.presetId !== 'default' || activeChatTheme.customImageUrl
                   ? 'bg-[#A855F7] text-white shadow-[0_0_10px_rgba(168,85,247,0.6)] hover:bg-[#9333EA]'
                   : 'bg-[#252336] text-white hover:bg-[#37334F] dark:bg-[#191727] dark:hover:bg-[#2C2845]'
@@ -757,17 +755,19 @@ export function ActiveConversationView({
               title="Custom Chat Theme & Upload Wallpaper from Device"
               aria-label="Custom Chat Theme & Wallpaper"
             >
-              <Palette className="h-3.5 w-3.5" />
+              <Palette className="h-[0.875rem] w-[0.875rem]" />
             </motion.button>
 
-            <ThemeToggle />
+            <div className="hidden md:flex">
+              <ThemeToggle />
+            </div>
 
             <motion.button
               type="button"
               whileHover={{ scale: 1.08 }}
               whileTap={{ scale: 0.91 }}
               onClick={handleToggleSearch}
-              className={`flex h-8 w-8 items-center justify-center rounded-full transition-colors cursor-pointer ${
+              className={`hidden sm:flex h-[2rem] w-[2rem] items-center justify-center rounded-full transition-colors cursor-pointer ${
                 isSearchOpen
                   ? 'bg-[#6D5CE7] text-white hover:bg-[#5E4CD9]'
                   : 'bg-[#252336] text-white hover:bg-[#37334F] dark:bg-[#191727] dark:hover:bg-[#2C2845]'
@@ -775,7 +775,7 @@ export function ActiveConversationView({
               title="Search messages (Ctrl+F)"
               aria-label="Search messages in conversation"
             >
-              <Search className="h-3.5 w-3.5" />
+              <Search className="h-[0.875rem] w-[0.875rem]" />
             </motion.button>
 
             <div className="relative" ref={actionsMenuRef}>
@@ -784,7 +784,7 @@ export function ActiveConversationView({
                 whileHover={{ scale: 1.08 }}
                 whileTap={{ scale: 0.91 }}
                 onClick={() => setShowActionsMenu((prev) => !prev)}
-                className={`flex h-8 w-8 items-center justify-center rounded-full transition-colors cursor-pointer ${
+                className={`flex h-[2rem] w-[2rem] items-center justify-center rounded-full transition-colors cursor-pointer ${
                   showActionsMenu
                     ? 'bg-[#6D5CE7] text-white'
                     : 'bg-[#252336] text-white hover:bg-[#37334F] dark:bg-[#191727] dark:hover:bg-[#2C2845]'
@@ -792,7 +792,7 @@ export function ActiveConversationView({
                 title="Conversation actions"
                 aria-label="Conversation actions"
               >
-                <MoreVertical className="h-3.5 w-3.5" />
+                <MoreVertical className="h-[0.875rem] w-[0.875rem]" />
               </motion.button>
 
               <AnimatePresence>
@@ -802,8 +802,22 @@ export function ActiveConversationView({
                     animate={{ opacity: 1, y: 0, scale: 1 }}
                     exit={{ opacity: 0, y: 6, scale: 0.95 }}
                     transition={{ duration: 0.14 }}
-                    className="absolute right-0 top-[2.5rem] z-40 w-[14rem] rounded-[1rem] border border-[#E6E3F4] bg-white p-[0.375rem] shadow-xl dark:border-[#2E2B44] dark:bg-[#1D1B2E]"
+                    className="absolute right-0 top-[2.5rem] z-40 w-[14.5rem] rounded-[1rem] border border-[#E6E3F4] bg-white p-[0.375rem] shadow-xl dark:border-[#2E2B44] dark:bg-[#1D1B2E]"
                   >
+                    <motion.button
+                      type="button"
+                      whileHover={{ x: 2 }}
+                      whileTap={{ scale: 0.98 }}
+                      onClick={() => {
+                        setShowActionsMenu(false);
+                        handleToggleSearch();
+                      }}
+                      className="flex sm:hidden w-full items-center gap-[0.625rem] rounded-[0.75rem] px-[0.75rem] py-[0.5rem] text-left text-[0.75rem] font-medium text-[#2A2740] hover:bg-[#F4F1FF] dark:text-[#E5E2F5] dark:hover:bg-[#2A2742] cursor-pointer"
+                    >
+                      <Search className="h-[0.875rem] w-[0.875rem] text-[#6D5CE7] dark:text-[#C5BAFF]" />
+                      <span>Search in Conversation</span>
+                    </motion.button>
+
                     <motion.button
                       type="button"
                       whileHover={{ x: 2 }}
@@ -1026,16 +1040,9 @@ export function ActiveConversationView({
             <div className="flex items-center gap-2 min-w-0">
               <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
               <p className="truncate">
-                Check Firebase Firestore and Cloudflare R2 diagnostics to restore real-time sync.
+                Reconnecting encrypted real-time channel...
               </p>
             </div>
-            <Button
-              size="sm"
-              onClick={() => setIsSetupModalOpen(true)}
-              className="shrink-0 bg-amber-600 text-white hover:bg-amber-700 h-7 text-[11px] rounded-lg"
-            >
-              Open Diagnostics
-            </Button>
           </div>
         )}
 
@@ -1333,7 +1340,6 @@ export function ActiveConversationView({
             conversation={conversation}
             currentUserProfile={profile}
             messages={messages}
-            onOpenDatabaseSetup={() => setIsSetupModalOpen(true)}
             onOpenExportArchive={() => setIsExportModalOpen(true)}
             onStartNewChat={onStartNewChat}
             onUpdateGroup={onUpdateGroup}
@@ -1358,10 +1364,6 @@ export function ActiveConversationView({
               conversation={conversation}
               currentUserProfile={profile}
               messages={messages}
-              onOpenDatabaseSetup={() => {
-                setMobileDetailsOpen(false);
-                setIsSetupModalOpen(true);
-              }}
               onOpenExportArchive={() => {
                 setMobileDetailsOpen(false);
                 setIsExportModalOpen(true);
@@ -1402,10 +1404,21 @@ export function ActiveConversationView({
       <OnlineCallModal
         open={activeCallMode !== null}
         mode={activeCallMode || 'audio'}
+        role="caller"
         conversationId={conversation.id}
         title={displayName}
         avatarUrl={conversation.avatar_url || otherUser?.avatar_url}
         isRecipientOnline={status === 'online' || groupOnlineCount > 0}
+        currentUserId={currentUserId}
+        currentUserName={profile?.display_name || user?.displayName || 'Silica User'}
+        currentUserAvatar={profile?.avatar_url || user?.photoURL}
+        participants={
+          conversation.participants && conversation.participants.length >= 2
+            ? conversation.participants
+            : otherUser && currentUserId
+            ? [currentUserId, otherUser.id]
+            : []
+        }
         onClose={(durationSeconds, endedMode) => {
           setActiveCallMode(null);
           if (durationSeconds && durationSeconds > 0) {
@@ -1417,11 +1430,6 @@ export function ActiveConversationView({
             );
           }
         }}
-      />
-
-      <DatabaseSetupModal
-        open={isSetupModalOpen}
-        onOpenChange={setIsSetupModalOpen}
       />
     </div>
   );

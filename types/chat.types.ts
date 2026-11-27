@@ -52,6 +52,7 @@ export interface NewAttachmentPayload {
   fileName: string;
   mimeType: string;
   fileSize: number;
+  inlineData?: string;
 }
 
 export interface StagedMediaFile {

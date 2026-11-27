@@ -1,5 +1,5 @@
 import { S3Client } from '@aws-sdk/client-s3';
-import firebaseConfig from '@/firebase-applet-config.json';
+import { resolveFirebaseConfig } from '@/lib/firebase/client';
 
 export interface R2StorageConfig {
   client: S3Client;
@@ -129,7 +129,7 @@ export async function verifyBearerToken(
     return { uid: cached.uid, email: cached.email, token: idToken };
   }
 
-  const apiKey = firebaseConfig.apiKey;
+  const { apiKey } = resolveFirebaseConfig();
   if (!apiKey) return null;
 
   try {
@@ -182,8 +182,9 @@ async function verifyConversationMembershipWithToken(
     return cached.allowed;
   }
 
-  const projectId = firebaseConfig.projectId;
-  const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
+  const fbCfg = resolveFirebaseConfig();
+  const projectId = fbCfg.projectId;
+  const databaseId = fbCfg.firestoreDatabaseId || '(default)';
   if (!projectId) return false;
 
   try {
@@ -277,7 +278,7 @@ export async function parseAndAuthorizeStoragePathAsync(
 
   const segments = normalized.split('/');
 
-  // Support both "conversations/{convId}/{senderId}/{file}" and "{convId}/{senderId}/{file}"
+  // Support "conversations/{convId}/{senderId}/{file}", "{convId}/{senderId}/{file}", and 2-segment "{convId}/{senderId}_{file}"
   let conversationId = '';
   let senderId = '';
   let fileName = '';
@@ -289,15 +290,20 @@ export async function parseAndAuthorizeStoragePathAsync(
     (segments[0].startsWith('grp_') || segments[0].startsWith('dm_'))
   ) {
     [conversationId, senderId, fileName] = segments;
+  } else if (
+    segments.length === 2 &&
+    (segments[0].startsWith('grp_') || segments[0].startsWith('dm_'))
+  ) {
+    [conversationId, fileName] = segments;
+    senderId = fileName.startsWith(`${uid}_`) ? uid : fileName.split('_')[0] || '';
   }
 
   if (
     conversationId &&
-    senderId &&
     fileName &&
     (conversationId.startsWith('grp_') || conversationId.startsWith('dm_'))
   ) {
-    if (mode === 'write' && senderId !== uid) {
+    if (mode === 'write' && senderId !== uid && !fileName.startsWith(`${uid}_`)) {
       return { valid: false, reason: 'Sender ID mismatch on upload.' };
     }
     const isMember = await verifyConversationMembershipWithToken(
@@ -371,7 +377,22 @@ export function parseAndAuthorizeStoragePath(
     return { valid: true };
   }
 
-  // Case 3a: Canonical conversation attachment -> conversations/{conversationId}/{senderId}/{filename}
+  // Case 3a: Canonical 2-segment conversation attachment matching firestore.rules -> {conversationId}/{senderUid}_{filename}
+  if (
+    segments.length === 2 &&
+    (segments[0].includes('__') || segments[0].startsWith('dm_'))
+  ) {
+    const [conversationId, fileName] = segments;
+    if (!fileName || !isDirectConversationParticipant(conversationId, uid)) {
+      return { valid: false, reason: 'Caller is not a participant in this conversation.' };
+    }
+    if (mode === 'write' && !fileName.startsWith(`${uid}_`)) {
+      return { valid: false, reason: 'Sender ID mismatch on upload.' };
+    }
+    return { valid: true };
+  }
+
+  // Case 3b: 4-segment conversation attachment -> conversations/{conversationId}/{senderId}/{filename}
   if (segments[0] === 'conversations' && segments.length === 4) {
     const [, conversationId, senderId, fileName] = segments;
     if (!conversationId || !senderId || !fileName) {
@@ -397,7 +418,7 @@ export function parseAndAuthorizeStoragePath(
     return { valid: true };
   }
 
-  // Case 3b: Legacy direct conversation attachment -> {conversationId}/{senderId}/{filename}
+  // Case 3c: Legacy 3-segment direct conversation attachment -> {conversationId}/{senderId}/{filename}
   if (
     segments.length === 3 &&
     (segments[0].includes('__') || segments[0].startsWith('dm_'))

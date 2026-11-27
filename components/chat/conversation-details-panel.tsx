@@ -15,7 +15,6 @@ import {
   Image as ImageIcon,
   FileText,
   Mic,
-  Database,
   Lock,
   X,
   MessageSquarePlus,
@@ -44,7 +43,6 @@ interface ConversationDetailsPanelProps {
   conversation: ConversationSummary | null;
   currentUserProfile?: UserProfile | null;
   messages?: ExtendedMessage[];
-  onOpenDatabaseSetup?: () => void;
   onOpenExportArchive?: () => void;
   onStartNewChat?: () => void;
   onUpdateGroup?: (
@@ -68,7 +66,6 @@ export function ConversationDetailsPanel({
   conversation,
   currentUserProfile,
   messages = [],
-  onOpenDatabaseSetup,
   onOpenExportArchive,
   onStartNewChat,
   onUpdateGroup,
@@ -817,16 +814,7 @@ export function ConversationDetailsPanel({
               <span>Export Encrypted Archive (JSON / PDF)</span>
             </button>
           )}
-          {conversation && onOpenDatabaseSetup ? (
-            <button
-              type="button"
-              onClick={onOpenDatabaseSetup}
-              className="flex w-full items-center justify-center gap-[0.5rem] rounded-[0.75rem] bg-white/14 px-[0.75rem] py-[0.5rem] text-[0.75rem] font-semibold text-white backdrop-blur-md border border-white/15 hover:bg-white/22 transition-all active:scale-[0.98] cursor-pointer"
-            >
-              <Database className="h-[0.875rem] w-[0.875rem] text-[#D9F99D]" />
-              <span>Security &amp; Schema Health</span>
-            </button>
-          ) : onStartNewChat ? (
+          {!conversation && onStartNewChat ? (
             <button
               type="button"
               onClick={onStartNewChat}

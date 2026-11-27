@@ -69,6 +69,8 @@ export function VoiceRecorder({
   const recordedHistoryRef = React.useRef<number[]>([]);
   const scrubberTrackRef = React.useRef<HTMLDivElement | null>(null);
   const isDraggingScrubberRef = React.useRef<boolean>(false);
+  const sendOnStopRef = React.useRef<boolean>(false);
+  const durationRef = React.useRef<number>(0);
 
   const cleanupRecording = React.useCallback(() => {
     if (timerRef.current !== null) {
@@ -101,6 +103,35 @@ export function VoiceRecorder({
       audioContextRef.current = null;
     }
   }, []);
+
+  const dispatchAudioBlob = React.useCallback(
+    async (
+      blobToSend: Blob,
+      peaksToEncode: number[],
+      rawDurationSeconds: number
+    ) => {
+      if (effectiveIsSending) return;
+
+      const ext = blobToSend.type.includes('mp4')
+        ? 'm4a'
+        : blobToSend.type.includes('ogg')
+        ? 'ogg'
+        : 'webm';
+      const safeDuration = Math.max(1, Math.round(rawDurationSeconds));
+      const waveformSignature = encodeWaveformSignature(peaksToEncode);
+      const fileName = `voice_message_${safeDuration}s_wf-${waveformSignature}_${Date.now()}.${ext}`;
+      const file = new File([blobToSend], fileName, {
+        type: blobToSend.type.split(';')[0] || 'audio/webm',
+      });
+
+      if (onSend) {
+        await onSend(file, safeDuration);
+      } else if (onSendVoiceMessage) {
+        await onSendVoiceMessage(file);
+      }
+    },
+    [effectiveIsSending, onSend, onSendVoiceMessage]
+  );
 
   const startRecording = React.useCallback(async () => {
     try {
@@ -236,14 +267,24 @@ export function VoiceRecorder({
           return url;
         });
         setStatus('recorded');
+
+        if (sendOnStopRef.current) {
+          sendOnStopRef.current = false;
+          void dispatchAudioBlob(blob, capturedBars, durationRef.current);
+        }
       };
 
       mediaRecorder.start(100);
       setStatus('recording');
       setDuration(0);
+      durationRef.current = 0;
 
       timerRef.current = window.setInterval(() => {
-        setDuration((prev) => prev + 1);
+        setDuration((prev) => {
+          const next = prev + 1;
+          durationRef.current = next;
+          return next;
+        });
       }, 1000);
     } catch (err) {
       console.error('Failed to start voice recording:', err);
@@ -252,7 +293,7 @@ export function VoiceRecorder({
         setStatus('error');
       }
     }
-  }, [cleanupRecording, waveform]);
+  }, [cleanupRecording, dispatchAudioBlob, waveform]);
 
   React.useEffect(() => {
     isMountedRef.current = true;
@@ -400,25 +441,14 @@ export function VoiceRecorder({
   };
 
   const handleSend = async () => {
-    if (!audioBlob || effectiveIsSending) return;
-
-    const ext = audioBlob.type.includes('mp4')
-      ? 'm4a'
-      : audioBlob.type.includes('ogg')
-      ? 'ogg'
-      : 'webm';
-    const safeDuration = Math.max(1, Math.round(duration));
-    const waveformSignature = encodeWaveformSignature(recordedPeaks);
-    const fileName = `voice_message_${safeDuration}s_wf-${waveformSignature}_${Date.now()}.${ext}`;
-    const file = new File([audioBlob], fileName, {
-      type: audioBlob.type.split(';')[0] || 'audio/webm',
-    });
-
-    if (onSend) {
-      await onSend(file, safeDuration);
-    } else if (onSendVoiceMessage) {
-      await onSendVoiceMessage(file);
+    if (effectiveIsSending) return;
+    if (status === 'recording') {
+      sendOnStopRef.current = true;
+      stopRecording();
+      return;
     }
+    if (!audioBlob) return;
+    await dispatchAudioBlob(audioBlob, recordedPeaks, duration);
   };
 
   const formatTime = (seconds: number) => {
@@ -677,12 +707,12 @@ export function VoiceRecorder({
           <Trash2 className="h-[0.95rem] w-[0.95rem]" />
         </button>
 
-        {status === 'recorded' && (
+        {(status === 'recording' || status === 'recorded') && (
           <button
             type="button"
             onClick={() => void handleSend()}
             disabled={effectiveIsSending}
-            className="flex h-[2.15rem] items-center gap-[0.375rem] rounded-full bg-[#D9F99D] px-[0.875rem] text-[0.75rem] font-bold text-[#1A2E05] hover:bg-[#CCF584] transition-all shadow-xs disabled:opacity-50 active:scale-95"
+            className="flex h-[2.15rem] items-center gap-[0.375rem] rounded-full bg-[#D9F99D] px-[0.875rem] text-[0.75rem] font-bold text-[#1A2E05] hover:bg-[#CCF584] transition-all shadow-xs disabled:opacity-50 active:scale-95 cursor-pointer"
             title="Send encrypted voice message"
             aria-label="Send encrypted voice message"
           >

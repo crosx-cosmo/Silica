@@ -63,9 +63,9 @@ export async function POST(req: NextRequest) {
       const cleanConvId = conversationId.trim();
       if (cleanConvId.startsWith('story_')) {
         const ownerId = cleanConvId.slice('story_'.length);
-        storagePath = `stories/${ownerId}/${uniqueSuffix}_${safeFileName}`;
+        storagePath = `story_${ownerId}/${uniqueSuffix}_${safeFileName}`;
       } else {
-        storagePath = `conversations/${cleanConvId}/${authUser.uid}/${uniqueSuffix}_${safeFileName}`;
+        storagePath = `${cleanConvId}/${authUser.uid}_${uniqueSuffix}_${safeFileName}`;
       }
     } else {
       return NextResponse.json(

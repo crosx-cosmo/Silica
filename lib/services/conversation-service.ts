@@ -72,40 +72,51 @@ export async function createOrGetDirectConversation(
   const [participantA, participantB] = getSortedParticipants(currentUserId, targetUserId);
   const conversationId = buildDirectConversationId(currentUserId, targetUserId);
   const convRef = doc(db, 'conversations', conversationId);
+  const participantsPair = [participantA, participantB];
 
   try {
-    const existing = await getDoc(convRef);
-    if (existing.exists()) {
-      return { conversationId };
+    // 1. Check if conversation already exists. Wrap in try/catch because Firestore rules
+    // evaluating resource.data on a non-existent document may throw permission-denied.
+    let alreadyExists = false;
+    try {
+      const existing = await getDoc(convRef);
+      alreadyExists = existing.exists();
+    } catch {
+      alreadyExists = false;
     }
 
-    // 1. Create the canonical conversation document first (required by member rules)
-    await setDoc(convRef, {
-      type: 'direct',
-      participantA,
-      participantB,
-      participants: [participantA, participantB],
-      createdBy: currentUserId,
-      lastMessageText: '',
-      lastMessageSenderId: '',
-      lastMessageAt: serverTimestamp(),
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+    if (!alreadyExists) {
+      // 2. Create the canonical conversation document first
+      await setDoc(convRef, {
+        type: 'direct',
+        participantA,
+        participantB,
+        participants: participantsPair,
+        createdBy: currentUserId,
+        lastMessageText: '',
+        lastMessageSenderId: '',
+        lastMessageAt: serverTimestamp(),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
 
-    // 2. Initialize both participant member docs for read-receipt tracking
-    const participantsPair = [participantA, participantB];
-    await Promise.all(
+    // 3. Ensure current user's member document exists, and best-effort initialize recipient's member doc
+    await Promise.allSettled(
       participantsPair.map((uid) =>
-        setDoc(doc(db, 'conversations', conversationId, 'members', uid), {
-          conversationId,
-          userId: uid,
-          participants: participantsPair,
-          role: 'member',
-          joinedAt: serverTimestamp(),
-          lastReadAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        })
+        setDoc(
+          doc(db, 'conversations', conversationId, 'members', uid),
+          {
+            conversationId,
+            userId: uid,
+            participants: participantsPair,
+            role: 'member',
+            joinedAt: serverTimestamp(),
+            lastReadAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        )
       )
     );
 

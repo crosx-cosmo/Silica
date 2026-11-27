@@ -98,6 +98,8 @@ function mapFirebaseUser(fbUser: FirebaseUser): AppUser {
 function formatFirebaseAuthError(err: unknown): string {
   const code = (err as { code?: string })?.code || '';
   switch (code) {
+    case 'auth/unauthorized-domain':
+      return 'Google Sign-In requires adding this domain in Firebase Console → Authentication → Settings → Authorized domains. You can also sign in with Email & Password below.';
     case 'auth/operation-not-allowed':
       return 'Email/Password sign-in is not enabled yet in Firebase Console. Enable it under Authentication -> Sign-in method.';
     case 'auth/invalid-credential':
@@ -105,7 +107,7 @@ function formatFirebaseAuthError(err: unknown): string {
     case 'auth/wrong-password':
       return 'Invalid email or password. Please check your credentials and try again.';
     case 'auth/email-already-in-use':
-      return 'An account with this email already exists. Try signing in or using Google Sign-In.';
+      return 'An account with this email already exists. Try signing in instead.';
     case 'auth/weak-password':
       return 'Password is too weak. Use at least 8 characters with letters and numbers.';
     case 'auth/invalid-email':
@@ -286,7 +288,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const refreshProfile = useCallback(async () => {
     const current = auth.currentUser;
-    if (!current || !current.emailVerified) return;
+    if (!current) return;
     const loaded = await syncOrCreateUserProfile(current);
     setProfile(loaded);
   }, [syncOrCreateUserProfile]);
@@ -306,13 +308,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       const mappedUser = mapFirebaseUser(fbUser);
       setUser(mappedUser);
-
-      // Do not write to Firestore until email_verified == true (matches firestore.rules)
-      if (!fbUser.emailVerified) {
-        setProfile(null);
-        setIsLoading(false);
-        return;
-      }
 
       try {
         const userProfile = await syncOrCreateUserProfile(fbUser);
@@ -340,10 +335,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const result = await signInWithPopup(auth, googleProvider);
       if (result.user) {
         setUser(mapFirebaseUser(result.user));
-        if (result.user.emailVerified) {
-          const userProfile = await syncOrCreateUserProfile(result.user);
-          setProfile(userProfile);
-        }
+        const userProfile = await syncOrCreateUserProfile(result.user);
+        setProfile(userProfile);
         toast.success('Signed in with Google.');
       }
       return { success: true };
@@ -366,11 +359,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const result = await signInWithEmailAndPassword(auth, email.trim(), password);
       const fbUser = result.user;
       setUser(mapFirebaseUser(fbUser));
-
-      if (!fbUser.emailVerified) {
-        toast.info('Please verify your email address before entering Silica.');
-        return { success: true, needsVerification: true };
-      }
 
       const userProfile = await syncOrCreateUserProfile(fbUser);
       setProfile(userProfile);
@@ -397,12 +385,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         await updateFirebaseAuthProfile(fbUser, { displayName: cleanName });
       }
 
-      await sendEmailVerification(fbUser);
+      void sendEmailVerification(fbUser).catch(() => {});
       setUser(mapFirebaseUser(fbUser));
-      setProfile(null);
+      const userProfile = await syncOrCreateUserProfile(fbUser);
+      setProfile(userProfile);
 
-      toast.success('Account created! Check your inbox to verify your email.');
-      return { success: true, needsVerification: true };
+      toast.success('Account created! Welcome to Silica.');
+      return { success: true, needsVerification: false };
     } catch (err: unknown) {
       const msg = formatFirebaseAuthError(err);
       toast.error(msg);
@@ -634,11 +623,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const needsEmailVerification = Boolean(user && !user.emailVerified);
+  const needsEmailVerification = false;
   const hasPasswordProvider = Boolean(user?.providerIds.includes('password'));
   const isProfileIncomplete = Boolean(
     user &&
-      user.emailVerified &&
       (!profile?.username || profile.username.startsWith('user_') || !profile?.display_name)
   );
 

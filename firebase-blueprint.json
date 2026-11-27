@@ -565,6 +565,85 @@
         "viewerAvatarUrl",
         "viewedAt"
       ]
+    },
+    "CallSession": {
+      "title": "CallSession",
+      "description": "Real-time WebRTC audio and video call signaling session between conversation participants.",
+      "type": "object",
+      "properties": {
+        "callId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "conversationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "callerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "callerName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "callerAvatar": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "conversationTitle": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "participants": {
+          "type": "array"
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["audio", "video"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["ringing", "accepted", "declined", "ended"]
+        },
+        "acceptedBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "offerSdp": {
+          "type": "string"
+        },
+        "answerSdp": {
+          "type": "string"
+        },
+        "callerCandidates": {
+          "type": "array"
+        },
+        "calleeCandidates": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "callId",
+        "conversationId",
+        "callerId",
+        "participants",
+        "mode",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -611,6 +690,10 @@
     "/stories/{storyId}/views/{viewerId}": {
       "schema": { "$ref": "#/entities/StoryView" },
       "description": "Per-viewer receipt records inside each story."
+    },
+    "/calls/{callId}": {
+      "schema": { "$ref": "#/entities/CallSession" },
+      "description": "Real-time WebRTC audio and video call signaling session between conversation participants."
     }
   }
 }

@@ -4,6 +4,7 @@ import './globals.css';
 import { ThemeProvider } from '@/components/theme-provider';
 import { AuthProvider } from '@/components/auth/auth-provider';
 import { FirebaseErrorBoundary } from '@/components/firebase-error-boundary';
+import { ClientSecurityGuard } from '@/components/security/client-security-guard';
 import { Toaster } from 'sonner';
 
 const plusJakartaSans = Plus_Jakarta_Sans({
@@ -213,6 +214,7 @@ export default function RootLayout({
         <ThemeProvider defaultTheme="system" storageKey="whisper-theme">
           <FirebaseErrorBoundary>
             <AuthProvider>
+              <ClientSecurityGuard />
               {children}
               <Toaster position="top-center" richColors closeButton />
             </AuthProvider>

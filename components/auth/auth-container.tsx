@@ -2,14 +2,12 @@
 
 import React, { useState } from 'react';
 import { AuthCard } from './auth-card';
-import { DatabaseSetupModal } from '@/components/chat/database-setup-modal';
 import { ThemeToggle } from '@/components/ui/theme-toggle';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useAuth } from '@/hooks/use-auth';
 import { isValidEmail, isValidPassword } from '@/lib/validation';
 import {
-  Database,
   Loader2,
   Lock,
   Mail,
@@ -54,7 +52,6 @@ export function AuthContainer() {
   const [isResending, setIsResending] = useState(false);
   const [resetSent, setResetSent] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [isDatabaseSetupOpen, setIsDatabaseSetupOpen] = useState(false);
 
   const switchMode = (next: AuthMode) => {
     setMode(next);
@@ -609,19 +606,8 @@ export function AuthContainer() {
         )}
       </AuthCard>
 
-      {/* Firebase & R2 Diagnostic Entry + Luxury CrosX Dev Studio Agency Footer Watermark */}
-      <div className="mt-[1.25rem] flex flex-col items-center justify-center gap-[0.625rem]">
-        <motion.button
-          type="button"
-          whileHover={{ scale: 1.03, y: -1 }}
-          whileTap={{ scale: 0.97 }}
-          onClick={() => setIsDatabaseSetupOpen(true)}
-          className="inline-flex items-center gap-[0.375rem] rounded-full bg-white/80 px-[0.875rem] py-[0.375rem] text-[0.75rem] font-medium text-[#5A5576] shadow-2xs ring-1 ring-[#E5E2F5] hover:bg-white hover:text-[#1D1B2B] dark:bg-[#191826] dark:text-[#A4A0BC] dark:ring-[#2A283F] dark:hover:text-white transition-colors cursor-pointer"
-        >
-          <Database className="h-[0.875rem] w-[0.875rem] text-[#7A68F0]" />
-          <span>Firebase &amp; Cloudflare R2 Diagnostics</span>
-        </motion.button>
-
+      {/* Luxury CrosX Dev Studio Agency Footer Watermark */}
+      <div className="mt-[1.25rem] flex flex-col items-center justify-center">
         <motion.footer
           initial={{ opacity: 0, y: 6 }}
           animate={{ opacity: 1, y: 0 }}
@@ -638,11 +624,6 @@ export function AuthContainer() {
           </span>
         </motion.footer>
       </div>
-
-      <DatabaseSetupModal
-        open={isDatabaseSetupOpen}
-        onOpenChange={setIsDatabaseSetupOpen}
-      />
     </div>
   );
 }

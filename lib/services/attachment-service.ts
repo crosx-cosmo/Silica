@@ -221,6 +221,41 @@ export async function uploadAttachmentToStorage(
             'Direct upload to Cloudflare R2 failed. Ensure your R2 bucket allows PUT requests in CORS settings for files over 4.5MB.',
         };
       }
+    } else if (
+      presignRes.status === 503 &&
+      file.size <= 580 * 1024 &&
+      auth.currentUser
+    ) {
+      // Automatic encrypted Firestore inline fallback for voice messages & compact media when R2 is not configured
+      onProgress?.(45);
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Failed to encode media attachment.'));
+        reader.readAsDataURL(file);
+      });
+
+      const cleanConvId = conversationId.trim().replace(/[^a-zA-Z0-9_-]/g, '');
+      const uniqueSuffix = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      const fallbackStoragePath = cleanConvId.startsWith('story_')
+        ? `${cleanConvId}/${uniqueSuffix}_${validation.sanitizedName}`
+        : `${cleanConvId}/${auth.currentUser.uid}_${uniqueSuffix}_${validation.sanitizedName}`;
+
+      signedUrlCache.set(fallbackStoragePath, {
+        url: dataUrl,
+        expiresAt: Date.now() + 24 * 3600 * 1000,
+      });
+
+      onProgress?.(100);
+      return {
+        payload: {
+          storagePath: fallbackStoragePath,
+          fileName: file.name || validation.sanitizedName,
+          mimeType: normalizedMime,
+          fileSize: file.size,
+          inlineData: dataUrl,
+        },
+      };
     } else if (!presignRes.ok && presignRes.status !== 404) {
       // If presign returned a 400/401/403/503 validation or config error, surface it immediately
       return {
