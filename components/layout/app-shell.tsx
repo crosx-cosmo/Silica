@@ -1,0 +1,1101 @@
+'use client';
+
+import * as React from 'react';
+import { SidebarNav } from './sidebar-nav';
+import { Header } from './header';
+import { ConversationList } from '@/components/chat/conversation-list';
+import { EmptyChatState } from '@/components/chat/empty-chat-state';
+import { ActiveConversationView } from '@/components/chat/active-conversation-view';
+import { ConversationDetailsPanel } from '@/components/chat/conversation-details-panel';
+import { ContactsView } from '@/components/chat/contacts-view';
+import { UserSearchDialog } from '@/components/chat/user-search-dialog';
+import { CreateGroupDialog } from '@/components/chat/create-group-dialog';
+import { StoriesTray } from '@/components/stories/stories-tray';
+import { AddStoryDialog } from '@/components/stories/add-story-dialog';
+import { StoryViewerModal } from '@/components/stories/story-viewer-modal';
+import { AuthContainer } from '@/components/auth/auth-container';
+import { ProfileSetupDialog } from '@/components/auth/profile-setup-dialog';
+import { ProfileSettingsDialog } from '@/components/profile/profile-settings-dialog';
+import { NavigationTab, ConversationSummary, StoryGroup } from '@/types/chat.types';
+import type { UserProfile } from '@/types/database.types';
+import { useIsMobile } from '@/hooks/use-mobile';
+import { useAuth } from '@/hooks/use-auth';
+import { useOwnPresence, useUsersPresence } from '@/hooks/use-presence';
+import { useConversationsTyping } from '@/hooks/use-conversations-typing';
+import {
+  fetchUserConversations,
+  createOrGetDirectConversation,
+  subscribeUserConversations,
+  sortConversationSummaries,
+  updateConversationPreferences,
+  updateGroupDetails,
+  addGroupMembers,
+  removeGroupMember,
+  leaveGroupConversation,
+} from '@/lib/services/conversation-service';
+import { sendMessage as sendFirestoreMessage } from '@/lib/services/message-service';
+import { subscribeActiveStories } from '@/lib/services/story-service';
+import { getSortedParticipants } from '@/lib/firebase/client';
+import {
+  NOTIFICATION_SOUNDS,
+  subscribeNotificationPreferences,
+  getNotificationPreferencesSnapshot,
+  getServerNotificationPreferencesSnapshot,
+  saveNotificationPreferences,
+  playIncomingMessageChime,
+  requestDesktopNotificationPermission,
+  notifyIncomingMessage,
+} from '@/lib/services/notification-service';
+import { Avatar } from '@/components/ui/avatar';
+import { Button } from '@/components/ui/button';
+import { ThemeStudioSelector } from '@/components/ui/theme-toggle';
+import { toast } from 'sonner';
+import { AppShellSkeleton } from '@/components/ui/chat-skeletons';
+import {
+  User,
+  LogOut,
+  X,
+  Radio,
+  Volume2,
+  VolumeX,
+  Bell,
+  BellOff,
+  Music2,
+  Check,
+  Play,
+  Sparkles,
+  ShieldCheck,
+} from 'lucide-react';
+import { motion } from 'motion/react';
+
+export function AppShell() {
+  const { user, profile, isLoading, isProfileIncomplete, needsEmailVerification, signOut } = useAuth();
+  const [activeTab, setActiveTab] = React.useState<NavigationTab>('chats');
+  const [selectedConversationId, setSelectedConversationId] = React.useState<string | null>(null);
+  const [isMobileNavOpen, setIsMobileNavOpen] = React.useState(false);
+  const [isProfileSettingsOpen, setIsProfileSettingsOpen] = React.useState(false);
+  const [isSearchDialogOpen, setIsSearchDialogOpen] = React.useState(false);
+  const [isCreateGroupOpen, setIsCreateGroupOpen] = React.useState(false);
+  const [isAddStoryOpen, setIsAddStoryOpen] = React.useState(false);
+  const [viewerStoryGroupIndex, setViewerStoryGroupIndex] = React.useState<number | null>(null);
+  const [storiesState, setStoriesState] = React.useState<{
+    userId: string | null;
+    groups: StoryGroup[];
+  }>({ userId: null, groups: [] });
+  const [isStartingChat, setIsStartingChat] = React.useState(false);
+  const [globalChatSearch, setGlobalChatSearch] = React.useState('');
+
+  const [conversationsState, setConversationsState] = React.useState<{
+    userId: string | null;
+    items: ConversationSummary[];
+    error: string | null;
+  }>({ userId: null, items: [], error: null });
+  const [isRefreshingConversations, setIsRefreshingConversations] = React.useState(false);
+
+  // Reactive notification preferences (sound chime + desktop alerts)
+  const notificationPrefs = React.useSyncExternalStore(
+    subscribeNotificationPreferences,
+    getNotificationPreferencesSnapshot,
+    getServerNotificationPreferencesSnapshot
+  );
+
+  // Refs for real-time incoming message alert detection
+  const selectedConversationIdRef = React.useRef<string | null>(selectedConversationId);
+  React.useEffect(() => {
+    selectedConversationIdRef.current = selectedConversationId;
+  }, [selectedConversationId]);
+  const lastSeenMessageTimeByConvRef = React.useRef<Map<string, number>>(new Map());
+  const hasHydratedConversationsRef = React.useRef<boolean>(false);
+
+  const isMobile = useIsMobile();
+
+  // Publish current user's live Firestore presence heartbeat & visibility state
+  const { ownStatus, appearOffline, setAppearOffline } = useOwnPresence(
+    user?.id || null,
+    Boolean(user && user.emailVerified)
+  );
+
+  const rawConversations = React.useMemo(
+    () => (user && conversationsState.userId === user.id ? conversationsState.items : []),
+    [user, conversationsState]
+  );
+
+  const storyGroups = React.useMemo(
+    () => (user && storiesState.userId === user.id ? storiesState.groups : []),
+    [user, storiesState]
+  );
+
+  const partnerIds = React.useMemo(() => {
+    const ids = new Set<string>();
+    rawConversations.forEach((c) => {
+      if (c.other_participant?.id) ids.add(c.other_participant.id);
+      (c.participant_profiles || []).forEach((p) => {
+        if (p?.id && p.id !== user?.id) ids.add(p.id);
+      });
+    });
+    return Array.from(ids);
+  }, [rawConversations, user?.id]);
+
+  // Real-time Firestore presence subscription for all direct & group participants
+  const { presenceMap } = useUsersPresence(partnerIds);
+
+  const conversations = React.useMemo(() => {
+    return rawConversations.map((conv) => {
+      const hydratedParticipantProfiles = (conv.participant_profiles || []).map((p) => {
+        if (p.id === user?.id) {
+          return { ...p, status: ownStatus };
+        }
+        const live = presenceMap[p.id];
+        return live
+          ? { ...p, status: live.status, last_seen_at: live.lastSeenAtIso }
+          : { ...p, status: 'offline' as const };
+      });
+
+      const partner = conv.other_participant;
+      if (!partner) {
+        return {
+          ...conv,
+          participant_profiles: hydratedParticipantProfiles,
+        };
+      }
+      const livePresence = presenceMap[partner.id];
+      if (!livePresence) {
+        return {
+          ...conv,
+          participant_profiles: hydratedParticipantProfiles,
+          other_participant: {
+            ...partner,
+            status: 'offline' as const,
+          },
+        };
+      }
+      return {
+        ...conv,
+        participant_profiles: hydratedParticipantProfiles,
+        other_participant: {
+          ...partner,
+          status: livePresence.status,
+          last_seen_at: livePresence.lastSeenAtIso,
+        },
+      };
+    });
+  }, [rawConversations, presenceMap, user?.id, ownStatus]);
+
+  const activeConversations = React.useMemo(
+    () => conversations.filter((c) => !c.is_archived),
+    [conversations]
+  );
+
+  const archivedConversations = React.useMemo(
+    () => conversations.filter((c) => Boolean(c.is_archived)),
+    [conversations]
+  );
+
+  const activeOnlineCount = React.useMemo(() => {
+    return activeConversations.filter((c) => c.other_participant?.status === 'online').length;
+  }, [activeConversations]);
+
+  const archivedOnlineCount = React.useMemo(() => {
+    return archivedConversations.filter((c) => c.other_participant?.status === 'online').length;
+  }, [archivedConversations]);
+
+  // Real-time typing indicators across the conversation list
+  const typingMap = useConversationsTyping(conversations, user?.id);
+
+  const conversationsError =
+    user && conversationsState.userId === user.id ? conversationsState.error : null;
+  const isLoadingConversations = Boolean(
+    user && (isRefreshingConversations || conversationsState.userId !== user.id)
+  );
+
+  const loadConversations = React.useCallback(async () => {
+    if (!user) return;
+    setIsRefreshingConversations(true);
+
+    const result = await fetchUserConversations(user.id);
+    setIsRefreshingConversations(false);
+
+    if (result.error) {
+      setConversationsState({ userId: user.id, items: [], error: result.error });
+    } else {
+      setConversationsState({ userId: user.id, items: result.conversations, error: null });
+    }
+  }, [user]);
+
+  // Real-time Firestore subscription for the user's direct conversations + incoming alert engine
+  React.useEffect(() => {
+    if (!user || needsEmailVerification) return;
+    const uid = user.id;
+
+    hasHydratedConversationsRef.current = false;
+    lastSeenMessageTimeByConvRef.current.clear();
+
+    const unsubscribe = subscribeUserConversations(
+      uid,
+      (updated) => {
+        if (!hasHydratedConversationsRef.current) {
+          updated.forEach((conv) => {
+            const ms = new Date(conv.last_message_at || conv.updated_at).getTime();
+            if (!Number.isNaN(ms)) {
+              lastSeenMessageTimeByConvRef.current.set(conv.id, ms);
+            }
+          });
+          hasHydratedConversationsRef.current = true;
+        } else {
+          updated.forEach((conv) => {
+            const ms = new Date(conv.last_message_at || conv.updated_at).getTime();
+            const prevMs = lastSeenMessageTimeByConvRef.current.get(conv.id) ?? 0;
+
+            if (
+              !Number.isNaN(ms) &&
+              ms > prevMs + 500 &&
+              conv.last_message?.content &&
+              conv.last_message.sender_id &&
+              conv.last_message.sender_id !== uid
+            ) {
+              const isTabVisible =
+                typeof document !== 'undefined' && document.visibilityState === 'visible';
+              const isActiveAndVisible =
+                selectedConversationIdRef.current === conv.id && isTabVisible;
+
+              notifyIncomingMessage({
+                title: conv.title || conv.other_participant?.display_name || 'New Silica Message',
+                body: conv.last_message.content,
+                conversationId: conv.id,
+                isMuted: Boolean(conv.is_muted),
+                isActiveAndVisible,
+                onSelect: (targetId) => {
+                  setSelectedConversationId(targetId);
+                  setActiveTab(conv.is_archived ? 'archive' : 'chats');
+                },
+              });
+            }
+
+            if (!Number.isNaN(ms) && ms > prevMs) {
+              lastSeenMessageTimeByConvRef.current.set(conv.id, ms);
+            }
+          });
+        }
+
+        setConversationsState({ userId: uid, items: updated, error: null });
+      },
+      (errMessage) => {
+        setConversationsState({ userId: uid, items: [], error: errMessage });
+      }
+    );
+
+    return () => {
+      unsubscribe();
+    };
+  }, [user, needsEmailVerification]);
+
+  // Real-time Firestore subscription for active 24-hour Stories
+  React.useEffect(() => {
+    if (!user || needsEmailVerification) return;
+    const uid = user.id;
+
+    const unsubscribe = subscribeActiveStories(uid, (groups) => {
+      setStoriesState({ userId: uid, groups });
+    });
+
+    return () => {
+      unsubscribe();
+    };
+  }, [user, needsEmailVerification]);
+
+  const handleToggleConversationPref = React.useCallback(
+    async (
+      conversationId: string,
+      prefKey: 'isPinned' | 'isMuted' | 'isArchived',
+      nextValue: boolean
+    ) => {
+      if (!user) return;
+      const uid = user.id;
+      const targetConv = conversations.find((c) => c.id === conversationId);
+      const partnerId = targetConv?.other_participant?.id;
+      const participantsList =
+        targetConv?.participants && targetConv.participants.length > 0
+          ? targetConv.participants
+          : partnerId && partnerId !== uid
+          ? getSortedParticipants(uid, partnerId)
+          : undefined;
+
+      const summaryField =
+        prefKey === 'isPinned'
+          ? 'is_pinned'
+          : prefKey === 'isMuted'
+          ? 'is_muted'
+          : 'is_archived';
+
+      const prevValue = Boolean(targetConv?.[summaryField]);
+
+      // Optimistic local state update + pinned-first sort
+      setConversationsState((prev) => {
+        if (prev.userId !== uid) return prev;
+        const nextItems = sortConversationSummaries(
+          prev.items.map((item) =>
+            item.id === conversationId ? { ...item, [summaryField]: nextValue } : item
+          )
+        );
+        return { ...prev, items: nextItems };
+      });
+
+      const res = await updateConversationPreferences(
+        conversationId,
+        uid,
+        { [prefKey]: nextValue },
+        participantsList
+      );
+
+      if (!res.success) {
+        // Revert optimistic update on failure
+        setConversationsState((prev) => {
+          if (prev.userId !== uid) return prev;
+          const revertedItems = sortConversationSummaries(
+            prev.items.map((item) =>
+              item.id === conversationId ? { ...item, [summaryField]: prevValue } : item
+            )
+          );
+          return { ...prev, items: revertedItems };
+        });
+        toast.error(res.error || 'Could not save conversation preference.');
+        return;
+      }
+
+      if (prefKey === 'isPinned') {
+        toast.success(nextValue ? 'Chat pinned to top' : 'Chat unpinned');
+      } else if (prefKey === 'isMuted') {
+        toast.success(nextValue ? 'Notifications muted for this chat' : 'Notifications unmuted');
+      } else if (prefKey === 'isArchived') {
+        toast.success(nextValue ? 'Conversation moved to Archive' : 'Conversation restored to Chats');
+      }
+    },
+    [user, conversations]
+  );
+
+  const handleStartDirectConversation = async (targetUser: UserProfile) => {
+    if (!user) return;
+    setIsStartingChat(true);
+
+    const result = await createOrGetDirectConversation(targetUser.id, user.id);
+    setIsStartingChat(false);
+
+    if (result.error) {
+      toast.error(result.error);
+      return;
+    }
+
+    if (result.conversationId) {
+      setIsSearchDialogOpen(false);
+      setActiveTab('chats');
+      setSelectedConversationId(result.conversationId);
+
+      const existing = conversations.find((c) => c.id === result.conversationId);
+      if (!existing) {
+        const nowIso = new Date().toISOString();
+        const newSummary: ConversationSummary = {
+          id: result.conversationId,
+          type: 'direct',
+          title: targetUser.display_name,
+          avatar_url: targetUser.avatar_url,
+          created_by: user.id,
+          created_at: nowIso,
+          updated_at: nowIso,
+          last_message_at: nowIso,
+          unread_count: 0,
+          other_participant: targetUser,
+          last_message: null,
+        };
+        setConversationsState((prev) => ({
+          userId: user.id,
+          items: [newSummary, ...(prev.userId === user.id ? prev.items : [])],
+          error: null,
+        }));
+      }
+
+      toast.success(`Connected with ${targetUser.display_name}`);
+    }
+  };
+
+  const handleGroupCreated = React.useCallback((conversationId: string) => {
+    setActiveTab('chats');
+    setSelectedConversationId(conversationId);
+  }, []);
+
+  const handleUpdateGroup = React.useCallback(
+    async (
+      conversationId: string,
+      updates: { title?: string; description?: string }
+    ): Promise<boolean> => {
+      const res = await updateGroupDetails(conversationId, updates);
+      if (!res.success) {
+        toast.error(res.error || 'Could not update group details.');
+        return false;
+      }
+      toast.success('Group details updated');
+      return true;
+    },
+    []
+  );
+
+  const handleAddGroupMembers = React.useCallback(
+    async (conversationId: string, newMemberIds: string[]): Promise<boolean> => {
+      const target = conversations.find((c) => c.id === conversationId);
+      if (!target) return false;
+      const res = await addGroupMembers(
+        conversationId,
+        newMemberIds,
+        target.participants || []
+      );
+      if (!res.success) {
+        toast.error(res.error || 'Could not add member to group.');
+        return false;
+      }
+      toast.success('Member added to group');
+      return true;
+    },
+    [conversations]
+  );
+
+  const handleRemoveGroupMember = React.useCallback(
+    async (conversationId: string, targetUserId: string): Promise<boolean> => {
+      const target = conversations.find((c) => c.id === conversationId);
+      if (!target) return false;
+      const res = await removeGroupMember(
+        conversationId,
+        targetUserId,
+        target.participants || [],
+        target.admin_ids || []
+      );
+      if (!res.success) {
+        toast.error(res.error || 'Could not remove member.');
+        return false;
+      }
+      toast.success('Member removed from group');
+      return true;
+    },
+    [conversations]
+  );
+
+  const handleLeaveGroup = React.useCallback(
+    async (conversationId: string): Promise<boolean> => {
+      if (!user) return false;
+      const target = conversations.find((c) => c.id === conversationId);
+      if (!target) return false;
+      const res = await leaveGroupConversation(
+        conversationId,
+        user.id,
+        target.participants || [],
+        target.admin_ids || []
+      );
+      if (!res.success) {
+        toast.error(res.error || 'Could not leave group.');
+        return false;
+      }
+      if (selectedConversationId === conversationId) {
+        setSelectedConversationId(null);
+      }
+      toast.success(`Left "${target.title || 'group'}"`);
+      return true;
+    },
+    [user, conversations, selectedConversationId]
+  );
+
+  const handleReplyToStory = React.useCallback(
+    async (authorId: string, replyText: string) => {
+      if (!user || !replyText.trim() || authorId === user.id) return;
+      const convRes = await createOrGetDirectConversation(authorId, user.id);
+      if (convRes.error || !convRes.conversationId) {
+        toast.error(convRes.error || 'Could not open chat to send story reply.');
+        return;
+      }
+      const participants = getSortedParticipants(user.id, authorId);
+      const sendRes = await sendFirestoreMessage({
+        conversationId: convRes.conversationId,
+        senderId: user.id,
+        participants,
+        content: `Replied to your story: ${replyText.trim()}`,
+        messageType: 'text',
+      });
+      if (sendRes.error) {
+        toast.error(sendRes.error);
+        return;
+      }
+      toast.success('Reply sent to private chat!');
+    },
+    [user]
+  );
+
+  const selectedConversation = React.useMemo(() => {
+    return conversations.find((c) => c.id === selectedConversationId) || null;
+  }, [conversations, selectedConversationId]);
+
+  const totalUnreadCount = React.useMemo(
+    () => activeConversations.reduce((sum, c) => sum + (c.unread_count || 0), 0),
+    [activeConversations]
+  );
+
+  // 1. Loading state — Full 4-column Whisper workspace skeleton
+  if (isLoading) {
+    return <AppShellSkeleton />;
+  }
+
+  // 2. Unauthenticated or pending email verification -> Auth screen
+  if (!user || needsEmailVerification) {
+    return <AuthContainer />;
+  }
+
+  // 3. Authenticated state -> 4-Column Floating Lavender-Plum Messenger Shell
+  return (
+    <div className="flex h-dvh w-full max-w-[100vw] flex-col overflow-hidden bg-[#ECEEFF] text-[#1D1B2B] antialiased dark:bg-[#0C0C14] dark:text-[#F4F3FA] md:p-3 lg:p-4">
+      {/* Modals */}
+      <ProfileSetupDialog isOpen={isProfileIncomplete} />
+
+      <ProfileSettingsDialog
+        open={isProfileSettingsOpen}
+        onOpenChange={setIsProfileSettingsOpen}
+      />
+
+      <UserSearchDialog
+        open={isSearchDialogOpen}
+        onOpenChange={setIsSearchDialogOpen}
+        onSelectUser={handleStartDirectConversation}
+        isStartingConversation={isStartingChat}
+      />
+
+      <CreateGroupDialog
+        open={isCreateGroupOpen}
+        onOpenChange={setIsCreateGroupOpen}
+        currentUserId={user.id}
+        currentUserName={profile?.display_name || 'Silica User'}
+        onGroupCreated={handleGroupCreated}
+      />
+
+      <AddStoryDialog
+        open={isAddStoryOpen}
+        onOpenChange={setIsAddStoryOpen}
+        currentUserProfile={profile}
+      />
+
+      <StoryViewerModal
+        storyGroups={storyGroups}
+        initialGroupIndex={viewerStoryGroupIndex}
+        currentUserProfile={profile}
+        onClose={() => setViewerStoryGroupIndex(null)}
+        onAddStory={() => setIsAddStoryOpen(true)}
+        onReplyToStory={handleReplyToStory}
+      />
+
+      {/* Floating Rounded-3xl Workspace Frame */}
+      <div className="flex flex-1 min-h-0 w-full flex-col overflow-hidden bg-white dark:bg-[#151520] md:rounded-[1.625rem] md:border md:border-[#E5E2F5] md:dark:border-[#242236] md:shadow-[0_24px_60px_-20px_rgba(44,39,88,0.16)]">
+        {/* Mobile-only Compact Header */}
+        <Header
+          activeSectionTitle={
+            activeTab === 'chats'
+              ? 'My chats'
+              : activeTab === 'contacts'
+              ? 'Contacts'
+              : activeTab === 'archive'
+              ? 'Archive'
+              : 'Settings'
+          }
+          onMobileMenuToggle={() => setIsMobileNavOpen((prev) => !prev)}
+        />
+
+        {/* Main 4-Column Workspace */}
+        <div className="relative flex flex-1 min-h-0 overflow-hidden">
+          {/* Column 1: Left Navigation Sidebar (Desktop) */}
+          <SidebarNav
+            activeTab={activeTab}
+            onTabChange={(tab) => {
+              setActiveTab(tab);
+              setIsMobileNavOpen(false);
+            }}
+            conversations={activeConversations}
+            selectedConversationId={selectedConversationId}
+            searchQuery={globalChatSearch}
+            onSearchQueryChange={(val) => {
+              setGlobalChatSearch(val);
+              if (val.trim() && activeTab !== 'chats') {
+                setActiveTab('chats');
+              }
+            }}
+            onSelectConversation={(id) => {
+              setSelectedConversationId(id);
+              setActiveTab('chats');
+              setIsMobileNavOpen(false);
+            }}
+            conversationsCount={activeConversations.length}
+            archivedCount={archivedConversations.length}
+            unreadCount={totalUnreadCount}
+            ownStatus={ownStatus}
+            onOpenProfileSettings={() => setIsProfileSettingsOpen(true)}
+            onStartNewChat={() => setIsSearchDialogOpen(true)}
+            onCreateGroup={() => setIsCreateGroupOpen(true)}
+            className="hidden md:flex"
+          />
+
+          {/* Mobile Navigation Drawer */}
+          {isMobileNavOpen && (
+            <div
+              className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs md:hidden"
+              onClick={() => setIsMobileNavOpen(false)}
+            >
+              <div
+                className="relative h-full w-[250px] bg-white shadow-2xl dark:bg-[#151520]"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <button
+                  type="button"
+                  onClick={() => setIsMobileNavOpen(false)}
+                  className="absolute right-3 top-3.5 z-10 flex h-7 w-7 items-center justify-center rounded-full bg-[#F3F1FC] text-[#4C457A] dark:bg-[#242138] dark:text-white"
+                  aria-label="Close navigation"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+                <SidebarNav
+                  activeTab={activeTab}
+                  onTabChange={(tab) => {
+                    setActiveTab(tab);
+                    setIsMobileNavOpen(false);
+                  }}
+                  conversations={activeConversations}
+                  selectedConversationId={selectedConversationId}
+                  searchQuery={globalChatSearch}
+                  onSearchQueryChange={(val) => {
+                    setGlobalChatSearch(val);
+                    if (val.trim() && activeTab !== 'chats') {
+                      setActiveTab('chats');
+                    }
+                  }}
+                  onSelectConversation={(id) => {
+                    setSelectedConversationId(id);
+                    setActiveTab('chats');
+                    setIsMobileNavOpen(false);
+                  }}
+                  conversationsCount={activeConversations.length}
+                  archivedCount={archivedConversations.length}
+                  unreadCount={totalUnreadCount}
+                  ownStatus={ownStatus}
+                  onOpenProfileSettings={() => {
+                    setIsMobileNavOpen(false);
+                    setIsProfileSettingsOpen(true);
+                  }}
+                  onStartNewChat={() => {
+                    setIsMobileNavOpen(false);
+                    setIsSearchDialogOpen(true);
+                  }}
+                  onCreateGroup={() => {
+                    setIsMobileNavOpen(false);
+                    setIsCreateGroupOpen(true);
+                  }}
+                  className="w-full border-r-0"
+                />
+              </div>
+            </div>
+          )}
+
+          {/* Column 2: Dynamic Middle-Left Panel */}
+          <section
+            className={`flex h-full w-full flex-col border-r border-[#EEECF7] bg-white dark:border-[#242236] dark:bg-[#151520] md:w-[300px] lg:w-[324px] shrink-0 ${
+              isMobile && selectedConversationId ? 'hidden' : 'flex'
+            }`}
+            aria-label="Conversation panel"
+          >
+            {activeTab === 'chats' && (
+              <ConversationList
+                mode="active"
+                conversations={activeConversations}
+                archivedCount={archivedConversations.length}
+                presenceMap={presenceMap}
+                typingMap={typingMap}
+                onlineCount={activeOnlineCount}
+                selectedId={selectedConversationId}
+                searchQuery={globalChatSearch}
+                onSearchQueryChange={setGlobalChatSearch}
+                onSelectConversation={(id) => setSelectedConversationId(id)}
+                onStartNewChat={() => setIsSearchDialogOpen(true)}
+                onCreateGroup={() => setIsCreateGroupOpen(true)}
+                storiesTray={
+                  <StoriesTray
+                    currentUserProfile={profile}
+                    storyGroups={storyGroups}
+                    onAddStory={() => setIsAddStoryOpen(true)}
+                    onOpenStoryGroup={(idx) => setViewerStoryGroupIndex(idx)}
+                  />
+                }
+                onOpenArchive={() => setActiveTab('archive')}
+                onTogglePin={(id, next) => void handleToggleConversationPref(id, 'isPinned', next)}
+                onToggleMute={(id, next) => void handleToggleConversationPref(id, 'isMuted', next)}
+                onToggleArchive={(id, next) =>
+                  void handleToggleConversationPref(id, 'isArchived', next)
+                }
+                isLoading={isLoadingConversations}
+                error={conversationsError}
+                onRetry={loadConversations}
+              />
+            )}
+
+            {activeTab === 'contacts' && (
+              <ContactsView
+                onStartConversation={handleStartDirectConversation}
+                isStartingConversation={isStartingChat}
+              />
+            )}
+
+            {activeTab === 'archive' && (
+              <ConversationList
+                mode="archive"
+                conversations={archivedConversations}
+                presenceMap={presenceMap}
+                typingMap={typingMap}
+                onlineCount={archivedOnlineCount}
+                selectedId={selectedConversationId}
+                onSelectConversation={(id) => setSelectedConversationId(id)}
+                onBackToChats={() => setActiveTab('chats')}
+                onToggleMute={(id, next) => void handleToggleConversationPref(id, 'isMuted', next)}
+                onToggleArchive={(id, next) =>
+                  void handleToggleConversationPref(id, 'isArchived', next)
+                }
+                isLoading={isLoadingConversations}
+                error={conversationsError}
+                onRetry={loadConversations}
+              />
+            )}
+
+            {activeTab === 'settings' && (
+              <div className="flex flex-1 flex-col p-4 overflow-y-auto">
+                <h2 className="mb-3 text-[17px] font-bold tracking-tight text-[#1D1B2B] dark:text-white">
+                  Settings
+                </h2>
+                <motion.div
+                  whileHover={{ y: -2, scale: 1.01 }}
+                  whileTap={{ scale: 0.985 }}
+                  onClick={() => setIsProfileSettingsOpen(true)}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setIsProfileSettingsOpen(true);
+                    }
+                  }}
+                  title="Click to upload DP or edit profile"
+                  className="flex items-center gap-3 p-3.5 rounded-2xl border border-[#ECEAF7] bg-[#F8F7FD] hover:border-[#A855F7]/50 transition-colors cursor-pointer dark:border-[#27253B] dark:bg-[#1C1B2B] mb-4"
+                >
+                  <Avatar
+                    size="lg"
+                    src={profile?.avatar_url || user.photoURL}
+                    fallbackText={profile?.display_name || user.displayName || 'User'}
+                    status={ownStatus}
+                  />
+                  <div className="flex-1 min-w-0 text-left">
+                    <h3 className="text-sm font-bold text-[#1D1B2B] dark:text-white truncate">
+                      {profile?.display_name || user.displayName || 'Encrypted User'}
+                    </h3>
+                    <p className="text-xs font-medium text-[#6B5CE7] dark:text-[#C5BAFF] truncate">
+                      @{profile?.username || 'user'}
+                    </p>
+                    <p className="text-[11px] text-[#8D89A3] truncate mt-0.5">
+                      {user.email}
+                    </p>
+                  </div>
+                </motion.div>
+
+                {/* Luxury Theme Studio Section */}
+                <div className="mb-4 rounded-2xl border border-[#ECEAF7] bg-[#FAF9FF] p-3 dark:border-[#27253B] dark:bg-[#1B1A2A]">
+                  <div className="mb-2.5 flex items-center justify-between">
+                    <span className="text-[11px] font-bold uppercase tracking-[0.1em] text-[#4B4470] dark:text-[#CFC9EC]">
+                      Luxury Theme Studio
+                    </span>
+                    <span className="rounded-full bg-[#EFEAFF] px-2 py-0.5 text-[10px] font-semibold text-[#5E4FD4] dark:bg-[#2A2644] dark:text-[#D9F99D]">
+                      3 Modes
+                    </span>
+                  </div>
+                  <ThemeStudioSelector />
+                </div>
+
+                <div className="space-y-2 text-left">
+                  <motion.div whileHover={{ scale: 1.01 }} whileTap={{ scale: 0.985 }}>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        const nextOffline = !appearOffline;
+                        void setAppearOffline(nextOffline);
+                        toast.success(
+                          nextOffline
+                            ? 'You now appear offline to contacts.'
+                            : 'You are now visible as online.'
+                        );
+                      }}
+                      className="w-full justify-between gap-2.5 text-xs h-10 rounded-xl cursor-pointer"
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <Radio
+                          className={`h-4 w-4 ${
+                            ownStatus === 'online' ? 'text-[#A855F7]' : 'text-[#8D89A3]'
+                          }`}
+                        />
+                        <span>Presence Status</span>
+                      </span>
+                      <span
+                        className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold ${
+                          ownStatus === 'online'
+                            ? 'bg-[#FAF5FF] text-[#7E22CE] dark:bg-[#2A1B3D] dark:text-[#E9D5FF]'
+                            : 'bg-[#EFEFF5] text-[#6B6780] dark:bg-[#262438] dark:text-[#A4A0BC]'
+                        }`}
+                      >
+                        <span
+                          className={`h-2 w-2 rounded-full ${
+                            ownStatus === 'online'
+                              ? 'bg-[#A855F7] shadow-[0_0_8px_2px_rgba(168,85,247,0.85)]'
+                              : 'bg-[#9E9AB5]'
+                          }`}
+                        />
+                        {ownStatus === 'online' ? 'Online' : 'Offline'}
+                      </span>
+                    </Button>
+                  </motion.div>
+
+                  <motion.div whileHover={{ scale: 1.01 }} whileTap={{ scale: 0.985 }}>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        const nextSound = !notificationPrefs.soundEnabled;
+                        saveNotificationPreferences({ soundEnabled: nextSound });
+                        if (nextSound) {
+                          playIncomingMessageChime();
+                          toast.success('Message sound alerts enabled');
+                        } else {
+                          toast.success('Message sound alerts muted');
+                        }
+                      }}
+                      className="w-full justify-between gap-2.5 text-xs h-10 rounded-xl cursor-pointer"
+                    >
+                      <span className="flex items-center gap-2.5">
+                        {notificationPrefs.soundEnabled ? (
+                          <Volume2 className="h-4 w-4 text-[#7A68F0]" />
+                        ) : (
+                          <VolumeX className="h-4 w-4 text-[#8D89A3]" />
+                        )}
+                        <span>Message Sounds</span>
+                      </span>
+                      <span
+                        className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10.5px] font-semibold ${
+                          notificationPrefs.soundEnabled
+                            ? 'bg-[#EFEAFF] text-[#4E3EC8] dark:bg-[#2E2754] dark:text-[#D5CEFF]'
+                            : 'bg-[#EFEFF5] text-[#6B6780] dark:bg-[#262438] dark:text-[#A4A0BC]'
+                        }`}
+                      >
+                        {notificationPrefs.soundEnabled ? 'On' : 'Off'}
+                      </span>
+                    </Button>
+                  </motion.div>
+
+                  {/* Custom Subtle Notification Chime Selector */}
+                  <div className="rounded-2xl border border-[#ECEAF7] bg-[#FAF9FF] p-3 dark:border-[#27253B] dark:bg-[#1B1A2A]">
+                    <div className="mb-2 flex items-center justify-between">
+                      <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#4B4470] dark:text-[#CFC9EC]">
+                        <Music2 className="h-3.5 w-3.5 text-[#7A68F0]" />
+                        <span>Notification Chime</span>
+                      </span>
+                      <span className="text-[10px] text-[#8E89A6]">Tap to preview</span>
+                    </div>
+                    <div className="grid grid-cols-1 gap-1">
+                      {NOTIFICATION_SOUNDS.map((chime) => {
+                        const isChosen = notificationPrefs.soundId === chime.id;
+                        return (
+                          <motion.button
+                            key={chime.id}
+                            type="button"
+                            whileHover={{ x: 2, scale: 1.01 }}
+                            whileTap={{ scale: 0.98 }}
+                            onClick={() => {
+                              saveNotificationPreferences({
+                                soundId: chime.id,
+                                soundEnabled: true,
+                              });
+                              playIncomingMessageChime(chime.id);
+                            }}
+                            className={`flex items-center justify-between rounded-xl px-2.5 py-2 text-left transition-colors cursor-pointer ${
+                              isChosen
+                                ? 'bg-[#EFEAFF] text-[#2F2566] ring-1 ring-[#C9BCFF] dark:bg-[#2C264F] dark:text-white dark:ring-[#5E4FD4]'
+                                : 'hover:bg-white text-[#4A4563] dark:text-[#C4C0DB] dark:hover:bg-[#232138]'
+                            }`}
+                          >
+                            <div className="min-w-0 pr-2">
+                              <p className="text-xs font-semibold truncate">{chime.label}</p>
+                              <p className="text-[10.5px] text-[#8A85A3] dark:text-[#9893B5] truncate">
+                                {chime.description}
+                              </p>
+                            </div>
+                            <span
+                              className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full ${
+                                isChosen
+                                  ? 'bg-[#6D5CE7] text-white'
+                                  : 'bg-[#ECE9F7] text-[#6D678A] dark:bg-[#2B2842] dark:text-[#B4AFCE]'
+                              }`}
+                            >
+                              {isChosen ? (
+                                <Check className="h-3 w-3" strokeWidth={3} />
+                              ) : (
+                                <Play className="h-2.5 w-2.5 ml-0.5" />
+                              )}
+                            </span>
+                          </motion.button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <motion.div whileHover={{ scale: 1.01 }} whileTap={{ scale: 0.985 }}>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={async () => {
+                        const nextDesktop = !notificationPrefs.desktopEnabled;
+                        if (nextDesktop) {
+                          const permission = await requestDesktopNotificationPermission();
+                          if (permission === 'unsupported') {
+                            toast.error('Desktop notifications are not supported in this browser.');
+                            return;
+                          }
+                          if (permission !== 'granted') {
+                            saveNotificationPreferences({ desktopEnabled: false });
+                            toast.error(
+                              'Browser notification permission was blocked. Enable it in browser site settings.'
+                            );
+                            return;
+                          }
+                          saveNotificationPreferences({ desktopEnabled: true });
+                          toast.success('Desktop notifications enabled');
+                        } else {
+                          saveNotificationPreferences({ desktopEnabled: false });
+                          toast.success('Desktop notifications disabled');
+                        }
+                      }}
+                      className="w-full justify-between gap-2.5 text-xs h-10 rounded-xl cursor-pointer"
+                    >
+                      <span className="flex items-center gap-2.5">
+                        {notificationPrefs.desktopEnabled ? (
+                          <Bell className="h-4 w-4 text-[#7A68F0]" />
+                        ) : (
+                          <BellOff className="h-4 w-4 text-[#8D89A3]" />
+                        )}
+                        <span>Desktop Alerts</span>
+                      </span>
+                      <span
+                        className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10.5px] font-semibold ${
+                          notificationPrefs.desktopEnabled
+                            ? 'bg-[#EFEAFF] text-[#4E3EC8] dark:bg-[#2E2754] dark:text-[#D5CEFF]'
+                            : 'bg-[#EFEFF5] text-[#6B6780] dark:bg-[#262438] dark:text-[#A4A0BC]'
+                        }`}
+                      >
+                        {notificationPrefs.desktopEnabled ? 'On' : 'Off'}
+                      </span>
+                    </Button>
+                  </motion.div>
+
+                  <motion.div whileHover={{ scale: 1.01 }} whileTap={{ scale: 0.985 }}>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setIsProfileSettingsOpen(true)}
+                      className="w-full justify-start gap-2.5 text-xs h-10 rounded-xl cursor-pointer"
+                    >
+                      <User className="h-4 w-4 text-[#7A68F0]" />
+                      <span>Edit Profile & Handle</span>
+                    </Button>
+                  </motion.div>
+
+                  <motion.div whileHover={{ scale: 1.01 }} whileTap={{ scale: 0.985 }}>
+                    <Button
+                      variant="destructive"
+                      size="sm"
+                      onClick={() => signOut()}
+                      className="w-full justify-start gap-2.5 text-xs h-10 rounded-xl mt-6 cursor-pointer"
+                    >
+                      <LogOut className="h-4 w-4" />
+                      <span>Sign Out</span>
+                    </Button>
+                  </motion.div>
+                </div>
+              </div>
+            )}
+          </section>
+
+          {/* Columns 3 & 4: Active Chat Card + Right Details Panel */}
+          <main
+            className={`relative flex h-full flex-1 min-w-0 overflow-hidden bg-[#FAF9FF] p-2.5 lg:p-3 dark:bg-[#10101A] ${
+              isMobile && !selectedConversationId ? 'hidden md:flex' : 'flex'
+            }`}
+            aria-label="Active conversation stage"
+          >
+            {selectedConversation ? (
+              <ActiveConversationView
+                conversation={selectedConversation}
+                onBack={() => setSelectedConversationId(null)}
+                isMobile={isMobile}
+                onStartNewChat={() => setIsSearchDialogOpen(true)}
+                onTogglePin={(next) =>
+                  void handleToggleConversationPref(selectedConversation.id, 'isPinned', next)
+                }
+                onToggleMute={(next) =>
+                  void handleToggleConversationPref(selectedConversation.id, 'isMuted', next)
+                }
+                onToggleArchive={(next) =>
+                  void handleToggleConversationPref(selectedConversation.id, 'isArchived', next)
+                }
+                onUpdateGroup={handleUpdateGroup}
+                onAddGroupMembers={handleAddGroupMembers}
+                onRemoveGroupMember={handleRemoveGroupMember}
+                onLeaveGroup={handleLeaveGroup}
+              />
+            ) : (
+              <div className="flex h-full w-full gap-3 overflow-hidden">
+                <div className="flex-1 min-w-0 h-full">
+                  <EmptyChatState
+                    onStartNewChat={() => setIsSearchDialogOpen(true)}
+                    onOpenContacts={() => setActiveTab('contacts')}
+                  />
+                </div>
+                <div className="hidden xl:flex w-[18.5rem] shrink-0 h-full">
+                  <ConversationDetailsPanel
+                    conversation={null}
+                    currentUserProfile={profile}
+                    messages={[]}
+                    onStartNewChat={() => setIsSearchDialogOpen(true)}
+                  />
+                </div>
+              </div>
+            )}
+          </main>
+        </div>
+
+        {/* Luxury Global Footer Watermark Bar */}
+        <footer className="flex items-center justify-between border-t border-[#EEECF7] bg-[#FDFCFF] px-[1rem] py-[0.375rem] text-[0.6875rem] text-[#6E698A] shrink-0 dark:border-[#242236] dark:bg-[#12121C] dark:text-[#A29DC0]">
+          <div className="flex items-center gap-[0.5rem] min-w-0">
+            <ShieldCheck className="h-[0.8125rem] w-[0.8125rem] shrink-0 text-[#6D5CE7] dark:text-[#C5BAFF]" />
+            <span className="font-semibold text-[#1D1B2B] dark:text-white">Silica</span>
+            <span aria-hidden="true" className="opacity-45">·</span>
+            <span className="truncate hidden sm:inline">
+              SubtleCrypto AES-256-GCM Encrypted Workspace
+            </span>
+          </div>
+
+          <motion.div
+            whileHover={{ scale: 1.02 }}
+            className="inline-flex items-center gap-[0.375rem] rounded-full border border-[#E5E0FA] bg-[#F6F3FF] px-[0.6875rem] py-[0.1875rem] text-[0.65rem] font-semibold tracking-wide text-[#4D4382] shadow-2xs dark:border-white/10 dark:bg-[#1E1C30] dark:text-[#D5CEFF]"
+          >
+            <Sparkles className="h-[0.6875rem] w-[0.6875rem] text-[#A855F7] dark:text-[#D9F99D]" />
+            <span>
+              Powerd By <strong className="font-bold text-[#1D1B2B] dark:text-white">CrosX Dev Studio</strong>
+            </span>
+          </motion.div>
+        </footer>
+      </div>
+    </div>
+  );
+}

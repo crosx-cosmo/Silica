@@ -1,0 +1,230 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+@custom-variant dark (&:where(.dark, .dark *));
+@custom-variant reading (&:where(.reading, .reading *));
+
+@layer base {
+  :root,
+  html.light {
+    color-scheme: light;
+    --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    --font-mono: 'JetBrains Mono', monospace;
+
+    /* Fluid Typography (REM + VW via clamp) */
+    --text-fluid-xs: clamp(0.6875rem, 0.65rem + 0.18vw, 0.75rem);
+    --text-fluid-sm: clamp(0.78125rem, 0.74rem + 0.22vw, 0.875rem);
+    --text-fluid-base: clamp(0.875rem, 0.83rem + 0.25vw, 0.96875rem);
+    --text-fluid-lg: clamp(1rem, 0.94rem + 0.35vw, 1.125rem);
+    --text-fluid-xl: clamp(1.125rem, 1.02rem + 0.55vw, 1.375rem);
+    --text-fluid-2xl: clamp(1.375rem, 1.2rem + 0.9vw, 1.875rem);
+
+    /* Fluid Spacing (REM + VW via clamp) */
+    --space-fluid-xs: clamp(0.25rem, 0.2rem + 0.25vw, 0.375rem);
+    --space-fluid-sm: clamp(0.5rem, 0.42rem + 0.4vw, 0.75rem);
+    --space-fluid-md: clamp(0.75rem, 0.62rem + 0.65vw, 1.25rem);
+    --space-fluid-lg: clamp(1rem, 0.82rem + 0.9vw, 1.75rem);
+
+    /* Thin Border Details (PX strictly for borders/dividers) */
+    --border-hairline: 1px solid rgba(255, 255, 255, 0.07);
+    --border-subtle: 1px solid rgba(255, 255, 255, 0.12);
+    --bg-app: #ECEEFF;
+    --text-primary: #1D1B2B;
+  }
+
+  html.dark {
+    color-scheme: dark;
+    --bg-app: #0C0C14;
+    --text-primary: #F4F3FA;
+  }
+
+  html.reading {
+    color-scheme: light;
+    --bg-app: #EFE7D6;
+    --text-primary: #2B231A;
+  }
+
+  html {
+    font-size: 100%;
+    box-sizing: border-box;
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+    max-width: 100vw;
+    overflow-x: hidden;
+  }
+
+  *,
+  *::before,
+  *::after {
+    box-sizing: inherit;
+    border-color: rgba(255, 255, 255, 0.07);
+  }
+
+  body {
+    background-color: var(--bg-app);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: var(--text-fluid-base);
+    line-height: 1.5;
+    width: 100%;
+    max-width: 100vw;
+    min-height: 100dvh;
+    overflow-x: hidden;
+    overflow-y: hidden;
+  }
+}
+
+/* Signature Whisper subtle chat lattice backdrop */
+.bg-chat-lattice {
+  background-color: #FAF9FF;
+  background-image: radial-gradient(rgba(109, 92, 231, 0.07) 1px, transparent 1px);
+  background-size: 1.25rem 1.25rem;
+}
+
+.dark .bg-chat-lattice {
+  background-color: #13131D;
+  background-image: radial-gradient(rgba(165, 148, 249, 0.06) 1px, transparent 1px);
+  background-size: 1.25rem 1.25rem;
+}
+
+.reading .bg-chat-lattice {
+  background-color: #F6F0E2;
+  background-image: radial-gradient(rgba(156, 107, 48, 0.12) 1px, transparent 1px);
+  background-size: 1.25rem 1.25rem;
+}
+
+/* Reading Mode Editorial Parchment & Low-Blue-Light Comfort Overrides */
+html.reading body {
+  background-color: #EFE7D6;
+  color: #2B231A;
+  letter-spacing: 0.004em;
+}
+
+html.reading .bg-white {
+  background-color: #FBF7EE !important;
+}
+
+html.reading .bg-\[\#FAF9FF\],
+html.reading .bg-\[\#F8F7FC\],
+html.reading .bg-\[\#F8F7FD\],
+html.reading .bg-\[\#F7F5FF\],
+html.reading .bg-\[\#F7F6FC\] {
+  background-color: #F5EFE2 !important;
+}
+
+html.reading .bg-\[\#ECEEFF\],
+html.reading .bg-\[\#F3F0FF\],
+html.reading .bg-\[\#F3F1FC\],
+html.reading .bg-\[\#EFEAFF\] {
+  background-color: #EBE1CE !important;
+}
+
+html.reading .border-\[\#EAE8F6\],
+html.reading .border-\[\#EEECF7\],
+html.reading .border-\[\#ECEAF7\],
+html.reading .border-\[\#E8E5F5\],
+html.reading .border-\[\#E5E2F5\],
+html.reading .border-\[\#EDE6FA\],
+html.reading .border-\[\#E6E3F4\] {
+  border-color: #E2D6C1 !important;
+}
+
+html.reading .text-\[\#1D1B2B\],
+html.reading .text-\[\#231F3A\],
+html.reading .text-\[\#2A2740\] {
+  color: #2B231A !important;
+}
+
+html.reading .text-\[\#6A6680\],
+html.reading .text-\[\#6E6A86\],
+html.reading .text-\[\#7E7A96\],
+html.reading .text-\[\#8E8AA6\],
+html.reading .text-\[\#8D89A3\] {
+  color: #6B5B47 !important;
+}
+
+/* Viewport-safe full height containers (100svh / 100dvh) */
+.h-viewport-safe {
+  height: 100svh;
+  height: 100dvh;
+  max-height: 100dvh;
+}
+
+.min-h-viewport-safe {
+  min-height: 100svh;
+  min-height: 100dvh;
+}
+
+/* Fluid Typography & Spacing Utilities */
+.text-fluid-xs {
+  font-size: var(--text-fluid-xs);
+}
+
+.text-fluid-sm {
+  font-size: var(--text-fluid-sm);
+}
+
+.text-fluid-base {
+  font-size: var(--text-fluid-base);
+}
+
+.text-fluid-lg {
+  font-size: var(--text-fluid-lg);
+}
+
+.text-fluid-xl {
+  font-size: var(--text-fluid-xl);
+}
+
+.text-fluid-2xl {
+  font-size: var(--text-fluid-2xl);
+}
+
+.p-fluid-sm {
+  padding: var(--space-fluid-sm);
+}
+
+.p-fluid-md {
+  padding: var(--space-fluid-md);
+}
+
+.px-fluid-md {
+  padding-left: var(--space-fluid-md);
+  padding-right: var(--space-fluid-md);
+}
+
+.gap-fluid-sm {
+  gap: var(--space-fluid-sm);
+}
+
+.gap-fluid-md {
+  gap: var(--space-fluid-md);
+}
+
+/* Custom subtle scrollbars scaled in REM */
+::-webkit-scrollbar {
+  width: 0.3125rem;
+  height: 0.3125rem;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(145, 138, 175, 0.25);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(165, 148, 249, 0.42);
+}
+
+html.reading ::-webkit-scrollbar-thumb {
+  background: rgba(146, 118, 82, 0.32);
+}
+
+html.reading ::-webkit-scrollbar-thumb:hover {
+  background: rgba(146, 118, 82, 0.5);
+}
+

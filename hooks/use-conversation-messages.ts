@@ -1,0 +1,1080 @@
+'use client';
+
+import * as React from 'react';
+import { collection, onSnapshot, query, where } from 'firebase/firestore';
+import {
+  db,
+  getSortedParticipants,
+  handleFirestoreError,
+  OperationType,
+} from '@/lib/firebase/client';
+import {
+  sendMessage as serviceSendMessage,
+  editMessage as serviceEditMessage,
+  deleteMessage as serviceDeleteMessage,
+  toggleMessageReaction as serviceToggleReaction,
+  markConversationAsRead,
+  markMessagesAsRead,
+  setTypingIndicator,
+  cacheUserProfile,
+  mapFirestoreMessageDoc,
+  decryptExtendedMessage,
+  firestoreTimestampToIso,
+} from '@/lib/services/message-service';
+import { isE2eePayload } from '@/lib/crypto/e2ee-service';
+import { resolveAttachmentsSignedUrls } from '@/lib/services/attachment-service';
+import type {
+  ExtendedMessage,
+  MessageReactionGroup,
+  NewAttachmentPayload,
+  QuotedMessageSummary,
+  MessageAttachment,
+} from '@/types/chat.types';
+import type { UserProfile } from '@/types/database.types';
+
+interface UseConversationMessagesProps {
+  conversationId: string | null;
+  currentUserId: string | null;
+  currentUserProfile?: UserProfile | null;
+  otherParticipant?: UserProfile | null;
+  conversationParticipants?: string[];
+  participantProfiles?: UserProfile[];
+}
+
+function parseParticipantsFromConversationId(
+  conversationId: string,
+  currentUserId: string,
+  otherUid?: string
+): string[] | null {
+  if (otherUid && currentUserId && otherUid !== currentUserId) {
+    return getSortedParticipants(currentUserId, otherUid);
+  }
+  if (!conversationId.startsWith('dm_')) return null;
+
+  const prefix = `dm_${currentUserId}_`;
+  if (conversationId.startsWith(prefix)) {
+    const second = conversationId.slice(prefix.length);
+    if (second) return [currentUserId, second];
+  }
+  const suffix = `_${currentUserId}`;
+  if (conversationId.endsWith(suffix)) {
+    const first = conversationId.slice(3, conversationId.length - suffix.length);
+    if (first) return [first, currentUserId];
+  }
+  return null;
+}
+
+export function useConversationMessages({
+  conversationId,
+  currentUserId,
+  currentUserProfile,
+  otherParticipant,
+  conversationParticipants,
+  participantProfiles,
+}: UseConversationMessagesProps) {
+  const [threadState, setThreadState] = React.useState<{
+    conversationId: string | null;
+    rawMessages: ExtendedMessage[];
+    nestedReactionsByMsg: Record<string, Array<{ emoji: string; userId: string }>>;
+    legacyReactionsByMsg: Record<string, Array<{ emoji: string; userId: string }>>;
+    otherLastReadAt: string | null;
+    error: string | null;
+  }>({
+    conversationId: null,
+    rawMessages: [],
+    nestedReactionsByMsg: {},
+    legacyReactionsByMsg: {},
+    otherLastReadAt: null,
+    error: null,
+  });
+
+  const [optimisticMessages, setOptimisticMessages] = React.useState<ExtendedMessage[]>([]);
+  const [signedUrlsByPath, setSignedUrlsByPath] = React.useState<Record<string, string>>({});
+
+  // Real-time multi-user typing indicator state (maps userId -> typingAt epoch ms)
+  const [typingUsersState, setTypingUsersState] = React.useState<{
+    conversationId: string | null;
+    entries: Array<{ uid: string; typingMs: number }>;
+  }>({ conversationId: null, entries: [] });
+
+  // Older-message pagination window per conversation
+  const INITIAL_PAGE_SIZE = 50;
+  const PAGE_INCREMENT = 40;
+  const [pageLimitState, setPageLimitState] = React.useState<{
+    conversationId: string | null;
+    limit: number;
+  }>({ conversationId: null, limit: INITIAL_PAGE_SIZE });
+
+  // Track message IDs already queued/marked as read for the active conversation
+  const markedReadIdsRef = React.useRef<Set<string>>(new Set());
+  const pendingReadIdsRef = React.useRef<Set<string>>(new Set());
+  const flushReadTimerRef = React.useRef<number | null>(null);
+  // Active per-message reactions sub-collection unsubscribers
+  const messageReactionUnsubsRef = React.useRef<Map<string, () => void>>(new Map());
+  // Typing heartbeat refs
+  const otherTypingExpiryTimerRef = React.useRef<number | null>(null);
+  const stopLocalTypingTimerRef = React.useRef<number | null>(null);
+  const lastTypingSentAtRef = React.useRef<number>(0);
+  const isLocallyTypingRef = React.useRef<boolean>(false);
+  const allMessagesRef = React.useRef<ExtendedMessage[]>([]);
+  const optimisticMessagesRef = React.useRef<ExtendedMessage[]>([]);
+
+  const [replyState, setReplyState] = React.useState<{
+    conversationId: string | null;
+    message: ExtendedMessage | null;
+  }>({ conversationId: null, message: null });
+
+  const [editState, setEditState] = React.useState<{
+    conversationId: string | null;
+    messageId: string | null;
+  }>({ conversationId: null, messageId: null });
+
+  const replyingTo =
+    replyState.conversationId === conversationId ? replyState.message : null;
+  const setReplyingTo = React.useCallback(
+    (msg: ExtendedMessage | null) => {
+      setReplyState({ conversationId, message: msg });
+    },
+    [conversationId]
+  );
+
+  const editingMessageId =
+    editState.conversationId === conversationId ? editState.messageId : null;
+  const setEditingMessageId = React.useCallback(
+    (msgId: string | null) => {
+      setEditState({ conversationId, messageId: msgId });
+    },
+    [conversationId]
+  );
+
+  const isCurrentThreadLoaded = Boolean(
+    conversationId && threadState.conversationId === conversationId
+  );
+  const isLoading = Boolean(conversationId && currentUserId && !isCurrentThreadLoaded);
+  const error = isCurrentThreadLoaded ? threadState.error : null;
+  const otherParticipantLastReadAt = isCurrentThreadLoaded ? threadState.otherLastReadAt : null;
+
+  const currentPageLimit =
+    pageLimitState.conversationId === conversationId ? pageLimitState.limit : INITIAL_PAGE_SIZE;
+
+  // Map of participant profiles by UID for fast group & DM sender lookup
+  const profilesById = React.useMemo(() => {
+    const map: Record<string, UserProfile> = {};
+    if (currentUserProfile) map[currentUserProfile.id] = currentUserProfile;
+    if (otherParticipant) map[otherParticipant.id] = otherParticipant;
+    if (participantProfiles) {
+      participantProfiles.forEach((p) => {
+        if (p?.id) map[p.id] = p;
+      });
+    }
+    return map;
+  }, [currentUserProfile, otherParticipant, participantProfiles]);
+
+  // Cache participant profiles for synchronous bubble rendering
+  React.useEffect(() => {
+    if (currentUserProfile) cacheUserProfile(currentUserProfile);
+    if (otherParticipant) cacheUserProfile(otherParticipant);
+    if (participantProfiles) {
+      participantProfiles.forEach((p) => {
+        if (p?.id) cacheUserProfile(p);
+      });
+    }
+  }, [currentUserProfile, otherParticipant, participantProfiles]);
+
+  // Stable primitive key for conversationParticipants array
+  const participantsKey = conversationParticipants ? conversationParticipants.join(',') : '';
+  const otherParticipantId = otherParticipant?.id;
+
+  const participantsList = React.useMemo<string[] | null>(() => {
+    if (!conversationId || !currentUserId) return null;
+    if (participantsKey) {
+      const list = participantsKey.split(',').filter(Boolean);
+      if (list.length > 0) return list;
+    }
+    return parseParticipantsFromConversationId(conversationId, currentUserId, otherParticipantId);
+  }, [conversationId, currentUserId, participantsKey, otherParticipantId]);
+
+  const activeTypingUserIds = React.useMemo(() => {
+    if (!conversationId || typingUsersState.conversationId !== conversationId) return [];
+    return typingUsersState.entries.map((e) => e.uid);
+  }, [conversationId, typingUsersState]);
+
+  const typingUserProfiles = React.useMemo<UserProfile[]>(() => {
+    return activeTypingUserIds
+      .map((uid) => profilesById[uid])
+      .filter((p): p is UserProfile => Boolean(p));
+  }, [activeTypingUserIds, profilesById]);
+
+  const typingUserNames = React.useMemo(() => {
+    return activeTypingUserIds.map((uid) => {
+      const p = profilesById[uid];
+      if (!p) return otherParticipant?.display_name?.split(' ')[0] || 'Recipient';
+      return p.display_name.split(' ')[0] || p.display_name;
+    });
+  }, [activeTypingUserIds, profilesById, otherParticipant]);
+
+  const isOtherTyping = typingUserNames.length > 0;
+
+  // Real-time Firestore subscriptions for messages, legacy reactions, and member read receipts
+  React.useEffect(() => {
+    if (!conversationId || !currentUserId) {
+      return;
+    }
+
+    const activeConvId = conversationId;
+    const messagesPath = `conversations/${activeConvId}/messages`;
+    const legacyReactionsPath = `conversations/${activeConvId}/reactions`;
+    const membersPath = `conversations/${activeConvId}/members`;
+
+    const messagesQuery = query(
+      collection(db, 'conversations', activeConvId, 'messages'),
+      where('participants', 'array-contains', currentUserId)
+    );
+
+    const legacyReactionsQuery = query(
+      collection(db, 'conversations', activeConvId, 'reactions'),
+      where('participants', 'array-contains', currentUserId)
+    );
+
+    const membersQuery = query(
+      collection(db, 'conversations', activeConvId, 'members'),
+      where('participants', 'array-contains', currentUserId)
+    );
+
+    const emptyReactions = new Map<string, MessageReactionGroup[]>();
+
+    const unsubMessages = onSnapshot(
+      messagesQuery,
+      (snapshot) => {
+        const parsed = snapshot.docs.map((docSnap) =>
+          mapFirestoreMessageDoc(
+            docSnap.id,
+            docSnap.data() as Record<string, unknown>,
+            emptyReactions
+          )
+        );
+
+        // Chronological sort client-side (avoids composite index requirements)
+        parsed.sort(
+          (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+        );
+
+        const applyMessagesState = (resolvedMessages: ExtendedMessage[]) => {
+          setThreadState((prev) => ({
+            conversationId: activeConvId,
+            rawMessages: resolvedMessages,
+            nestedReactionsByMsg:
+              prev.conversationId === activeConvId ? prev.nestedReactionsByMsg : {},
+            legacyReactionsByMsg:
+              prev.conversationId === activeConvId ? prev.legacyReactionsByMsg : {},
+            otherLastReadAt:
+              prev.conversationId === activeConvId ? prev.otherLastReadAt : null,
+            error: null,
+          }));
+        };
+
+        const needsAsyncDecryption = parsed.some(
+          (m) => isE2eePayload(m.content) || isE2eePayload(m.reply_to?.content)
+        );
+
+        if (needsAsyncDecryption) {
+          void Promise.all(parsed.map((m) => decryptExtendedMessage(m))).then((decrypted) => {
+            applyMessagesState(decrypted);
+          });
+        } else {
+          applyMessagesState(parsed);
+        }
+
+        // Resolve R2 presigned URLs for any attachments in this thread
+        const allAttachments = parsed.flatMap((m) => m.attachments || []);
+        if (allAttachments.length > 0) {
+          resolveAttachmentsSignedUrls(allAttachments).then((hydrated) => {
+            const updates: Record<string, string> = {};
+            hydrated.forEach((att) => {
+              if (att.signedUrl) {
+                updates[att.storage_path] = att.signedUrl;
+              }
+            });
+            if (Object.keys(updates).length > 0) {
+              setSignedUrlsByPath((prev) => {
+                let changed = false;
+                for (const [k, v] of Object.entries(updates)) {
+                  if (prev[k] !== v) {
+                    changed = true;
+                    break;
+                  }
+                }
+                return changed ? { ...prev, ...updates } : prev;
+              });
+            }
+          });
+        }
+
+        // Only update conversation read cursor when tab is actively visible
+        const lastMsg = parsed[parsed.length - 1];
+        if (
+          typeof document !== 'undefined' &&
+          document.visibilityState === 'visible' &&
+          (!lastMsg || lastMsg.sender_id !== currentUserId)
+        ) {
+          void markConversationAsRead(
+            activeConvId,
+            currentUserId,
+            participantsList || undefined
+          );
+        }
+      },
+      (err) => {
+        let errorMessage = err.message;
+        try {
+          handleFirestoreError(err, OperationType.LIST, messagesPath);
+        } catch (wrapped) {
+          errorMessage = wrapped instanceof Error ? wrapped.message : err.message;
+        }
+        setThreadState((prev) => ({
+          conversationId: activeConvId,
+          rawMessages: prev.conversationId === activeConvId ? prev.rawMessages : [],
+          nestedReactionsByMsg:
+            prev.conversationId === activeConvId ? prev.nestedReactionsByMsg : {},
+          legacyReactionsByMsg:
+            prev.conversationId === activeConvId ? prev.legacyReactionsByMsg : {},
+          otherLastReadAt:
+            prev.conversationId === activeConvId ? prev.otherLastReadAt : null,
+          error: errorMessage,
+        }));
+      }
+    );
+
+    const unsubLegacyReactions = onSnapshot(
+      legacyReactionsQuery,
+      (snapshot) => {
+        const nextLegacy: Record<string, Array<{ emoji: string; userId: string }>> = {};
+        snapshot.docs.forEach((d) => {
+          const data = d.data() as { messageId?: string; emoji?: string; userId?: string };
+          if (!data.messageId || !data.emoji || !data.userId) return;
+          if (!nextLegacy[data.messageId]) nextLegacy[data.messageId] = [];
+          nextLegacy[data.messageId].push({ emoji: data.emoji, userId: data.userId });
+        });
+
+        setThreadState((prev) => {
+          if (
+            prev.conversationId === activeConvId &&
+            Object.keys(prev.legacyReactionsByMsg).length === 0 &&
+            Object.keys(nextLegacy).length === 0
+          ) {
+            return prev;
+          }
+          return {
+            conversationId: activeConvId,
+            rawMessages: prev.conversationId === activeConvId ? prev.rawMessages : [],
+            nestedReactionsByMsg:
+              prev.conversationId === activeConvId ? prev.nestedReactionsByMsg : {},
+            legacyReactionsByMsg: nextLegacy,
+            otherLastReadAt:
+              prev.conversationId === activeConvId ? prev.otherLastReadAt : null,
+            error: prev.conversationId === activeConvId ? prev.error : null,
+          };
+        });
+      },
+      (err) => {
+        console.warn(`Legacy reactions listener note (${legacyReactionsPath}):`, err.message);
+      }
+    );
+
+    const unsubMembers = onSnapshot(
+      membersQuery,
+      (snapshot) => {
+        let latestOtherReadIso: string | null = null;
+        let latestOtherReadMs = 0;
+
+        const TYPING_TTL_MS = 6500;
+        const nowMs = Date.now();
+        const freshTypingEntries: Array<{ uid: string; typingMs: number }> = [];
+
+        snapshot.docs.forEach((d) => {
+          const data = d.data() as {
+            userId?: string;
+            lastReadAt?: unknown;
+            typingAt?: unknown;
+          };
+          if (data.userId && data.userId !== currentUserId) {
+            if (data.lastReadAt) {
+              const iso = firestoreTimestampToIso(data.lastReadAt);
+              const ms = new Date(iso).getTime();
+              if (!Number.isNaN(ms) && ms > latestOtherReadMs) {
+                latestOtherReadMs = ms;
+                latestOtherReadIso = iso;
+              }
+            }
+            if (data.typingAt) {
+              let typingMs: number | null = null;
+              const rawTyping = data.typingAt;
+              if (
+                typeof rawTyping === 'object' &&
+                rawTyping !== null &&
+                'toMillis' in rawTyping
+              ) {
+                typingMs = (rawTyping as { toMillis: () => number }).toMillis();
+              } else if (typeof rawTyping === 'string') {
+                const parsedMs = Date.parse(rawTyping);
+                if (!Number.isNaN(parsedMs)) typingMs = parsedMs;
+              }
+              if (typingMs !== null) {
+                const ageMs = nowMs - typingMs;
+                if (ageMs < TYPING_TTL_MS && ageMs > -15000) {
+                  freshTypingEntries.push({
+                    uid: data.userId,
+                    typingMs,
+                  });
+                }
+              }
+            }
+          }
+        });
+
+        if (latestOtherReadIso) {
+          setThreadState((prev) => {
+            if (
+              prev.conversationId === activeConvId &&
+              prev.otherLastReadAt === latestOtherReadIso
+            ) {
+              return prev;
+            }
+            return {
+              conversationId: activeConvId,
+              rawMessages: prev.conversationId === activeConvId ? prev.rawMessages : [],
+              nestedReactionsByMsg:
+                prev.conversationId === activeConvId ? prev.nestedReactionsByMsg : {},
+              legacyReactionsByMsg:
+                prev.conversationId === activeConvId ? prev.legacyReactionsByMsg : {},
+              otherLastReadAt: latestOtherReadIso,
+              error: prev.conversationId === activeConvId ? prev.error : null,
+            };
+          });
+        }
+
+        const scheduleExpiryCheck = (entries: Array<{ uid: string; typingMs: number }>) => {
+          if (otherTypingExpiryTimerRef.current !== null) {
+            window.clearTimeout(otherTypingExpiryTimerRef.current);
+            otherTypingExpiryTimerRef.current = null;
+          }
+          if (entries.length === 0) return;
+
+          const currentNow = Date.now();
+          const earliestRemaining = Math.min(
+            ...entries.map((e) => Math.max(400, TYPING_TTL_MS - Math.max(0, currentNow - e.typingMs)))
+          );
+
+          otherTypingExpiryTimerRef.current = window.setTimeout(() => {
+            otherTypingExpiryTimerRef.current = null;
+            const checkNow = Date.now();
+            setTypingUsersState((prev) => {
+              if (prev.conversationId !== activeConvId) return prev;
+              const remaining = prev.entries.filter(
+                (e) => checkNow - e.typingMs < TYPING_TTL_MS
+              );
+              if (remaining.length > 0) {
+                scheduleExpiryCheck(remaining);
+              }
+              if (remaining.length === prev.entries.length) return prev;
+              return { conversationId: activeConvId, entries: remaining };
+            });
+          }, earliestRemaining + 60);
+        };
+
+        if (freshTypingEntries.length > 0) {
+          setTypingUsersState((prev) => {
+            if (
+              prev.conversationId === activeConvId &&
+              prev.entries.length === freshTypingEntries.length &&
+              prev.entries.every(
+                (e, idx) =>
+                  e.uid === freshTypingEntries[idx]?.uid &&
+                  e.typingMs === freshTypingEntries[idx]?.typingMs
+              )
+            ) {
+              return prev;
+            }
+            return { conversationId: activeConvId, entries: freshTypingEntries };
+          });
+          scheduleExpiryCheck(freshTypingEntries);
+        } else {
+          if (otherTypingExpiryTimerRef.current !== null) {
+            window.clearTimeout(otherTypingExpiryTimerRef.current);
+            otherTypingExpiryTimerRef.current = null;
+          }
+          setTypingUsersState((prev) =>
+            prev.conversationId === activeConvId && prev.entries.length === 0
+              ? prev
+              : { conversationId: activeConvId, entries: [] }
+          );
+        }
+      },
+      (err) => {
+        console.warn(`Members listener note (${membersPath}):`, err.message);
+      }
+    );
+
+    // Reset per-conversation read tracking & per-message reaction listeners when switching conversations
+    markedReadIdsRef.current.clear();
+    pendingReadIdsRef.current.clear();
+    if (flushReadTimerRef.current !== null) {
+      window.clearTimeout(flushReadTimerRef.current);
+      flushReadTimerRef.current = null;
+    }
+
+    const activeSubs = messageReactionUnsubsRef.current;
+
+    // Mark conversation read immediately on open if tab is visible
+    if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+      void markConversationAsRead(activeConvId, currentUserId, participantsList || undefined);
+    }
+
+    return () => {
+      unsubMessages();
+      unsubLegacyReactions();
+      unsubMembers();
+      activeSubs.forEach((unsub) => unsub());
+      activeSubs.clear();
+      if (flushReadTimerRef.current !== null) {
+        window.clearTimeout(flushReadTimerRef.current);
+        flushReadTimerRef.current = null;
+      }
+      if (otherTypingExpiryTimerRef.current !== null) {
+        window.clearTimeout(otherTypingExpiryTimerRef.current);
+        otherTypingExpiryTimerRef.current = null;
+      }
+      if (stopLocalTypingTimerRef.current !== null) {
+        window.clearTimeout(stopLocalTypingTimerRef.current);
+        stopLocalTypingTimerRef.current = null;
+      }
+      if (isLocallyTypingRef.current) {
+        isLocallyTypingRef.current = false;
+        void setTypingIndicator(activeConvId, currentUserId, false, participantsList || undefined);
+      }
+    };
+  }, [conversationId, currentUserId, participantsList]);
+
+  // Stable key of active non-deleted persisted message IDs for per-message 'reactions' sub-collections
+  const activeMessageIdsKey = React.useMemo(() => {
+    if (!isCurrentThreadLoaded) return '';
+    return threadState.rawMessages
+      .filter((m) => !m.deleted_at && !m.id.startsWith('temp_') && m.message_type !== 'system')
+      .map((m) => m.id)
+      .join(',');
+  }, [isCurrentThreadLoaded, threadState.rawMessages]);
+
+  // Subscribe to each message document's nested /messages/{messageId}/reactions sub-collection
+  React.useEffect(() => {
+    if (!conversationId || !currentUserId) return;
+
+    const activeConvId = conversationId;
+    const desiredIds = new Set(activeMessageIdsKey ? activeMessageIdsKey.split(',') : []);
+    const subsMap = messageReactionUnsubsRef.current;
+
+    // Unsubscribe from messages that were deleted or removed
+    for (const [msgId, unsub] of subsMap.entries()) {
+      if (!desiredIds.has(msgId)) {
+        unsub();
+        subsMap.delete(msgId);
+      }
+    }
+
+    // Attach real-time sub-collection listeners for newly loaded messages
+    for (const msgId of desiredIds) {
+      if (subsMap.has(msgId)) continue;
+
+      const subPath = `conversations/${activeConvId}/messages/${msgId}/reactions`;
+      const q = query(
+        collection(db, 'conversations', activeConvId, 'messages', msgId, 'reactions'),
+        where('participants', 'array-contains', currentUserId)
+      );
+
+      const unsub = onSnapshot(
+        q,
+        (snap) => {
+          const entries: Array<{ emoji: string; userId: string }> = [];
+          snap.docs.forEach((d) => {
+            const data = d.data() as { emoji?: string; userId?: string };
+            if (data.emoji && data.userId) {
+              entries.push({ emoji: data.emoji, userId: data.userId });
+            }
+          });
+
+          setThreadState((prev) => {
+            if (prev.conversationId !== activeConvId) return prev;
+            const prevEntries = prev.nestedReactionsByMsg[msgId];
+            if (
+              prevEntries &&
+              prevEntries.length === entries.length &&
+              prevEntries.every(
+                (item, idx) =>
+                  item.emoji === entries[idx]?.emoji && item.userId === entries[idx]?.userId
+              )
+            ) {
+              return prev;
+            }
+            if (!prevEntries && entries.length === 0) {
+              return prev;
+            }
+            return {
+              ...prev,
+              nestedReactionsByMsg: {
+                ...prev.nestedReactionsByMsg,
+                [msgId]: entries,
+              },
+            };
+          });
+        },
+        (err) => {
+          console.warn(`Message reactions sub-collection note (${subPath}):`, err.message);
+        }
+      );
+
+      subsMap.set(msgId, unsub);
+    }
+  }, [conversationId, currentUserId, activeMessageIdsKey]);
+
+  /**
+   * Queues individual visible incoming messages to be marked read in Firestore via writeBatch.
+   * Only commits when the browser tab is actively visible.
+   */
+  const markVisibleMessagesAsRead = React.useCallback(
+    (messageIds: string[]) => {
+      if (!conversationId || !currentUserId || messageIds.length === 0) return;
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+
+      let addedAny = false;
+      for (const id of messageIds) {
+        if (!id || id.startsWith('temp_') || markedReadIdsRef.current.has(id)) continue;
+        markedReadIdsRef.current.add(id);
+        pendingReadIdsRef.current.add(id);
+        addedAny = true;
+      }
+
+      if (!addedAny) return;
+
+      if (flushReadTimerRef.current !== null) {
+        window.clearTimeout(flushReadTimerRef.current);
+      }
+
+      const targetConvId = conversationId;
+      const targetUserId = currentUserId;
+      const targetParticipants = participantsList || undefined;
+
+      flushReadTimerRef.current = window.setTimeout(() => {
+        flushReadTimerRef.current = null;
+        const batchIds = Array.from(pendingReadIdsRef.current);
+        pendingReadIdsRef.current.clear();
+        if (batchIds.length === 0) return;
+
+        void markMessagesAsRead(targetConvId, batchIds, targetUserId);
+        void markConversationAsRead(targetConvId, targetUserId, targetParticipants);
+      }, 180);
+    },
+    [conversationId, currentUserId, participantsList]
+  );
+
+  // Group merged per-message nested sub-collection + legacy reactions into MessageReactionGroup[]
+  const groupedReactionsByMsg = React.useMemo(() => {
+    const result = new Map<string, MessageReactionGroup[]>();
+    if (!isCurrentThreadLoaded || !currentUserId) return result;
+
+    const allMessageIds = new Set([
+      ...Object.keys(threadState.nestedReactionsByMsg),
+      ...Object.keys(threadState.legacyReactionsByMsg),
+    ]);
+
+    allMessageIds.forEach((msgId) => {
+      const combined = [
+        ...(threadState.nestedReactionsByMsg[msgId] || []),
+        ...(threadState.legacyReactionsByMsg[msgId] || []),
+      ];
+      if (combined.length === 0) return;
+
+      const byEmoji = new Map<string, Set<string>>();
+      for (const entry of combined) {
+        if (!byEmoji.has(entry.emoji)) {
+          byEmoji.set(entry.emoji, new Set());
+        }
+        byEmoji.get(entry.emoji)!.add(entry.userId);
+      }
+
+      const groups: MessageReactionGroup[] = [];
+      byEmoji.forEach((userSet, emoji) => {
+        const userIds = Array.from(userSet);
+        groups.push({
+          emoji,
+          count: userIds.length,
+          userIds,
+          hasReacted: userSet.has(currentUserId),
+        });
+      });
+
+      result.set(msgId, groups);
+    });
+
+    return result;
+  }, [
+    isCurrentThreadLoaded,
+    currentUserId,
+    threadState.nestedReactionsByMsg,
+    threadState.legacyReactionsByMsg,
+  ]);
+
+  // Combine persisted Firestore messages + reactions + signed URLs + pending optimistic entries
+  const allMessages = React.useMemo<ExtendedMessage[]>(() => {
+    const activeRaw = isCurrentThreadLoaded ? threadState.rawMessages : [];
+    const persistedIds = new Set(activeRaw.map((m) => m.id));
+
+    const hydratedPersisted = activeRaw.map((msg) => ({
+      ...msg,
+      sender_profile:
+        profilesById[msg.sender_id] ||
+        (msg.sender_id === currentUserId
+          ? currentUserProfile || msg.sender_profile
+          : otherParticipant || msg.sender_profile),
+      reactions: groupedReactionsByMsg.get(msg.id) || [],
+      attachments: (msg.attachments || []).map((att) => ({
+        ...att,
+        signedUrl: signedUrlsByPath[att.storage_path] || att.signedUrl || null,
+      })),
+    }));
+
+    const stillPending = optimisticMessages.filter(
+      (opt) => opt.conversation_id === conversationId && !persistedIds.has(opt.id)
+    );
+    return [...hydratedPersisted, ...stillPending];
+  }, [
+    isCurrentThreadLoaded,
+    threadState.rawMessages,
+    groupedReactionsByMsg,
+    optimisticMessages,
+    conversationId,
+    signedUrlsByPath,
+    currentUserId,
+    currentUserProfile,
+    otherParticipant,
+    profilesById,
+  ]);
+
+  const hasMore = allMessages.length > currentPageLimit;
+
+  const messages = React.useMemo<ExtendedMessage[]>(() => {
+    if (!hasMore) return allMessages;
+    return allMessages.slice(allMessages.length - currentPageLimit);
+  }, [allMessages, hasMore, currentPageLimit]);
+
+  React.useEffect(() => {
+    allMessagesRef.current = allMessages;
+  }, [allMessages]);
+
+  React.useEffect(() => {
+    optimisticMessagesRef.current = optimisticMessages;
+  }, [optimisticMessages]);
+
+  const clearTyping = React.useCallback(() => {
+    if (stopLocalTypingTimerRef.current !== null) {
+      window.clearTimeout(stopLocalTypingTimerRef.current);
+      stopLocalTypingTimerRef.current = null;
+    }
+    if (!isLocallyTypingRef.current) return;
+    isLocallyTypingRef.current = false;
+    lastTypingSentAtRef.current = 0;
+    if (conversationId && currentUserId) {
+      void setTypingIndicator(
+        conversationId,
+        currentUserId,
+        false,
+        participantsList || undefined
+      );
+    }
+  }, [conversationId, currentUserId, participantsList]);
+
+  const notifyTyping = React.useCallback(() => {
+    if (!conversationId || !currentUserId) return;
+    const now = Date.now();
+    if (!isLocallyTypingRef.current || now - lastTypingSentAtRef.current >= 2000) {
+      isLocallyTypingRef.current = true;
+      lastTypingSentAtRef.current = now;
+      void setTypingIndicator(
+        conversationId,
+        currentUserId,
+        true,
+        participantsList || undefined
+      );
+    }
+
+    if (stopLocalTypingTimerRef.current !== null) {
+      window.clearTimeout(stopLocalTypingTimerRef.current);
+    }
+    stopLocalTypingTimerRef.current = window.setTimeout(() => {
+      stopLocalTypingTimerRef.current = null;
+      if (!isLocallyTypingRef.current) return;
+      isLocallyTypingRef.current = false;
+      lastTypingSentAtRef.current = 0;
+      void setTypingIndicator(
+        conversationId,
+        currentUserId,
+        false,
+        participantsList || undefined
+      );
+    }, 3500);
+  }, [conversationId, currentUserId, participantsList]);
+
+  // Clear local typing indicator immediately if user hides tab or closes page
+  React.useEffect(() => {
+    const handleVisibilityOrHide = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        clearTyping();
+      }
+    };
+    window.addEventListener('pagehide', clearTyping);
+    document.addEventListener('visibilitychange', handleVisibilityOrHide);
+    return () => {
+      window.removeEventListener('pagehide', clearTyping);
+      document.removeEventListener('visibilitychange', handleVisibilityOrHide);
+    };
+  }, [clearTyping]);
+
+  const sendMessage = React.useCallback(
+    async (
+      content?: string | null,
+      replyToMessageId?: string | null,
+      attachments?: NewAttachmentPayload[]
+    ): Promise<{ success: boolean; error?: string; migrationNeeded?: boolean }> => {
+      if (!conversationId || !currentUserId || !participantsList || participantsList.length === 0) {
+        return { success: false, error: 'Cannot send message without an active session.' };
+      }
+
+      const trimmed = content?.trim() || null;
+      const hasAttachments = Boolean(attachments && attachments.length > 0);
+      if (!trimmed && !hasAttachments) {
+        return { success: false, error: 'Cannot send empty message.' };
+      }
+
+      clearTyping();
+
+      let quotedSummary: QuotedMessageSummary | null = null;
+      if (replyToMessageId) {
+        const target = allMessagesRef.current.find((m) => m.id === replyToMessageId);
+        if (target) {
+          quotedSummary = {
+            id: target.id,
+            sender_id: target.sender_id,
+            sender_name: target.sender_profile?.display_name || 'Participant',
+            content: target.deleted_at ? null : target.content,
+            deleted_at: target.deleted_at || null,
+          };
+        }
+      }
+
+      let resolvedType: 'text' | 'image' | 'file' | 'audio' | 'video' = 'text';
+      if (hasAttachments && attachments) {
+        const mime = attachments[0].mimeType.toLowerCase();
+        if (mime.startsWith('image/')) resolvedType = 'image';
+        else if (mime.startsWith('audio/')) resolvedType = 'audio';
+        else if (mime.startsWith('video/')) resolvedType = 'video';
+        else resolvedType = 'file';
+      }
+
+      const tempId = `temp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const nowIso = new Date().toISOString();
+      const optimisticAttachments: MessageAttachment[] = (attachments || []).map((att, idx) => ({
+        id: `opt_${tempId}_${idx}`,
+        message_id: tempId,
+        storage_path: att.storagePath,
+        file_name: att.fileName,
+        mime_type: att.mimeType,
+        file_size: att.fileSize,
+        created_at: nowIso,
+        signedUrl: null,
+      }));
+
+      const optimisticEntry: ExtendedMessage = {
+        id: tempId,
+        client_id: tempId,
+        conversation_id: conversationId,
+        sender_id: currentUserId,
+        content: trimmed,
+        message_type: resolvedType,
+        reply_to_message_id: replyToMessageId || null,
+        reply_to: quotedSummary,
+        attachments: optimisticAttachments,
+        edited_at: null,
+        deleted_at: null,
+        created_at: nowIso,
+        updated_at: nowIso,
+        status: 'sending',
+        reactions: [],
+        sender_profile: currentUserProfile || undefined,
+        is_encrypted: true,
+        e2ee_verified: true,
+      };
+
+      setOptimisticMessages((prev) => [...prev, optimisticEntry]);
+
+      const result = await serviceSendMessage({
+        conversationId,
+        senderId: currentUserId,
+        participants: participantsList,
+        content: trimmed,
+        messageType: resolvedType,
+        replyToMessageId: replyToMessageId || null,
+        replySenderName: quotedSummary?.sender_name || '',
+        replyExcerpt: quotedSummary?.content || '',
+        attachments,
+      });
+
+      if (result.error || !result.message) {
+        setOptimisticMessages((prev) =>
+          prev.map((m) =>
+            m.id === tempId
+              ? { ...m, status: 'error', error_message: result.error || 'Failed to send' }
+              : m
+          )
+        );
+        return { success: false, error: result.error || 'Failed to send message.' };
+      }
+
+      // Remove optimistic placeholder; onSnapshot delivers the persisted Firestore document
+      setOptimisticMessages((prev) => prev.filter((m) => m.id !== tempId));
+      setReplyingTo(null);
+      return { success: true };
+    },
+    [
+      conversationId,
+      currentUserId,
+      participantsList,
+      currentUserProfile,
+      setReplyingTo,
+      clearTyping,
+    ]
+  );
+
+  const editMessage = React.useCallback(
+    async (
+      messageId: string,
+      newContent: string
+    ): Promise<{ success: boolean; error?: string }> => {
+      if (!conversationId || !currentUserId) {
+        return { success: false, error: 'Unauthorized.' };
+      }
+      const res = await serviceEditMessage(conversationId, messageId, currentUserId, newContent);
+      if (res.success) {
+        setEditingMessageId(null);
+      }
+      return res;
+    },
+    [conversationId, currentUserId, setEditingMessageId]
+  );
+
+  const deleteMessage = React.useCallback(
+    async (messageId: string): Promise<{ success: boolean; error?: string }> => {
+      if (!conversationId || !currentUserId) {
+        return { success: false, error: 'Unauthorized.' };
+      }
+      const target = allMessagesRef.current.find((m) => m.id === messageId);
+      const attachmentPaths = (target?.attachments || []).map((a) => a.storage_path);
+      return serviceDeleteMessage(conversationId, messageId, currentUserId, attachmentPaths);
+    },
+    [conversationId, currentUserId]
+  );
+
+  const toggleReaction = React.useCallback(
+    async (
+      messageId: string,
+      emoji: string
+    ): Promise<{ success: boolean; error?: string }> => {
+      if (!conversationId || !currentUserId || !participantsList || participantsList.length === 0) {
+        return { success: false, error: 'Unauthorized.' };
+      }
+      const res = await serviceToggleReaction(
+        conversationId,
+        messageId,
+        currentUserId,
+        participantsList,
+        emoji
+      );
+      return { success: res.success, error: res.error };
+    },
+    [conversationId, currentUserId, participantsList]
+  );
+
+  const retryMessage = React.useCallback(
+    async (clientId: string) => {
+      const failed = optimisticMessagesRef.current.find(
+        (m) => m.id === clientId || m.client_id === clientId
+      );
+      if (!failed || !conversationId || !currentUserId || !participantsList) return;
+
+      setOptimisticMessages((prev) => prev.filter((m) => m.id !== failed.id));
+      await sendMessage(
+        failed.content,
+        failed.reply_to_message_id,
+        (failed.attachments || []).map((a) => ({
+          storagePath: a.storage_path,
+          fileName: a.file_name,
+          mimeType: a.mime_type,
+          fileSize: a.file_size,
+        }))
+      );
+    },
+    [conversationId, currentUserId, participantsList, sendMessage]
+  );
+
+  const loadOlderMessages = React.useCallback(async () => {
+    if (!conversationId || !hasMore) return 0;
+    const prevVisible = Math.min(allMessages.length, currentPageLimit);
+    const nextLimit = currentPageLimit + PAGE_INCREMENT;
+    setPageLimitState({ conversationId, limit: nextLimit });
+    const nextVisible = Math.min(allMessages.length, nextLimit);
+    return Math.max(0, nextVisible - prevVisible);
+  }, [conversationId, hasMore, allMessages.length, currentPageLimit]);
+
+  const ensureMessageLoaded = React.useCallback(
+    (messageId: string): boolean => {
+      if (!conversationId) return false;
+      const idx = allMessages.findIndex((m) => m.id === messageId);
+      if (idx === -1) return false;
+      const neededFromEnd = allMessages.length - idx;
+      if (neededFromEnd > currentPageLimit) {
+        setPageLimitState({
+          conversationId,
+          limit: Math.min(allMessages.length, neededFromEnd + 15),
+        });
+      }
+      return true;
+    },
+    [conversationId, allMessages, currentPageLimit]
+  );
+
+  return {
+    messages,
+    allMessages,
+    totalMessagesCount: allMessages.length,
+    isLoading,
+    isLoadingMore: false,
+    hasMore,
+    error,
+    migrationNeeded: false,
+    replyingTo,
+    setReplyingTo,
+    editingMessageId,
+    setEditingMessageId,
+    otherParticipantLastReadAt,
+    isOtherTyping,
+    typingUserNames,
+    typingUserProfiles,
+    notifyTyping,
+    clearTyping,
+    markVisibleMessagesAsRead,
+    loadOlderMessages,
+    ensureMessageLoaded,
+    sendMessage,
+    editMessage,
+    deleteMessage,
+    toggleReaction,
+    retryMessage,
+  };
+}

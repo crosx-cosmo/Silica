@@ -1,0 +1,6 @@
+{
+  "name": "Whisper Private Messenger",
+  "description": "A secure, modern, responsive private messaging web application with end-to-end privacy and real-time capabilities.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

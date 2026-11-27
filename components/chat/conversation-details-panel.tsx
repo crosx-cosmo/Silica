@@ -1,0 +1,843 @@
+'use client';
+
+import * as React from 'react';
+import { Avatar } from '@/components/ui/avatar';
+import { formatLastSeen } from '@/lib/services/presence-service';
+import { fetchDiscoverableUsers } from '@/lib/services/user-service';
+import type { ConversationSummary, ExtendedMessage } from '@/types/chat.types';
+import type { UserProfile } from '@/types/database.types';
+import {
+  Shield,
+  Link2,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Image as ImageIcon,
+  FileText,
+  Mic,
+  Database,
+  Lock,
+  X,
+  MessageSquarePlus,
+  Users,
+  UserPlus,
+  UserMinus,
+  LogOut,
+  Pencil,
+  Loader2,
+  Crown,
+  KeyRound,
+  Copy,
+  ShieldCheck,
+  Fingerprint,
+  Download,
+} from 'lucide-react';
+import { toast } from 'sonner';
+import {
+  generateConversationSafetyFingerprint,
+  getConversationPassphrase,
+  setConversationPassphrase,
+  type ConversationSafetyFingerprint,
+} from '@/lib/crypto/e2ee-service';
+
+interface ConversationDetailsPanelProps {
+  conversation: ConversationSummary | null;
+  currentUserProfile?: UserProfile | null;
+  messages?: ExtendedMessage[];
+  onOpenDatabaseSetup?: () => void;
+  onOpenExportArchive?: () => void;
+  onStartNewChat?: () => void;
+  onUpdateGroup?: (
+    conversationId: string,
+    updates: { title?: string; description?: string }
+  ) => Promise<boolean>;
+  onAddGroupMembers?: (
+    conversationId: string,
+    newMemberIds: string[]
+  ) => Promise<boolean>;
+  onRemoveGroupMember?: (
+    conversationId: string,
+    targetUserId: string
+  ) => Promise<boolean>;
+  onLeaveGroup?: (conversationId: string) => Promise<boolean>;
+  onClose?: () => void;
+  className?: string;
+}
+
+export function ConversationDetailsPanel({
+  conversation,
+  currentUserProfile,
+  messages = [],
+  onOpenDatabaseSetup,
+  onOpenExportArchive,
+  onStartNewChat,
+  onUpdateGroup,
+  onAddGroupMembers,
+  onRemoveGroupMember,
+  onLeaveGroup,
+  onClose,
+  className = '',
+}: ConversationDetailsPanelProps) {
+  const [isBioExpanded, setIsBioExpanded] = React.useState(false);
+  const [copiedHandle, setCopiedHandle] = React.useState(false);
+
+  // Group management states
+  const [isEditingGroup, setIsEditingGroup] = React.useState(false);
+  const [draftTitle, setDraftTitle] = React.useState('');
+  const [draftDescription, setDraftDescription] = React.useState('');
+  const [isSavingGroup, setIsSavingGroup] = React.useState(false);
+
+  const [isAddMemberOpen, setIsAddMemberOpen] = React.useState(false);
+  const [availableUsers, setAvailableUsers] = React.useState<UserProfile[]>([]);
+  const [isLoadingAvailable, setIsLoadingAvailable] = React.useState(false);
+  const [busyMemberId, setBusyMemberId] = React.useState<string | null>(null);
+  const [isLeaving, setIsLeaving] = React.useState(false);
+
+  // SubtleCrypto E2EE Verification & Optional Custom Shared Passphrase states
+  const [safetyFingerprint, setSafetyFingerprint] =
+    React.useState<ConversationSafetyFingerprint | null>(null);
+  const [copiedFingerprint, setCopiedFingerprint] = React.useState(false);
+  const [isPassphraseOpen, setIsPassphraseOpen] = React.useState(false);
+  const [passphraseDraft, setPassphraseDraft] = React.useState('');
+  const [passphraseVersion, setPassphraseVersion] = React.useState(0);
+
+  const activeConversationId = conversation?.id || '';
+  const participantsString = (conversation?.participants || []).join(',');
+
+  React.useEffect(() => {
+    if (!activeConversationId) return;
+    let cancelled = false;
+    const pList = participantsString ? participantsString.split(',').filter(Boolean) : [];
+    void generateConversationSafetyFingerprint(activeConversationId, pList).then((fp) => {
+      if (!cancelled) {
+        setSafetyFingerprint(fp);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeConversationId, participantsString, passphraseVersion]);
+
+  const handleOpenPassphraseEditor = () => {
+    if (!activeConversationId) return;
+    const nextOpen = !isPassphraseOpen;
+    if (nextOpen) {
+      setPassphraseDraft(getConversationPassphrase(activeConversationId));
+    }
+    setIsPassphraseOpen(nextOpen);
+  };
+
+  const handleSaveCustomPassphrase = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeConversationId) return;
+    const clean = passphraseDraft.trim();
+    setConversationPassphrase(activeConversationId, clean);
+    setPassphraseVersion((v) => v + 1);
+    setIsPassphraseOpen(false);
+    toast.success(
+      clean
+        ? 'Custom SubtleCrypto AES-256-GCM shared key activated for this chat'
+        : 'Reverted to canonical SubtleCrypto conversation key'
+    );
+  };
+
+  const handleCopySafetyFingerprint = async () => {
+    if (!safetyFingerprint) return;
+    try {
+      await navigator.clipboard.writeText(
+        `${safetyFingerprint.formattedNumber} (${safetyFingerprint.hexFingerprint})`
+      );
+      setCopiedFingerprint(true);
+      toast.success('Copied E2EE Safety Fingerprint');
+      window.setTimeout(() => setCopiedFingerprint(false), 1800);
+    } catch {
+      toast.error('Failed to copy safety fingerprint');
+    }
+  };
+
+  const isGroup = conversation?.type === 'group';
+  const currentUserId = currentUserProfile?.id || '';
+  const isAdmin = Boolean(
+    isGroup && currentUserId && conversation?.admin_ids?.includes(currentUserId)
+  );
+
+  const otherUser = conversation?.other_participant || null;
+  const displayName =
+    conversation?.title || otherUser?.display_name || 'Whisper Vault';
+  const username = otherUser?.username || currentUserProfile?.username || 'whisper';
+  const avatarUrl = conversation?.avatar_url || otherUser?.avatar_url;
+
+  const groupMembers = React.useMemo(() => {
+    if (!isGroup || !conversation) return [] as UserProfile[];
+    const list = [...(conversation.participant_profiles || [])];
+    if (
+      currentUserProfile &&
+      conversation.participants?.includes(currentUserProfile.id) &&
+      !list.some((p) => p.id === currentUserProfile.id)
+    ) {
+      list.unshift(currentUserProfile);
+    }
+    return list;
+  }, [isGroup, conversation, currentUserProfile]);
+
+  const groupOnlineCount = React.useMemo(() => {
+    return groupMembers.filter(
+      (m) => m.id === currentUserId || m.status === 'online'
+    ).length;
+  }, [groupMembers, currentUserId]);
+
+  const bioText = isGroup
+    ? conversation?.description?.trim() ||
+      'Private encrypted group conversation protected by Firebase Firestore Security Rules. Only invited group members can read, react, or share media.'
+    : otherUser?.bio?.trim() ||
+      (conversation
+        ? 'Private direct conversation protected by Firebase Firestore Security Rules. Only verified participants in this thread can read, react, or share attachments.'
+        : 'Select any encrypted thread to inspect verified participant identity, handle links, and live shared media statistics.');
+
+  const mediaStats = React.useMemo(() => {
+    let images = 0;
+    let files = 0;
+    let voice = 0;
+
+    for (const msg of messages) {
+      if (msg.deleted_at || !msg.attachments) continue;
+      for (const att of msg.attachments) {
+        const mime = att.mime_type?.toLowerCase() || '';
+        if (mime.startsWith('image/') || mime.startsWith('video/')) {
+          images += 1;
+        } else if (mime.startsWith('audio/')) {
+          voice += 1;
+        } else {
+          files += 1;
+        }
+      }
+    }
+
+    return {
+      images,
+      files,
+      voice,
+      totalMessages: messages.filter((m) => !m.deleted_at && m.message_type !== 'system').length,
+    };
+  }, [messages]);
+
+  const handleCopyHandle = async () => {
+    const textToCopy = `@${username}`;
+    try {
+      await navigator.clipboard.writeText(textToCopy);
+      setCopiedHandle(true);
+      toast.success(`Copied ${textToCopy}`);
+      setTimeout(() => setCopiedHandle(false), 1800);
+    } catch {
+      toast.error('Unable to copy handle');
+    }
+  };
+
+  const handleStartEditGroup = () => {
+    if (!conversation) return;
+    setDraftTitle(conversation.title || '');
+    setDraftDescription(conversation.description || '');
+    setIsEditingGroup(true);
+  };
+
+  const handleSaveGroup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!conversation || !onUpdateGroup) return;
+    if (!draftTitle.trim()) {
+      toast.error('Group name cannot be empty.');
+      return;
+    }
+    setIsSavingGroup(true);
+    const ok = await onUpdateGroup(conversation.id, {
+      title: draftTitle.trim(),
+      description: draftDescription.trim(),
+    });
+    setIsSavingGroup(false);
+    if (ok) {
+      setIsEditingGroup(false);
+    }
+  };
+
+  const handleToggleAddMember = async () => {
+    const nextOpen = !isAddMemberOpen;
+    setIsAddMemberOpen(nextOpen);
+    if (nextOpen && currentUserId) {
+      setIsLoadingAvailable(true);
+      const res = await fetchDiscoverableUsers(currentUserId, 40);
+      const existingSet = new Set(conversation?.participants || []);
+      setAvailableUsers((res.users || []).filter((u) => !existingSet.has(u.id)));
+      setIsLoadingAvailable(false);
+    }
+  };
+
+  const handleAddSingleMember = async (targetUser: UserProfile) => {
+    if (!conversation || !onAddGroupMembers) return;
+    setBusyMemberId(targetUser.id);
+    const ok = await onAddGroupMembers(conversation.id, [targetUser.id]);
+    setBusyMemberId(null);
+    if (ok) {
+      setAvailableUsers((prev) => prev.filter((u) => u.id !== targetUser.id));
+    }
+  };
+
+  const handleRemoveSingleMember = async (targetUserId: string) => {
+    if (!conversation || !onRemoveGroupMember) return;
+    setBusyMemberId(targetUserId);
+    await onRemoveGroupMember(conversation.id, targetUserId);
+    setBusyMemberId(null);
+  };
+
+  const handleLeave = async () => {
+    if (!conversation || !onLeaveGroup) return;
+    setIsLeaving(true);
+    await onLeaveGroup(conversation.id);
+    setIsLeaving(false);
+  };
+
+  return (
+    <aside
+      className={`flex h-full w-full flex-col gap-3 shrink-0 overflow-y-auto ${className}`}
+      aria-label="Conversation details"
+    >
+      {/* Top Dark Charcoal-Plum Details Card */}
+      <div className="relative rounded-2xl bg-[#262433] p-5 text-white shadow-sm dark:bg-[#1E1C2B] border border-white/6">
+        {onClose && (
+          <button
+            type="button"
+            onClick={onClose}
+            className="absolute right-3.5 top-3.5 flex h-7 w-7 items-center justify-center rounded-full bg-white/8 text-[#B8B4CC] hover:bg-white/15 hover:text-white transition-colors"
+            aria-label="Close details panel"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        )}
+
+        {/* Centered Avatar / Emblem */}
+        <div className="flex flex-col items-center text-center pt-1">
+          {conversation ? (
+            isGroup && !avatarUrl ? (
+              <div className="mb-3 flex h-14 w-14 items-center justify-center rounded-full bg-gradient-to-br from-[#6D5CE7] to-[#A78BFA] text-white ring-2 ring-white/15 shadow-sm">
+                <Users className="h-6 w-6" />
+              </div>
+            ) : (
+              <div className="mb-3 rounded-full p-1 bg-white/8 ring-1 ring-white/15">
+                <Avatar
+                  src={avatarUrl}
+                  fallbackText={displayName}
+                  size="lg"
+                  status={otherUser?.status || 'offline'}
+                  showStatus={!isGroup}
+                />
+              </div>
+            )
+          ) : (
+            <div className="mb-3 flex h-14 w-14 items-center justify-center rounded-full bg-white/10 ring-1 ring-white/15 text-[#D8CEFF]">
+              <Shield className="h-6 w-6" strokeWidth={2} />
+            </div>
+          )}
+
+          {isEditingGroup ? (
+            <form onSubmit={handleSaveGroup} className="w-full space-y-2 mt-1 text-left">
+              <input
+                type="text"
+                maxLength={80}
+                value={draftTitle}
+                onChange={(e) => setDraftTitle(e.target.value)}
+                placeholder="Group name"
+                className="h-8 w-full rounded-lg border border-white/20 bg-white/10 px-2.5 text-xs font-semibold text-white placeholder:text-white/50 focus:border-[#D9F99D] focus:outline-none"
+              />
+              <input
+                type="text"
+                maxLength={300}
+                value={draftDescription}
+                onChange={(e) => setDraftDescription(e.target.value)}
+                placeholder="Group description (optional)"
+                className="h-8 w-full rounded-lg border border-white/15 bg-white/10 px-2.5 text-[11px] text-white placeholder:text-white/50 focus:border-[#D9F99D] focus:outline-none"
+              />
+              <div className="flex items-center justify-end gap-1.5 pt-0.5">
+                <button
+                  type="button"
+                  onClick={() => setIsEditingGroup(false)}
+                  disabled={isSavingGroup}
+                  className="rounded-lg px-2.5 py-1 text-[11px] text-[#C4C0D8] hover:bg-white/10"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingGroup || !draftTitle.trim()}
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#D9F99D] px-2.5 py-1 text-[11px] font-bold text-[#1A2E05] hover:bg-[#CCF582] disabled:opacity-50"
+                >
+                  {isSavingGroup && <Loader2 className="h-3 w-3 animate-spin" />}
+                  <span>Save</span>
+                </button>
+              </div>
+            </form>
+          ) : (
+            <>
+              <div className="flex items-center justify-center gap-1.5 max-w-full">
+                <h3 className="text-[15px] font-semibold tracking-tight text-white truncate">
+                  {displayName}
+                </h3>
+                {isGroup && isAdmin && onUpdateGroup ? (
+                  <button
+                    type="button"
+                    onClick={handleStartEditGroup}
+                    className="flex h-6 w-6 items-center justify-center rounded-md text-[#B8B4CC] hover:bg-white/10 hover:text-white transition-colors"
+                    title="Edit group name & description"
+                    aria-label="Edit group name & description"
+                  >
+                    <Pencil className="h-3 w-3" />
+                  </button>
+                ) : (
+                  <Lock className="h-3.5 w-3.5 shrink-0 text-[#B8B4CC]" />
+                )}
+              </div>
+
+              <p className="mt-0.5 text-[11px] font-medium text-[#9D98B5]">
+                {conversation
+                  ? isGroup
+                    ? `${conversation.participants?.length || groupMembers.length} members · ${groupOnlineCount} online`
+                    : `${
+                        otherUser?.status === 'online'
+                          ? 'Online now'
+                          : formatLastSeen(otherUser?.last_seen_at)
+                      } · ${mediaStats.totalMessages} ${
+                        mediaStats.totalMessages === 1 ? 'message' : 'messages'
+                      }`
+                  : 'Zero-Leakage Firestore Workspace'}
+              </p>
+            </>
+          )}
+        </div>
+
+        {/* Bio / Group Description */}
+        {!isEditingGroup && (
+          <div className="mt-4">
+            <p
+              className={`text-[11.5px] leading-relaxed text-[#B6B2C9] ${
+                isBioExpanded ? '' : 'line-clamp-3'
+              }`}
+            >
+              {bioText}
+            </p>
+            {bioText.length > 95 && (
+              <button
+                type="button"
+                onClick={() => setIsBioExpanded((prev) => !prev)}
+                className="mt-2 mx-auto flex items-center gap-1 text-[11px] font-medium text-[#EAE7FA] hover:text-white transition-colors"
+              >
+                <span>{isBioExpanded ? 'Show Less' : 'View All'}</span>
+                {isBioExpanded ? (
+                  <ChevronUp className="h-3 w-3" />
+                ) : (
+                  <ChevronDown className="h-3 w-3" />
+                )}
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Direct Chat Copyable Handle Link Row */}
+        {!isGroup && (
+          <div className="mt-4 flex items-center justify-between border-t border-white/8 pt-3.5">
+            <button
+              type="button"
+              onClick={handleCopyHandle}
+              className="text-xs font-medium text-[#8EC5FF] hover:text-[#B5DAFF] transition-colors truncate"
+            >
+              @{username}
+            </button>
+            <button
+              type="button"
+              onClick={handleCopyHandle}
+              className="flex h-7 w-7 items-center justify-center rounded-lg text-[#ABA6C4] hover:bg-white/10 hover:text-white transition-colors"
+              title="Copy handle"
+              aria-label="Copy handle"
+            >
+              {copiedHandle ? (
+                <Check className="h-3.5 w-3.5 text-[#D9F99D]" />
+              ) : (
+                <Link2 className="h-3.5 w-3.5" />
+              )}
+            </button>
+          </div>
+        )}
+
+        {/* Group Members Roster OR Direct Participants Row */}
+        {isGroup && conversation ? (
+          <div className="mt-4 border-t border-white/8 pt-3.5">
+            <div className="flex items-center justify-between mb-2.5">
+              <span className="text-xs font-semibold text-white">
+                Members ({conversation.participants?.length || groupMembers.length})
+              </span>
+              {isAdmin && onAddGroupMembers && (conversation.participants?.length || 0) < 20 && (
+                <button
+                  type="button"
+                  onClick={() => void handleToggleAddMember()}
+                  className="inline-flex items-center gap-1 rounded-full bg-[#D9F99D]/15 px-2 py-0.5 text-[10.5px] font-semibold text-[#D9F99D] hover:bg-[#D9F99D]/25 transition-colors"
+                >
+                  <UserPlus className="h-3 w-3" />
+                  <span>{isAddMemberOpen ? 'Done' : 'Add'}</span>
+                </button>
+              )}
+            </div>
+
+            {/* Expandable Add Member Picker (Admins Only) */}
+            {isAddMemberOpen && isAdmin && (
+              <div className="mb-3 rounded-xl border border-white/12 bg-white/5 p-2 space-y-1 max-h-36 overflow-y-auto">
+                {isLoadingAvailable ? (
+                  <div className="flex items-center justify-center py-3 text-[11px] text-[#ABA6C4] gap-1.5">
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                    <span>Loading contacts...</span>
+                  </div>
+                ) : availableUsers.length === 0 ? (
+                  <p className="py-2 text-center text-[11px] text-[#9D98B5]">
+                    No more discoverable contacts to add.
+                  </p>
+                ) : (
+                  availableUsers.map((candidate) => (
+                    <div
+                      key={candidate.id}
+                      className="flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 hover:bg-white/8"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Avatar
+                          src={candidate.avatar_url}
+                          fallbackText={candidate.display_name}
+                          size="xs"
+                        />
+                        <span className="text-[11px] font-medium text-white truncate">
+                          {candidate.display_name}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={busyMemberId === candidate.id}
+                        onClick={() => void handleAddSingleMember(candidate)}
+                        className="rounded-md bg-[#D9F99D] px-2 py-0.5 text-[10px] font-bold text-[#1A2E05] hover:bg-[#CCF582] disabled:opacity-50 shrink-0"
+                      >
+                        {busyMemberId === candidate.id ? '...' : 'Add'}
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+
+            {/* Scrollable Member List */}
+            <div className="space-y-1.5 max-h-44 overflow-y-auto pr-0.5">
+              {groupMembers.map((member) => {
+                const memberIsAdmin = Boolean(conversation.admin_ids?.includes(member.id));
+                const isSelf = member.id === currentUserId;
+                const memberStatus = isSelf ? 'online' : member.status || 'offline';
+
+                return (
+                  <div
+                    key={member.id}
+                    className="flex items-center justify-between gap-2 rounded-xl bg-white/5 px-2.5 py-1.5"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Avatar
+                        src={member.avatar_url}
+                        fallbackText={member.display_name}
+                        size="xs"
+                        status={memberStatus}
+                        showStatus
+                      />
+                      <div className="min-w-0">
+                        <p className="text-[11.5px] font-semibold text-white truncate">
+                          {isSelf ? `${member.display_name} (You)` : member.display_name}
+                        </p>
+                        <p className="text-[10px] text-[#9D98B5] truncate">
+                          @{member.username}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      {memberIsAdmin && (
+                        <span className="inline-flex items-center gap-0.5 rounded-full bg-[#7A68F0]/25 px-1.5 py-0.5 text-[9.5px] font-semibold text-[#D5CEFF]">
+                          <Crown className="h-2.5 w-2.5" />
+                          <span>Admin</span>
+                        </span>
+                      )}
+                      {isAdmin && !isSelf && onRemoveGroupMember && (
+                        <button
+                          type="button"
+                          disabled={busyMemberId === member.id}
+                          onClick={() => void handleRemoveSingleMember(member.id)}
+                          className="flex h-6 w-6 items-center justify-center rounded-lg text-[#ABA6C4] hover:bg-red-500/20 hover:text-red-300 transition-colors"
+                          title={`Remove ${member.display_name}`}
+                          aria-label={`Remove ${member.display_name}`}
+                        >
+                          {busyMemberId === member.id ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <UserMinus className="h-3 w-3" />
+                          )}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Leave Group Action */}
+            {onLeaveGroup && (conversation.participants?.length || 0) > 1 && (
+              <button
+                type="button"
+                disabled={isLeaving}
+                onClick={() => void handleLeave()}
+                className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-xl border border-red-400/25 bg-red-500/10 py-2 text-[11.5px] font-semibold text-red-200 hover:bg-red-500/20 transition-colors disabled:opacity-50"
+              >
+                {isLeaving ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <LogOut className="h-3.5 w-3.5" />
+                )}
+                <span>Leave Group</span>
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="mt-4 border-t border-white/8 pt-3.5">
+            <div className="flex items-center justify-between mb-2.5">
+              <span className="text-xs font-semibold text-white">Participants</span>
+              <span className="text-[11px] text-[#9D98B5] font-mono tabular-nums">
+                {conversation ? 'Direct 1:1' : 'Personal'}
+              </span>
+            </div>
+
+            <div className="flex items-center">
+              <div className="flex -space-x-2">
+                {currentUserProfile && (
+                  <Avatar
+                    src={currentUserProfile.avatar_url}
+                    fallbackText={currentUserProfile.display_name || 'You'}
+                    size="sm"
+                    className="ring-2 ring-[#262433] dark:ring-[#1E1C2B]"
+                  />
+                )}
+                {otherUser && (
+                  <Avatar
+                    src={otherUser.avatar_url}
+                    fallbackText={otherUser.display_name}
+                    size="sm"
+                    className="ring-2 ring-[#262433] dark:ring-[#1E1C2B]"
+                  />
+                )}
+              </div>
+              <span className="ml-2 inline-flex h-8 min-w-8 items-center justify-center rounded-full bg-[#D9F99D] px-2 text-[11px] font-bold text-[#1B2A0A] font-mono tabular-nums">
+                {conversation ? '2' : '1'}
+              </span>
+              <span className="ml-2.5 text-[11px] text-[#ABA6C4] truncate">
+                {conversation ? 'Rules Verified' : 'You'}
+              </span>
+            </div>
+          </div>
+        )}
+
+        {/* SubtleCrypto Web API E2EE Safety Fingerprint & Key Verification Section */}
+        {conversation && safetyFingerprint && (
+          <div className="mt-4 border-t border-white/8 pt-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-[#D9F99D]/15 text-[#D9F99D]">
+                  <ShieldCheck className="h-3.5 w-3.5" />
+                </span>
+                <span className="text-[0.72rem] font-semibold text-white truncate">
+                  End-to-End Encrypted
+                </span>
+              </div>
+              <span className="shrink-0 rounded-full border border-[#D9F99D]/30 bg-[#D9F99D]/10 px-2 py-0.5 font-mono text-[0.58rem] font-semibold text-[#D9F99D]">
+                AES-256-GCM
+              </span>
+            </div>
+
+            <p className="mt-1 text-[0.66rem] leading-relaxed text-[#A7A3BE]">
+              Messages are encrypted client-side via WebCrypto{' '}
+              <span className="font-mono text-[#DDD9F0]">crypto.subtle</span> before reaching Firestore.
+            </p>
+
+            {/* 6-Block Safety Number Grid */}
+            <div className="mt-2.5 rounded-xl border border-white/10 bg-[#181623]/90 p-2.5">
+              <div className="mb-1.5 flex items-center justify-between">
+                <span className="inline-flex items-center gap-1 text-[0.62rem] font-semibold uppercase tracking-wider text-[#B6B1CC]">
+                  <Fingerprint className="h-3 w-3 text-[#D9F99D]" />
+                  <span>Safety Fingerprint</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleCopySafetyFingerprint()}
+                  className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[0.62rem] font-medium text-[#C5C0DC] hover:bg-white/10 hover:text-white transition-colors"
+                  title="Copy Safety Number"
+                >
+                  {copiedFingerprint ? (
+                    <>
+                      <Check className="h-2.5 w-2.5 text-[#D9F99D]" />
+                      <span className="text-[#D9F99D]">Copied</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-2.5 w-2.5" />
+                      <span>Copy</span>
+                    </>
+                  )}
+                </button>
+              </div>
+
+              <div className="grid grid-cols-3 gap-1.5 text-center font-mono text-[0.68rem] font-semibold tracking-wider text-[#EDEBF8]">
+                {safetyFingerprint.blocks.map((blk, i) => (
+                  <div
+                    key={i}
+                    className="rounded-lg bg-white/5 py-1 border border-white/6 tabular-nums"
+                  >
+                    {blk}
+                  </div>
+                ))}
+              </div>
+
+              <div className="mt-2 flex items-center justify-between border-t border-white/6 pt-1.5 text-[0.6rem] font-mono text-[#948FAD]">
+                <span>KEY ID: {safetyFingerprint.hexFingerprint}</span>
+                <button
+                  type="button"
+                  onClick={handleOpenPassphraseEditor}
+                  className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-sans font-semibold transition-colors ${
+                    safetyFingerprint.hasCustomPassphrase
+                      ? 'bg-[#D9F99D]/20 text-[#D9F99D]'
+                      : 'text-[#B5A8FF] hover:bg-white/8'
+                  }`}
+                >
+                  <KeyRound className="h-2.5 w-2.5" />
+                  <span>
+                    {safetyFingerprint.hasCustomPassphrase ? 'Custom Key On' : 'Shared Key'}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            {isPassphraseOpen && (
+              <form
+                onSubmit={handleSaveCustomPassphrase}
+                className="mt-2 rounded-xl border border-[#B5A8FF]/30 bg-[#1B1829] p-2.5 space-y-2"
+              >
+                <label className="block text-[0.64rem] font-medium text-[#D6D2EA]">
+                  Optional Zero-Knowledge Shared Passphrase
+                </label>
+                <input
+                  type="password"
+                  value={passphraseDraft}
+                  onChange={(e) => setPassphraseDraft(e.target.value)}
+                  placeholder="Leave blank for automatic E2EE key..."
+                  className="h-7 w-full rounded-lg border border-white/15 bg-white/8 px-2 text-[0.68rem] text-white placeholder:text-white/40 focus:border-[#D9F99D] focus:outline-none"
+                />
+                <div className="flex items-center justify-end gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setIsPassphraseOpen(false)}
+                    className="rounded-md px-2 py-0.5 text-[0.64rem] text-[#B8B4CC] hover:bg-white/10"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="rounded-md bg-[#D9F99D] px-2.5 py-0.5 text-[0.64rem] font-bold text-[#1A2E05] hover:bg-[#CCF582]"
+                  >
+                    Apply Key
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Bottom Dark Sculptural Wave Card: Real Shared Vault & Security Status */}
+      <div className="relative flex-1 min-h-[220px] rounded-2xl bg-[#13121A] p-5 text-white overflow-hidden flex flex-col justify-between border border-white/6 shadow-sm">
+        {/* Sculptural Luminous Wave Backdrop */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 bottom-0 h-44 overflow-hidden"
+        >
+          <div className="absolute -bottom-16 -left-10 h-44 w-[130%] rounded-[100%] bg-gradient-to-tr from-[#2E3127] via-[#595E4A] to-[#D7DEC6]/75 blur-[1px] opacity-85" />
+          <div className="absolute -bottom-24 left-8 h-40 w-[115%] rounded-[100%] bg-gradient-to-t from-[#191B15] via-[#3A3E31] to-[#ECEFE4]/60 opacity-90" />
+          <div className="absolute bottom-8 left-1/4 h-20 w-40 rounded-full bg-[#EBF4D6]/25 blur-2xl" />
+        </div>
+
+        {/* Top Title */}
+        <div className="relative z-10 text-center">
+          <h4 className="text-[14px] font-semibold tracking-tight text-white">
+            Shared Thread Vault
+          </h4>
+          <p className="mt-1 text-[11px] text-[#9A96B0] leading-relaxed">
+            {conversation
+              ? 'Live encrypted media & attachment index for this conversation'
+              : 'Private storage & row-level security diagnostics'}
+          </p>
+        </div>
+
+        {/* Middle Live Metrics */}
+        <div className="relative z-10 my-4 grid grid-cols-3 gap-2">
+          <div className="rounded-xl bg-white/6 border border-white/8 p-2.5 text-center backdrop-blur-xs">
+            <ImageIcon className="mx-auto h-3.5 w-3.5 text-[#D9F99D] mb-1" />
+            <div className="text-sm font-bold font-mono tabular-nums text-white">
+              {mediaStats.images}
+            </div>
+            <div className="text-[10px] text-[#A29EB8]">Media</div>
+          </div>
+
+          <div className="rounded-xl bg-white/6 border border-white/8 p-2.5 text-center backdrop-blur-xs">
+            <FileText className="mx-auto h-3.5 w-3.5 text-[#B4A7FF] mb-1" />
+            <div className="text-sm font-bold font-mono tabular-nums text-white">
+              {mediaStats.files}
+            </div>
+            <div className="text-[10px] text-[#A29EB8]">Files</div>
+          </div>
+
+          <div className="rounded-xl bg-white/6 border border-white/8 p-2.5 text-center backdrop-blur-xs">
+            <Mic className="mx-auto h-3.5 w-3.5 text-[#93C5FD] mb-1" />
+            <div className="text-sm font-bold font-mono tabular-nums text-white">
+              {mediaStats.voice}
+            </div>
+            <div className="text-[10px] text-[#A29EB8]">Voice</div>
+          </div>
+        </div>
+
+        {/* Bottom Real Action Buttons */}
+        <div className="relative z-10 flex flex-col gap-[0.5rem]">
+          {conversation && onOpenExportArchive && (
+            <button
+              type="button"
+              onClick={onOpenExportArchive}
+              className="flex w-full items-center justify-center gap-[0.5rem] rounded-[0.75rem] bg-[#D9F99D] px-[0.75rem] py-[0.5rem] text-[0.75rem] font-bold text-[#1A2E05] shadow-[0_6px_18px_rgba(217,249,157,0.22)] hover:bg-[#CEF486] transition-all active:scale-[0.98] cursor-pointer"
+            >
+              <Download className="h-[0.875rem] w-[0.875rem]" />
+              <span>Export Encrypted Archive (JSON / PDF)</span>
+            </button>
+          )}
+          {conversation && onOpenDatabaseSetup ? (
+            <button
+              type="button"
+              onClick={onOpenDatabaseSetup}
+              className="flex w-full items-center justify-center gap-[0.5rem] rounded-[0.75rem] bg-white/14 px-[0.75rem] py-[0.5rem] text-[0.75rem] font-semibold text-white backdrop-blur-md border border-white/15 hover:bg-white/22 transition-all active:scale-[0.98] cursor-pointer"
+            >
+              <Database className="h-[0.875rem] w-[0.875rem] text-[#D9F99D]" />
+              <span>Security &amp; Schema Health</span>
+            </button>
+          ) : onStartNewChat ? (
+            <button
+              type="button"
+              onClick={onStartNewChat}
+              className="flex w-full items-center justify-center gap-[0.5rem] rounded-[0.75rem] bg-white/14 px-[0.75rem] py-[0.5rem] text-[0.75rem] font-semibold text-white backdrop-blur-md border border-white/15 hover:bg-white/22 transition-all active:scale-[0.98] cursor-pointer"
+            >
+              <MessageSquarePlus className="h-[0.875rem] w-[0.875rem] text-[#D9F99D]" />
+              <span>Start Private Chat</span>
+            </button>
+          ) : null}
+        </div>
+      </div>
+    </aside>
+  );
+}

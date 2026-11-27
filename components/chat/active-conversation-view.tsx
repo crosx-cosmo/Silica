@@ -1,0 +1,1428 @@
+'use client';
+
+import * as React from 'react';
+import { useAuth } from '@/hooks/use-auth';
+import { useConversationMessages } from '@/hooks/use-conversation-messages';
+import {
+  MessageBubble,
+  DateSeparator,
+  SystemMessagePill,
+} from '@/components/chat/message-bubble';
+import { MessageComposer, type MessageComposerHandle } from '@/components/chat/message-composer';
+import { ConversationDetailsPanel } from '@/components/chat/conversation-details-panel';
+import { Avatar } from '@/components/ui/avatar';
+import { Button } from '@/components/ui/button';
+import { ThemeToggle } from '@/components/ui/theme-toggle';
+import { DatabaseSetupModal } from '@/components/chat/database-setup-modal';
+import { MessageFeedSkeleton } from '@/components/ui/chat-skeletons';
+import { formatLastSeen } from '@/lib/services/presence-service';
+import {
+  CHAT_THEME_PRESETS,
+  useConversationChatTheme,
+} from '@/lib/services/chat-theme-service';
+import { ChatThemePickerModal } from '@/components/chat/chat-theme-picker-modal';
+import { ChatExportModal } from '@/components/chat/chat-export-modal';
+import {
+  OnlineCallModal,
+  type OnlineCallMode,
+} from '@/components/chat/call/online-call-modal';
+import type { ConversationSummary, ExtendedMessage } from '@/types/chat.types';
+import {
+  Lock,
+  ArrowLeft,
+  KeyRound,
+  ArrowDown,
+  Loader2,
+  AlertTriangle,
+  Sparkles,
+  RefreshCw,
+  PanelRight,
+  ImagePlus,
+  Search,
+  ChevronUp,
+  ChevronDown,
+  X,
+  Pin,
+  Volume2,
+  VolumeX,
+  Archive,
+  ArchiveRestore,
+  MoreVertical,
+  Users,
+  Phone,
+  Video,
+  Palette,
+  Download,
+} from 'lucide-react';
+import { motion, AnimatePresence } from 'motion/react';
+import { toast } from 'sonner';
+
+interface ActiveConversationViewProps {
+  conversation: ConversationSummary;
+  onBack?: () => void;
+  isMobile?: boolean;
+  onStartNewChat?: () => void;
+  onTogglePin?: (nextPinned: boolean) => void;
+  onToggleMute?: (nextMuted: boolean) => void;
+  onToggleArchive?: (nextArchived: boolean) => void;
+  onUpdateGroup?: (
+    conversationId: string,
+    updates: { title?: string; description?: string }
+  ) => Promise<boolean>;
+  onAddGroupMembers?: (
+    conversationId: string,
+    newMemberIds: string[]
+  ) => Promise<boolean>;
+  onRemoveGroupMember?: (
+    conversationId: string,
+    targetUserId: string
+  ) => Promise<boolean>;
+  onLeaveGroup?: (conversationId: string) => Promise<boolean>;
+}
+
+export function ActiveConversationView({
+  conversation,
+  onBack,
+  isMobile = false,
+  onStartNewChat,
+  onTogglePin,
+  onToggleMute,
+  onToggleArchive,
+  onUpdateGroup,
+  onAddGroupMembers,
+  onRemoveGroupMember,
+  onLeaveGroup,
+}: ActiveConversationViewProps) {
+  const { user, profile } = useAuth();
+  const currentUserId = user?.id || null;
+  const isGroup = conversation.type === 'group';
+  const otherUser = conversation.other_participant;
+  const displayName = conversation.title || otherUser?.display_name || 'Private Chat';
+  const handle = !isGroup && otherUser?.username ? `@${otherUser.username}` : '';
+  const status = otherUser?.status || 'offline';
+  const presenceLabel =
+    status === 'online'
+      ? 'Online'
+      : status === 'away'
+      ? 'Away'
+      : formatLastSeen(otherUser?.last_seen_at);
+
+  const groupMemberCount =
+    conversation.participants?.length || conversation.participant_profiles?.length || 2;
+  const groupOnlineCount = React.useMemo(() => {
+    if (!isGroup) return 0;
+    const profiles = conversation.participant_profiles || [];
+    return profiles.filter((p) => p.id === currentUserId || p.status === 'online').length;
+  }, [isGroup, conversation.participant_profiles, currentUserId]);
+
+  const participantProfilesMap = React.useMemo(() => {
+    const map: Record<string, typeof profile> = {};
+    if (profile) map[profile.id] = profile;
+    if (otherUser) map[otherUser.id] = otherUser;
+    (conversation.participant_profiles || []).forEach((p) => {
+      if (p?.id) map[p.id] = p;
+    });
+    return map;
+  }, [profile, otherUser, conversation.participant_profiles]);
+
+  const [isSetupModalOpen, setIsSetupModalOpen] = React.useState(false);
+  const [isThemePickerOpen, setIsThemePickerOpen] = React.useState(false);
+  const [isExportModalOpen, setIsExportModalOpen] = React.useState(false);
+  const [activeCallMode, setActiveCallMode] = React.useState<OnlineCallMode | null>(null);
+  const [showScrollBottom, setShowScrollBottom] = React.useState(false);
+  const [showDetailsPanel, setShowDetailsPanel] = React.useState(true);
+  const [mobileDetailsOpen, setMobileDetailsOpen] = React.useState(false);
+  const [isDraggingFiles, setIsDraggingFiles] = React.useState(false);
+  const [showActionsMenu, setShowActionsMenu] = React.useState(false);
+  const actionsMenuRef = React.useRef<HTMLDivElement>(null);
+
+  const activeChatTheme = useConversationChatTheme(conversation.id);
+  const activePresetMeta = React.useMemo(
+    () =>
+      CHAT_THEME_PRESETS.find((p) => p.id === activeChatTheme.presetId) ||
+      CHAT_THEME_PRESETS[0],
+    [activeChatTheme.presetId]
+  );
+
+  // In-chat search state scoped to conversation.id so switching chats resets cleanly
+  const [searchState, setSearchState] = React.useState<{
+    conversationId: string | null;
+    open: boolean;
+    query: string;
+    matchIndex: number;
+  }>({ conversationId: null, open: false, query: '', matchIndex: 0 });
+  const searchInputRef = React.useRef<HTMLInputElement>(null);
+
+  const isSearchOpen =
+    searchState.conversationId === conversation.id && searchState.open;
+  const searchQuery =
+    searchState.conversationId === conversation.id ? searchState.query : '';
+  const rawMatchIndex =
+    searchState.conversationId === conversation.id ? searchState.matchIndex : 0;
+
+  const dragDepthRef = React.useRef(0);
+  const composerRef = React.useRef<MessageComposerHandle>(null);
+
+  const scrollContainerRef = React.useRef<HTMLDivElement>(null);
+  const bottomAnchorRef = React.useRef<HTMLDivElement>(null);
+  const isUserScrolledUpRef = React.useRef(false);
+
+  const {
+    messages,
+    allMessages,
+    isLoading,
+    isLoadingMore,
+    hasMore,
+    error,
+    migrationNeeded,
+    replyingTo,
+    setReplyingTo,
+    editingMessageId,
+    setEditingMessageId,
+    otherParticipantLastReadAt,
+    isOtherTyping,
+    typingUserNames,
+    typingUserProfiles,
+    notifyTyping,
+    clearTyping,
+    markVisibleMessagesAsRead,
+    loadOlderMessages,
+    ensureMessageLoaded,
+    sendMessage,
+    editMessage,
+    deleteMessage,
+    toggleReaction,
+    retryMessage,
+  } = useConversationMessages({
+    conversationId: conversation.id,
+    currentUserId: user?.id || null,
+    currentUserProfile: profile,
+    otherParticipant: otherUser,
+    conversationParticipants: conversation.participants,
+    participantProfiles: conversation.participant_profiles,
+  });
+
+  const typingDisplayText = React.useMemo(() => {
+    if (typingUserNames.length === 0) return '';
+    if (!isGroup) return `${displayName} is composing a message`;
+    if (typingUserNames.length === 1) return `${typingUserNames[0]} is composing a message`;
+    if (typingUserNames.length === 2) {
+      return `${typingUserNames[0]} & ${typingUserNames[1]} are composing`;
+    }
+    return `${typingUserNames.length} members are composing`;
+  }, [typingUserNames, isGroup, displayName]);
+
+  // Close header actions popover on outside click
+  React.useEffect(() => {
+    if (!showActionsMenu) return;
+    const onDown = (e: MouseEvent) => {
+      if (actionsMenuRef.current && !actionsMenuRef.current.contains(e.target as Node)) {
+        setShowActionsMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', onDown);
+    return () => document.removeEventListener('mousedown', onDown);
+  }, [showActionsMenu]);
+
+  // Ctrl+F / Cmd+F opens in-chat search
+  React.useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        setSearchState((prev) => ({
+          conversationId: conversation.id,
+          open: true,
+          query: prev.conversationId === conversation.id ? prev.query : '',
+          matchIndex: 0,
+        }));
+        requestAnimationFrame(() => {
+          searchInputRef.current?.focus();
+          searchInputRef.current?.select();
+        });
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [conversation.id]);
+
+  const trimmedSearchQuery = searchQuery.trim();
+
+  // Compute matching message IDs across the entire thread (newest match first)
+  const searchMatchIds = React.useMemo(() => {
+    if (!isSearchOpen || !trimmedSearchQuery) return [] as string[];
+    const lower = trimmedSearchQuery.toLowerCase();
+    const hits: string[] = [];
+    for (let i = allMessages.length - 1; i >= 0; i--) {
+      const m = allMessages[i];
+      if (m.deleted_at) continue;
+      const textHit = (m.content || '').toLowerCase().includes(lower);
+      const fileHit = (m.attachments || []).some((att) =>
+        att.file_name.toLowerCase().includes(lower)
+      );
+      if (textHit || fileHit) {
+        hits.push(m.id);
+      }
+    }
+    return hits;
+  }, [isSearchOpen, trimmedSearchQuery, allMessages]);
+
+  const activeSearchIndex =
+    searchMatchIds.length > 0
+      ? Math.min(rawMatchIndex, searchMatchIds.length - 1)
+      : 0;
+  const activeSearchMatchId =
+    searchMatchIds.length > 0 ? searchMatchIds[activeSearchIndex] : null;
+
+  // Identify the latest outgoing message viewed by the recipient for the subtle "Seen" cue
+  const latestReadOutgoingMessageId = React.useMemo(() => {
+    if (!currentUserId) return null;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i];
+      if (m.sender_id !== currentUserId || m.status === 'sending' || m.status === 'error') continue;
+      const isRead =
+        Boolean(m.read_at) ||
+        Boolean(
+          otherParticipantLastReadAt &&
+            new Date(otherParticipantLastReadAt).getTime() >= new Date(m.created_at).getTime()
+        );
+      if (isRead) return m.id;
+    }
+    return null;
+  }, [messages, currentUserId, otherParticipantLastReadAt]);
+
+  // Observe individual unread incoming messages in the viewport and mark them read in Firestore
+  const unreadIncomingKey = React.useMemo(() => {
+    if (!currentUserId) return '';
+    return messages
+      .filter((m) => m.sender_id !== currentUserId && !m.deleted_at && !m.read_at && !m.id.startsWith('temp_'))
+      .map((m) => m.id)
+      .join(',');
+  }, [messages, currentUserId]);
+
+  React.useEffect(() => {
+    const container = scrollContainerRef.current;
+    if (!container || !unreadIncomingKey) return;
+
+    const currentlyVisible = new Set<string>();
+
+    const flushVisibleIfTabActive = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (currentlyVisible.size > 0) {
+        markVisibleMessagesAsRead(Array.from(currentlyVisible));
+      }
+    };
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const newlyVisible: string[] = [];
+        for (const entry of entries) {
+          const msgId = (entry.target as HTMLElement).dataset.messageId;
+          if (!msgId) continue;
+          if (entry.isIntersecting && entry.intersectionRatio >= 0.35) {
+            currentlyVisible.add(msgId);
+            newlyVisible.push(msgId);
+          } else {
+            currentlyVisible.delete(msgId);
+          }
+        }
+        if (newlyVisible.length > 0 && document.visibilityState === 'visible') {
+          markVisibleMessagesAsRead(newlyVisible);
+        }
+      },
+      {
+        root: container,
+        threshold: [0.35, 0.75],
+      }
+    );
+
+    const nodes = container.querySelectorAll<HTMLElement>('[data-unread-incoming="true"]');
+    nodes.forEach((node) => observer.observe(node));
+
+    const handleVisibilityOrFocus = () => {
+      flushVisibleIfTabActive();
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    window.addEventListener('focus', handleVisibilityOrFocus);
+
+    return () => {
+      observer.disconnect();
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+    };
+  }, [unreadIncomingKey, markVisibleMessagesAsRead]);
+
+  // Drag-and-drop handlers for effortless image & media sharing
+  const handleDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dragDepthRef.current += 1;
+    setIsDraggingFiles(true);
+  };
+
+  const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+    e.stopPropagation();
+  };
+
+  const handleDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) {
+      setIsDraggingFiles(false);
+    }
+  };
+
+  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dragDepthRef.current = 0;
+    setIsDraggingFiles(false);
+
+    const files = Array.from(e.dataTransfer?.files || []);
+    if (files.length > 0) {
+      composerRef.current?.stageFiles(files);
+    }
+  };
+
+  const scrollToBottom = React.useCallback((behavior: ScrollBehavior = 'smooth') => {
+    if (bottomAnchorRef.current) {
+      bottomAnchorRef.current.scrollIntoView({ behavior });
+    }
+  }, []);
+
+  const scrollToMessageElement = React.useCallback(
+    (messageId: string, flashHighlight = true) => {
+      const exists = ensureMessageLoaded(messageId);
+      if (!exists) {
+        toast.info('Referenced message is no longer available.');
+        return;
+      }
+
+      const tryScroll = (attemptsLeft: number) => {
+        const el = document.getElementById(`msg-${messageId}`);
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          if (flashHighlight) {
+            el.classList.add(
+              'ring-2',
+              'ring-[#8B78F5]',
+              'bg-[#F1EEFF]/70',
+              'rounded-2xl',
+              'transition-all'
+            );
+            setTimeout(() => {
+              el.classList.remove(
+                'ring-2',
+                'ring-[#8B78F5]',
+                'bg-[#F1EEFF]/70',
+                'rounded-2xl'
+              );
+            }, 1500);
+          }
+        } else if (attemptsLeft > 0) {
+          window.setTimeout(() => tryScroll(attemptsLeft - 1), 45);
+        }
+      };
+
+      requestAnimationFrame(() => tryScroll(6));
+    },
+    [ensureMessageLoaded]
+  );
+
+  const handleJumpToMessage = React.useCallback(
+    (messageId: string) => {
+      scrollToMessageElement(messageId, true);
+    },
+    [scrollToMessageElement]
+  );
+
+  const handleStepSearchMatch = React.useCallback(
+    (delta: number) => {
+      if (searchMatchIds.length === 0) return;
+      const nextIdx =
+        (activeSearchIndex + delta + searchMatchIds.length) % searchMatchIds.length;
+      setSearchState({
+        conversationId: conversation.id,
+        open: true,
+        query: searchQuery,
+        matchIndex: nextIdx,
+      });
+      const targetId = searchMatchIds[nextIdx];
+      if (targetId) {
+        scrollToMessageElement(targetId, false);
+      }
+    },
+    [
+      searchMatchIds,
+      activeSearchIndex,
+      conversation.id,
+      searchQuery,
+      scrollToMessageElement,
+    ]
+  );
+
+  const handleToggleSearch = () => {
+    const nextOpen = !isSearchOpen;
+    setSearchState({
+      conversationId: conversation.id,
+      open: nextOpen,
+      query: nextOpen ? searchQuery : '',
+      matchIndex: 0,
+    });
+    if (nextOpen) {
+      requestAnimationFrame(() => searchInputRef.current?.focus());
+    }
+  };
+
+  React.useEffect(() => {
+    if (!isLoading && (messages.length > 0 || isOtherTyping)) {
+      if (!isUserScrolledUpRef.current && !isSearchOpen) {
+        scrollToBottom('smooth');
+      }
+    }
+  }, [conversation.id, isLoading, messages.length, isOtherTyping, isSearchOpen, scrollToBottom]);
+
+  const handleScroll = async () => {
+    const container = scrollContainerRef.current;
+    if (!container) return;
+
+    const { scrollTop, scrollHeight, clientHeight } = container;
+    const distanceFromBottom = scrollHeight - scrollTop - clientHeight;
+
+    const isScrolledUp = distanceFromBottom > 150;
+    if (isUserScrolledUpRef.current !== isScrolledUp) {
+      isUserScrolledUpRef.current = isScrolledUp;
+      setShowScrollBottom(isScrolledUp);
+    }
+
+    if (scrollTop < 80 && hasMore && !isLoadingMore) {
+      const prevScrollHeight = container.scrollHeight;
+      const count = await loadOlderMessages();
+
+      if (count > 0 && container) {
+        requestAnimationFrame(() => {
+          const newScrollHeight = container.scrollHeight;
+          container.scrollTop = newScrollHeight - prevScrollHeight;
+        });
+      }
+    }
+  };
+
+  const handleReplyMessage = React.useCallback(
+    (targetMsg: ExtendedMessage) => {
+      setReplyingTo(targetMsg);
+    },
+    [setReplyingTo]
+  );
+
+  const handleStartEditMessage = React.useCallback(
+    (msgId: string) => {
+      setEditingMessageId(msgId);
+    },
+    [setEditingMessageId]
+  );
+
+  const handleCancelEditMessage = React.useCallback(() => {
+    setEditingMessageId(null);
+  }, [setEditingMessageId]);
+
+  const handleSaveEditMessage = React.useCallback(
+    async (msgId: string, newText: string) => {
+      const res = await editMessage(msgId, newText);
+      return res.success;
+    },
+    [editMessage]
+  );
+
+  const handleDeleteMessage = React.useCallback(
+    async (msgId: string) => {
+      const res = await deleteMessage(msgId);
+      return res.success;
+    },
+    [deleteMessage]
+  );
+
+  const handleToggleMessageReaction = React.useCallback(
+    (msgId: string, emoji: string) => {
+      void toggleReaction(msgId, emoji);
+    },
+    [toggleReaction]
+  );
+
+  const feedRenderItems = React.useMemo(() => {
+    return messages.map((msg, index) => {
+      const isCurrentUser = msg.sender_id === currentUserId;
+      const prevMsg = messages[index - 1];
+      const showDate =
+        !prevMsg ||
+        new Date(msg.created_at).toDateString() !==
+          new Date(prevMsg.created_at).toDateString();
+
+      const resolvedSenderProfile =
+        participantProfilesMap[msg.sender_id] ||
+        msg.sender_profile ||
+        (isCurrentUser ? profile : otherUser);
+
+      return {
+        key: msg.id || msg.client_id || String(index),
+        msg,
+        showDate,
+        isCurrentUser,
+        resolvedSenderProfile,
+        otherParticipantName: resolvedSenderProfile?.display_name || displayName,
+      };
+    });
+  }, [messages, currentUserId, participantProfilesMap, profile, otherUser, displayName]);
+
+  const handleQuickPrompt = async (text: string) => {
+    await sendMessage(text);
+  };
+
+  const handleToggleDetails = () => {
+    if (window.innerWidth < 1280) {
+      setMobileDetailsOpen((prev) => !prev);
+    } else {
+      setShowDetailsPanel((prev) => !prev);
+    }
+  };
+
+  return (
+    <div className="relative flex h-full w-full gap-3 overflow-hidden">
+      {/* Column 3: Active Chat Card */}
+      <div
+        onDragEnter={handleDragEnter}
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
+        className="relative flex h-full flex-1 min-w-0 flex-col overflow-hidden rounded-2xl border border-[#ECEAF7] bg-white shadow-xs dark:border-[#242236] dark:bg-[#13131D]"
+      >
+        {/* Drag-and-Drop Image & File Sharing Overlay */}
+        {isDraggingFiles && (
+          <div className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center bg-[#231F3A]/80 backdrop-blur-xs p-6 animate-in fade-in duration-150">
+            <div className="flex flex-col items-center gap-3 rounded-3xl border-2 border-dashed border-[#D9F99D]/80 bg-[#1B182D]/90 px-8 py-7 text-center shadow-2xl">
+              <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#D9F99D]/15 text-[#D9F99D]">
+                <ImagePlus className="h-6 w-6" />
+              </div>
+              <div>
+                <p className="text-sm font-bold text-white">Drop images or files to share</p>
+                <p className="mt-1 text-xs text-[#BEB8D8]">
+                  Stored privately in Cloudflare R2 for this encrypted conversation
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
+        {/* 1. Signature Pastel Lavender-Orchid / Reading Parchment / Obsidian Dark Chat Header */}
+        <div className="flex h-16 items-center justify-between bg-gradient-to-r from-[#FAF9FF] via-[#F2EAFF] to-[#E2C0FA] px-4 shrink-0 z-10 border-b border-[#EDE6FA] dark:from-[#1B1A2B] dark:via-[#241F3B] dark:to-[#32214A] dark:border-white/8 reading:from-[#FBF6EC] reading:via-[#F3E6CE] reading:to-[#E6D1AE] reading:border-[#DECBB0]">
+          <div className="flex items-center gap-3 min-w-0">
+            {isMobile && onBack && (
+              <button
+                type="button"
+                onClick={onBack}
+                aria-label="Back to conversations"
+                className="flex h-8 w-8 items-center justify-center rounded-full bg-[#242235] text-white hover:bg-[#35324D] shrink-0 transition-colors"
+              >
+                <ArrowLeft className="h-4 w-4" />
+              </button>
+            )}
+
+            <div className="rounded-full p-0.5 bg-[#242235] shadow-xs shrink-0">
+              {isGroup && !conversation.avatar_url ? (
+                <div className="flex h-10 w-10 items-center justify-center rounded-full bg-gradient-to-br from-[#6D5CE7] to-[#A78BFA] text-white">
+                  <Users className="h-4 w-4" />
+                </div>
+              ) : (
+                <Avatar
+                  src={conversation.avatar_url || otherUser?.avatar_url}
+                  fallbackText={displayName}
+                  size="md"
+                  status={!isGroup ? status : null}
+                />
+              )}
+            </div>
+
+            <div className="min-w-0 text-left">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <h2 className="text-[14.5px] font-bold tracking-tight text-[#1D1B2B] dark:text-white truncate">
+                  {displayName}
+                </h2>
+                {conversation.is_pinned && (
+                  <Pin className="h-3 w-3 shrink-0 text-[#6B5CE7] dark:text-[#C5BAFF]" />
+                )}
+                {conversation.is_muted && (
+                  <VolumeX className="h-3 w-3 shrink-0 text-[#8D89A6]" />
+                )}
+              </div>
+              <div className="flex items-center gap-1.5 text-[11.5px] text-[#665F85] dark:text-[#BDB6DC]">
+                {isOtherTyping ? (
+                  <span className="inline-flex items-center gap-1.5 font-semibold text-[#5E4BD8] dark:text-[#D9F99D]">
+                    <span className="inline-flex items-center gap-0.5">
+                      <span className="h-1.5 w-1.5 rounded-full bg-current animate-bounce [animation-delay:-0.25s]" />
+                      <span className="h-1.5 w-1.5 rounded-full bg-current animate-bounce [animation-delay:-0.12s]" />
+                      <span className="h-1.5 w-1.5 rounded-full bg-current animate-bounce" />
+                    </span>
+                    <span className="truncate">{typingDisplayText}...</span>
+                  </span>
+                ) : isGroup ? (
+                  <span className="inline-flex items-center gap-1.5 font-semibold text-[#534B78] dark:text-[#CFC9EA]">
+                    <Users className="h-3 w-3 text-[#6D5CE7] dark:text-[#C5BAFF]" />
+                    <span className="truncate">
+                      {groupMemberCount} members
+                      {groupOnlineCount > 0 ? ` · ${groupOnlineCount} online` : ''}
+                    </span>
+                  </span>
+                ) : (
+                  <span
+                    className={`inline-flex items-center gap-1.5 font-semibold ${
+                      status === 'online'
+                        ? 'text-[#7E22CE] dark:text-[#E9D5FF]'
+                        : 'text-[#736D8E] dark:text-[#A49EC0]'
+                    }`}
+                  >
+                    <span
+                      className={`h-2 w-2 rounded-full ${
+                        status === 'online'
+                          ? 'bg-[#A855F7] shadow-[0_0_9px_2px_rgba(168,85,247,0.9)] animate-pulse'
+                          : status === 'away'
+                          ? 'bg-amber-400'
+                          : 'bg-[#A8A3BD] dark:bg-[#615C7C]'
+                      }`}
+                    />
+                    <span className="truncate">{presenceLabel}</span>
+                  </span>
+                )}
+                {handle && !isOtherTyping && (
+                  <>
+                    <span className="opacity-50" aria-hidden="true">
+                      ·
+                    </span>
+                    <span className="truncate font-medium hidden sm:inline">{handle}</span>
+                  </>
+                )}
+                <span className="opacity-50" aria-hidden="true">
+                  ·
+                </span>
+                <span className="inline-flex items-center gap-1 font-medium text-[#4F449C] dark:text-[#D5C9FF] reading:text-[#7D521E] shrink-0">
+                  <Lock className="h-2.5 w-2.5" />
+                  <span>Encrypted</span>
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Right Dark Circular Action Buttons */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            {/* Encrypted Online Voice Call */}
+            <motion.button
+              type="button"
+              whileHover={{ scale: 1.08 }}
+              whileTap={{ scale: 0.91 }}
+              onClick={() => setActiveCallMode('audio')}
+              className="flex h-8 w-8 items-center justify-center rounded-full bg-[#252336] text-white transition-colors hover:bg-[#A855F7] hover:shadow-[0_0_12px_rgba(168,85,247,0.65)] dark:bg-[#191727] dark:hover:bg-[#A855F7] cursor-pointer"
+              title={`Start encrypted voice call with ${displayName}`}
+              aria-label="Start encrypted voice call"
+            >
+              <Phone className="h-3.5 w-3.5" />
+            </motion.button>
+
+            {/* Encrypted Online Video Call */}
+            <motion.button
+              type="button"
+              whileHover={{ scale: 1.08 }}
+              whileTap={{ scale: 0.91 }}
+              onClick={() => setActiveCallMode('video')}
+              className="flex h-8 w-8 items-center justify-center rounded-full bg-[#252336] text-white transition-colors hover:bg-[#A855F7] hover:shadow-[0_0_12px_rgba(168,85,247,0.65)] dark:bg-[#191727] dark:hover:bg-[#A855F7] cursor-pointer"
+              title={`Start encrypted video call with ${displayName}`}
+              aria-label="Start encrypted video call"
+            >
+              <Video className="h-3.5 w-3.5" />
+            </motion.button>
+
+            {/* Custom Chat Theme & Device Wallpaper Upload */}
+            <motion.button
+              type="button"
+              whileHover={{ scale: 1.08 }}
+              whileTap={{ scale: 0.91 }}
+              onClick={() => setIsThemePickerOpen(true)}
+              className={`flex h-8 w-8 items-center justify-center rounded-full transition-colors cursor-pointer ${
+                activeChatTheme.presetId !== 'default' || activeChatTheme.customImageUrl
+                  ? 'bg-[#A855F7] text-white shadow-[0_0_10px_rgba(168,85,247,0.6)] hover:bg-[#9333EA]'
+                  : 'bg-[#252336] text-white hover:bg-[#37334F] dark:bg-[#191727] dark:hover:bg-[#2C2845]'
+              }`}
+              title="Custom Chat Theme & Upload Wallpaper from Device"
+              aria-label="Custom Chat Theme & Wallpaper"
+            >
+              <Palette className="h-3.5 w-3.5" />
+            </motion.button>
+
+            <ThemeToggle />
+
+            <motion.button
+              type="button"
+              whileHover={{ scale: 1.08 }}
+              whileTap={{ scale: 0.91 }}
+              onClick={handleToggleSearch}
+              className={`flex h-8 w-8 items-center justify-center rounded-full transition-colors cursor-pointer ${
+                isSearchOpen
+                  ? 'bg-[#6D5CE7] text-white hover:bg-[#5E4CD9]'
+                  : 'bg-[#252336] text-white hover:bg-[#37334F] dark:bg-[#191727] dark:hover:bg-[#2C2845]'
+              }`}
+              title="Search messages (Ctrl+F)"
+              aria-label="Search messages in conversation"
+            >
+              <Search className="h-3.5 w-3.5" />
+            </motion.button>
+
+            <div className="relative" ref={actionsMenuRef}>
+              <motion.button
+                type="button"
+                whileHover={{ scale: 1.08 }}
+                whileTap={{ scale: 0.91 }}
+                onClick={() => setShowActionsMenu((prev) => !prev)}
+                className={`flex h-8 w-8 items-center justify-center rounded-full transition-colors cursor-pointer ${
+                  showActionsMenu
+                    ? 'bg-[#6D5CE7] text-white'
+                    : 'bg-[#252336] text-white hover:bg-[#37334F] dark:bg-[#191727] dark:hover:bg-[#2C2845]'
+                }`}
+                title="Conversation actions"
+                aria-label="Conversation actions"
+              >
+                <MoreVertical className="h-3.5 w-3.5" />
+              </motion.button>
+
+              <AnimatePresence>
+                {showActionsMenu && (
+                  <motion.div
+                    initial={{ opacity: 0, y: 6, scale: 0.95 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: 6, scale: 0.95 }}
+                    transition={{ duration: 0.14 }}
+                    className="absolute right-0 top-[2.5rem] z-40 w-[14rem] rounded-[1rem] border border-[#E6E3F4] bg-white p-[0.375rem] shadow-xl dark:border-[#2E2B44] dark:bg-[#1D1B2E]"
+                  >
+                    <motion.button
+                      type="button"
+                      whileHover={{ x: 2 }}
+                      whileTap={{ scale: 0.98 }}
+                      onClick={() => {
+                        setShowActionsMenu(false);
+                        setIsExportModalOpen(true);
+                      }}
+                      className="flex w-full items-center gap-[0.625rem] rounded-[0.75rem] px-[0.75rem] py-[0.5rem] text-left text-[0.75rem] font-semibold text-[#2A2740] hover:bg-[#F4F1FF] dark:text-[#E5E2F5] dark:hover:bg-[#2A2742] cursor-pointer"
+                    >
+                      <Download className="h-[0.875rem] w-[0.875rem] text-[#6D5CE7] dark:text-[#D9F99D]" />
+                      <span>Export Encrypted JSON / PDF</span>
+                    </motion.button>
+
+                    <motion.button
+                      type="button"
+                      whileHover={{ x: 2 }}
+                      whileTap={{ scale: 0.98 }}
+                      onClick={() => {
+                        setShowActionsMenu(false);
+                        setIsThemePickerOpen(true);
+                      }}
+                      className="flex w-full items-center gap-[0.625rem] rounded-[0.75rem] px-[0.75rem] py-[0.5rem] text-left text-[0.75rem] font-medium text-[#2A2740] hover:bg-[#F4F1FF] dark:text-[#E5E2F5] dark:hover:bg-[#2A2742] cursor-pointer"
+                    >
+                      <Palette className="h-[0.875rem] w-[0.875rem] text-[#A855F7]" />
+                      <span>Chat Theme / Upload Wallpaper</span>
+                    </motion.button>
+
+                    {onTogglePin && (
+                      <motion.button
+                        type="button"
+                        whileHover={{ x: 2 }}
+                        whileTap={{ scale: 0.98 }}
+                        onClick={() => {
+                          setShowActionsMenu(false);
+                          onTogglePin(!conversation.is_pinned);
+                        }}
+                        className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-[#2A2740] hover:bg-[#F4F1FF] dark:text-[#E5E2F5] dark:hover:bg-[#2A2742] cursor-pointer"
+                      >
+                        <Pin className="h-3.5 w-3.5 text-[#6D5CE7] dark:text-[#C5BAFF]" />
+                        <span>{conversation.is_pinned ? 'Unpin chat' : 'Pin chat'}</span>
+                      </motion.button>
+                    )}
+
+                    {onToggleMute && (
+                      <motion.button
+                        type="button"
+                        whileHover={{ x: 2 }}
+                        whileTap={{ scale: 0.98 }}
+                        onClick={() => {
+                          setShowActionsMenu(false);
+                          onToggleMute(!conversation.is_muted);
+                        }}
+                        className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-[#2A2740] hover:bg-[#F4F1FF] dark:text-[#E5E2F5] dark:hover:bg-[#2A2742] cursor-pointer"
+                      >
+                        {conversation.is_muted ? (
+                          <Volume2 className="h-3.5 w-3.5 text-emerald-500" />
+                        ) : (
+                          <VolumeX className="h-3.5 w-3.5 text-[#8A85A5]" />
+                        )}
+                        <span>
+                          {conversation.is_muted ? 'Unmute alerts' : 'Mute alerts'}
+                        </span>
+                      </motion.button>
+                    )}
+
+                    {onToggleArchive && (
+                      <motion.button
+                        type="button"
+                        whileHover={{ x: 2 }}
+                        whileTap={{ scale: 0.98 }}
+                        onClick={() => {
+                          setShowActionsMenu(false);
+                          onToggleArchive(!conversation.is_archived);
+                        }}
+                        className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-[#2A2740] hover:bg-[#F4F1FF] dark:text-[#E5E2F5] dark:hover:bg-[#2A2742] cursor-pointer"
+                      >
+                        {conversation.is_archived ? (
+                          <ArchiveRestore className="h-3.5 w-3.5 text-[#6D5CE7] dark:text-[#D9F99D]" />
+                        ) : (
+                          <Archive className="h-3.5 w-3.5 text-[#8A85A5]" />
+                        )}
+                        <span>
+                          {conversation.is_archived ? 'Unarchive chat' : 'Archive chat'}
+                        </span>
+                      </motion.button>
+                    )}
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
+
+            <motion.button
+              type="button"
+              whileHover={{ scale: 1.08 }}
+              whileTap={{ scale: 0.91 }}
+              onClick={() => setIsExportModalOpen(true)}
+              className="hidden sm:flex h-[2rem] w-[2rem] items-center justify-center rounded-full bg-[#252336] text-white transition-colors hover:bg-[#A855F7] hover:shadow-[0_0_12px_rgba(168,85,247,0.65)] dark:bg-[#191727] dark:hover:bg-[#A855F7] cursor-pointer"
+              title="Export Encrypted Chat History (JSON or PDF)"
+              aria-label="Export Encrypted Chat History (JSON or PDF)"
+            >
+              <Download className="h-[0.875rem] w-[0.875rem]" />
+            </motion.button>
+
+            <motion.button
+              type="button"
+              whileHover={{ scale: 1.08 }}
+              whileTap={{ scale: 0.91 }}
+              onClick={handleToggleDetails}
+              className="flex h-8 w-8 items-center justify-center rounded-full bg-[#252336] text-white transition-colors hover:bg-[#37334F] dark:bg-[#191727] dark:hover:bg-[#2C2845] cursor-pointer"
+              title="Toggle conversation details"
+              aria-label="Toggle conversation details"
+            >
+              <PanelRight className="h-3.5 w-3.5" />
+            </motion.button>
+          </div>
+        </div>
+
+        {/* Toggleable In-Chat Message Search Bar */}
+        <AnimatePresence>
+          {isSearchOpen && (
+            <motion.div
+              initial={{ height: 0, opacity: 0 }}
+              animate={{ height: 'auto', opacity: 1 }}
+              exit={{ height: 0, opacity: 0 }}
+              transition={{ duration: 0.16 }}
+              className="overflow-hidden border-b border-[#ECEAF7] bg-[#FAF9FF] dark:border-[#242236] dark:bg-[#181726] shrink-0 z-10"
+            >
+              <div className="flex items-center gap-2 px-4 py-2">
+                <Search className="h-3.5 w-3.5 text-[#8E89A6] shrink-0" />
+                <input
+                  ref={searchInputRef}
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setSearchState({
+                      conversationId: conversation.id,
+                      open: true,
+                      query: nextVal,
+                      matchIndex: 0,
+                    });
+                    const trimmed = nextVal.trim().toLowerCase();
+                    if (trimmed) {
+                      for (let i = allMessages.length - 1; i >= 0; i--) {
+                        const m = allMessages[i];
+                        if (m.deleted_at) continue;
+                        if (
+                          (m.content || '').toLowerCase().includes(trimmed) ||
+                          (m.attachments || []).some((a) =>
+                            a.file_name.toLowerCase().includes(trimmed)
+                          )
+                        ) {
+                          scrollToMessageElement(m.id, false);
+                          break;
+                        }
+                      }
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleStepSearchMatch(e.shiftKey ? -1 : 1);
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault();
+                      handleToggleSearch();
+                    }
+                  }}
+                  placeholder="Search messages or filenames in this chat..."
+                  className="flex-1 min-w-0 bg-transparent text-xs text-[#1D1B2B] placeholder:text-[#9893AE] focus:outline-none dark:text-white"
+                />
+
+                {trimmedSearchQuery && (
+                  <span className="shrink-0 rounded-md bg-[#EFEAFF] px-2 py-0.5 text-[10.5px] font-mono tabular-nums text-[#4E4296] dark:bg-[#2A2644] dark:text-[#D5CEFF]">
+                    {searchMatchIds.length > 0
+                      ? `${activeSearchIndex + 1} / ${searchMatchIds.length}`
+                      : 'No matches'}
+                  </span>
+                )}
+
+                <div className="flex items-center gap-0.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={searchMatchIds.length === 0}
+                    onClick={() => handleStepSearchMatch(1)}
+                    className="flex h-6 w-6 items-center justify-center rounded-lg text-[#6C6785] hover:bg-[#ECE8FA] disabled:opacity-35 dark:text-[#ABA6C4] dark:hover:bg-[#27243B]"
+                    title="Older match (Enter)"
+                    aria-label="Older match"
+                  >
+                    <ChevronUp className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={searchMatchIds.length === 0}
+                    onClick={() => handleStepSearchMatch(-1)}
+                    className="flex h-6 w-6 items-center justify-center rounded-lg text-[#6C6785] hover:bg-[#ECE8FA] disabled:opacity-35 dark:text-[#ABA6C4] dark:hover:bg-[#27243B]"
+                    title="Newer match (Shift+Enter)"
+                    aria-label="Newer match"
+                  >
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleToggleSearch}
+                    className="ml-0.5 flex h-6 w-6 items-center justify-center rounded-lg text-[#6C6785] hover:bg-[#ECE8FA] dark:text-[#ABA6C4] dark:hover:bg-[#27243B]"
+                    title="Close search (Esc)"
+                    aria-label="Close search"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* Connectivity Notice Banner */}
+        {migrationNeeded && (
+          <div className="flex items-center justify-between gap-3 border-b border-amber-300/80 bg-amber-50 px-4 py-2.5 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/90 dark:text-amber-200">
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+              <p className="truncate">
+                Check Firebase Firestore and Cloudflare R2 diagnostics to restore real-time sync.
+              </p>
+            </div>
+            <Button
+              size="sm"
+              onClick={() => setIsSetupModalOpen(true)}
+              className="shrink-0 bg-amber-600 text-white hover:bg-amber-700 h-7 text-[11px] rounded-lg"
+            >
+              Open Diagnostics
+            </Button>
+          </div>
+        )}
+
+        {/* 2. Message History Container with Custom Device Wallpaper / Luxury Theme or Subtle Hex Lattice */}
+        <div className="relative flex-1 overflow-hidden flex flex-col">
+          {/* Custom Device Wallpaper or Curated Luxury Atmosphere Backdrop Layer */}
+          {activeChatTheme.presetId === 'custom-upload' && activeChatTheme.customImageUrl ? (
+            <div className="pointer-events-none absolute inset-0 z-0 overflow-hidden">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={activeChatTheme.customImageUrl}
+                alt="Custom Chat Theme Wallpaper"
+                className={`h-full w-full object-cover transition-all duration-300 ${
+                  activeChatTheme.enableBlur ? 'blur-[2.5px] scale-105' : ''
+                }`}
+              />
+              <div
+                className="absolute inset-0 bg-[#0B0A12] transition-opacity duration-300"
+                style={{ opacity: activeChatTheme.overlayOpacity }}
+              />
+            </div>
+          ) : activeChatTheme.presetId !== 'default' && activePresetMeta.cssBackground ? (
+            <div
+              className="pointer-events-none absolute inset-0 z-0 transition-all duration-300"
+              style={{ background: activePresetMeta.cssBackground }}
+            />
+          ) : null}
+
+          <div
+            ref={scrollContainerRef}
+            onScroll={handleScroll}
+            className={`${
+              activeChatTheme.presetId === 'default' ? 'bg-chat-lattice' : ''
+            } relative z-10 flex-1 overflow-y-auto px-2 py-4 space-y-1 focus:outline-none`}
+          >
+            {/* Loading Initial Messages — Premium Whisper Feed Skeleton */}
+            {isLoading && <MessageFeedSkeleton />}
+
+            {/* Upward Pagination Spinner */}
+            {isLoadingMore && (
+              <div className="py-2 text-center text-xs text-[#8D89A6] flex items-center justify-center gap-1.5">
+                <Loader2 className="h-3 w-3 animate-spin" />
+                <span>Loading older messages...</span>
+              </div>
+            )}
+
+            {/* Load Older Trigger */}
+            {!isLoading && hasMore && !isLoadingMore && (
+              <div className="py-2 text-center">
+                <button
+                  type="button"
+                  onClick={() => loadOlderMessages()}
+                  className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#5A5576] hover:text-[#1D1B2B] dark:text-[#A4A0BC] dark:hover:text-white bg-white/90 dark:bg-[#1E1C2E]/90 border border-[#E6E3F4] dark:border-[#2C2A3F] px-3 py-1 rounded-full shadow-2xs transition-colors"
+                >
+                  <RefreshCw className="h-3 w-3" />
+                  <span>Load older messages</span>
+                </button>
+              </div>
+            )}
+
+            {/* Empty Conversation State */}
+            {!isLoading && messages.length === 0 && !error && (
+              <div className="my-auto flex flex-col items-center justify-center py-14 px-4 text-center">
+                <div className="mb-3.5 flex h-12 w-12 items-center justify-center rounded-2xl bg-[#F3F0FF] text-[#6D5CE7] dark:bg-[#232038] dark:text-[#C5BAFF] shadow-2xs">
+                  <KeyRound className="h-6 w-6" />
+                </div>
+
+                <h3 className="text-sm font-bold text-[#1D1B2B] dark:text-white">
+                  Secure Thread with {displayName}
+                </h3>
+
+                <p className="mt-1.5 text-xs text-[#7D7896] dark:text-[#9D98B5] max-w-sm leading-relaxed">
+                  Messages, replies, reactions, and private media in this direct conversation are restricted exclusively to participants via Firestore Security Rules and verified Cloudflare R2 routes.
+                </p>
+
+                <div className="mt-6 flex flex-wrap items-center justify-center gap-2">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => handleQuickPrompt(`👋 Hello ${displayName}!`)}
+                    className="h-8 gap-1.5 text-xs rounded-full px-4"
+                  >
+                    <Sparkles className="h-3 w-3 text-[#7A68F0]" />
+                    <span>Say Hello 👋</span>
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => handleQuickPrompt('🔒 Ready for encrypted chat.')}
+                    className="h-8 text-xs rounded-full px-4"
+                  >
+                    <span>Ready for chat 🔒</span>
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            {/* Error message */}
+            {error && (
+              <div className="mx-auto my-4 max-w-md rounded-2xl border border-red-200 bg-red-50/90 p-3.5 text-xs text-red-800 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-300">
+                <div className="flex items-center gap-2 font-semibold">
+                  <AlertTriangle className="h-4 w-4" />
+                  <span>Could not load message history</span>
+                </div>
+                <p className="text-[11px] mt-1 text-red-700 dark:text-red-400">{error}</p>
+              </div>
+            )}
+
+            {/* Memoized Message Feed with Date Separators */}
+            {!isLoading &&
+              feedRenderItems.map(
+                ({
+                  key,
+                  msg,
+                  showDate,
+                  isCurrentUser,
+                  resolvedSenderProfile,
+                  otherParticipantName,
+                }) => {
+                  if (msg.message_type === 'system') {
+                    return (
+                      <React.Fragment key={key}>
+                        {showDate && <DateSeparator dateString={msg.created_at} />}
+                        <SystemMessagePill content={msg.content} />
+                      </React.Fragment>
+                    );
+                  }
+
+                  return (
+                    <React.Fragment key={key}>
+                      {showDate && <DateSeparator dateString={msg.created_at} />}
+                      <MessageBubble
+                        message={msg}
+                        isCurrentUser={isCurrentUser}
+                        currentUserId={currentUserId}
+                        otherParticipantName={otherParticipantName}
+                        senderProfile={resolvedSenderProfile}
+                        otherParticipantLastReadAt={otherParticipantLastReadAt}
+                        isLatestReadMessage={
+                          isCurrentUser && msg.id === latestReadOutgoingMessageId
+                        }
+                        isEditing={editingMessageId === msg.id}
+                        onRetry={retryMessage}
+                        onReply={handleReplyMessage}
+                        onStartEdit={handleStartEditMessage}
+                        onCancelEdit={handleCancelEditMessage}
+                        onSaveEdit={handleSaveEditMessage}
+                        onDelete={handleDeleteMessage}
+                        onToggleReaction={handleToggleMessageReaction}
+                        onJumpToMessage={handleJumpToMessage}
+                        searchHighlight={isSearchOpen ? trimmedSearchQuery : undefined}
+                        isActiveSearchMatch={Boolean(
+                          activeSearchMatchId && activeSearchMatchId === msg.id
+                        )}
+                        showAvatar={true}
+                      />
+                    </React.Fragment>
+                  );
+                }
+              )}
+
+            {/* Live Animated In-Feed Typing Indicator Bubble with Participant Avatar Stack */}
+            <AnimatePresence>
+              {!isLoading && isOtherTyping && (
+                <motion.div
+                  initial={{ opacity: 0, y: 8, scale: 0.96 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: 6, scale: 0.96 }}
+                  transition={{ duration: 0.18 }}
+                  onAnimationStart={() => {
+                    if (!isUserScrolledUpRef.current) {
+                      scrollToBottom('smooth');
+                    }
+                  }}
+                  className="flex items-end gap-3 px-4 py-1.5"
+                  aria-live="polite"
+                >
+                  <div className="flex items-center -space-x-2 shrink-0">
+                    {typingUserProfiles.length > 0 ? (
+                      typingUserProfiles.slice(0, 3).map((tp) => (
+                        <Avatar
+                          key={tp.id}
+                          src={tp.avatar_url}
+                          fallbackText={tp.display_name}
+                          size="sm"
+                          className="ring-2 ring-white dark:ring-[#13131D]"
+                        />
+                      ))
+                    ) : isGroup && !conversation.avatar_url ? (
+                      <div className="flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-br from-[#6D5CE7] to-[#A78BFA] text-white ring-2 ring-white dark:ring-[#13131D]">
+                        <Users className="h-3.5 w-3.5" />
+                      </div>
+                    ) : (
+                      <Avatar
+                        src={conversation.avatar_url || otherUser?.avatar_url}
+                        fallbackText={displayName}
+                        size="sm"
+                        className="ring-2 ring-white dark:ring-[#13131D]"
+                      />
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2.5 rounded-2xl rounded-tl-sm bg-[#3E3B52] px-3.5 py-2.5 text-[#F7F6FC] shadow-xs dark:bg-[#2A283D] reading:bg-[#473726]">
+                    <span className="inline-flex items-center gap-1">
+                      <span className="h-1.5 w-1.5 rounded-full bg-[#D9F99D] animate-bounce [animation-delay:-0.3s]" />
+                      <span className="h-1.5 w-1.5 rounded-full bg-[#D9F99D] animate-bounce [animation-delay:-0.15s]" />
+                      <span className="h-1.5 w-1.5 rounded-full bg-[#D9F99D] animate-bounce" />
+                    </span>
+                    <span className="text-[11.5px] font-medium text-[#E4E0F5] reading:text-[#FBF5EA]">
+                      {typingDisplayText}...
+                    </span>
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
+
+            <div ref={bottomAnchorRef} className="h-2" />
+          </div>
+        </div>
+
+        {/* Floating Scroll to Bottom Dark Circle Button with Lime-Mint Badge */}
+        {showScrollBottom && (
+          <button
+            type="button"
+            onClick={() => scrollToBottom('smooth')}
+            className="absolute bottom-20 right-5 z-20 flex h-9 w-9 items-center justify-center rounded-full bg-[#3D3A50] text-white shadow-lg transition-transform hover:scale-105 hover:bg-[#4D4966]"
+            aria-label="Scroll to newest messages"
+          >
+            {conversation.unread_count > 0 && (
+              <span className="absolute -top-2.5 flex h-4 min-w-5 items-center justify-center rounded-full bg-[#D9F99D] px-1 text-[10px] font-bold text-[#1A2E05] font-mono tabular-nums shadow-xs">
+                {conversation.unread_count}
+              </span>
+            )}
+            <ArrowDown className="h-4 w-4" />
+          </button>
+        )}
+
+        {/* Docked Real-Time Typing Status Pill Above Composer (always visible even when scrolled up) */}
+        <AnimatePresence>
+          {isOtherTyping && (
+            <motion.div
+              initial={{ height: 0, opacity: 0 }}
+              animate={{ height: 'auto', opacity: 1 }}
+              exit={{ height: 0, opacity: 0 }}
+              transition={{ duration: 0.16 }}
+              className="overflow-hidden border-t border-[#E6E2F5] bg-[#F7F5FF]/95 px-4 dark:border-white/8 dark:bg-[#1A1829]/95 reading:border-[#DECBB0] reading:bg-[#F3E9D8]/95 shrink-0 z-10"
+              aria-live="polite"
+            >
+              <div className="flex items-center justify-between py-1.5 text-[11.5px]">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="inline-flex items-center gap-1 rounded-full bg-[#6D5CE7]/15 px-2 py-0.5 text-[#5E4BD8] dark:bg-[#D9F99D]/15 dark:text-[#D9F99D] reading:bg-[#8C5E24]/15 reading:text-[#7D521E]">
+                    <span className="h-1.5 w-1.5 rounded-full bg-current animate-bounce [animation-delay:-0.28s]" />
+                    <span className="h-1.5 w-1.5 rounded-full bg-current animate-bounce [animation-delay:-0.14s]" />
+                    <span className="h-1.5 w-1.5 rounded-full bg-current animate-bounce" />
+                  </span>
+                  <span className="font-semibold text-[#3C3566] dark:text-[#DDD6FF] reading:text-[#47321B] truncate">
+                    {typingDisplayText}...
+                  </span>
+                </div>
+                {showScrollBottom && (
+                  <button
+                    type="button"
+                    onClick={() => scrollToBottom('smooth')}
+                    className="text-[10.5px] font-semibold text-[#6D5CE7] hover:underline dark:text-[#D9F99D] shrink-0"
+                  >
+                    Jump to bottom
+                  </button>
+                )}
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* 3. Signature Dark Obsidian Bottom Composer Dock */}
+        <MessageComposer
+          composerRef={composerRef}
+          conversationId={conversation.id}
+          onSendMessage={sendMessage}
+          replyingTo={replyingTo}
+          onCancelReply={() => setReplyingTo(null)}
+          onTyping={notifyTyping}
+          onStopTyping={clearTyping}
+          disabled={!user || migrationNeeded}
+          placeholder={
+            migrationNeeded
+              ? 'Check Firebase & R2 diagnostics to enable messaging...'
+              : 'Type a Message'
+          }
+        />
+      </div>
+
+      {/* Column 4: Desktop Right Info & Shared Vault Panel */}
+      {showDetailsPanel && (
+        <div className="hidden xl:flex w-[18.5rem] shrink-0 h-full">
+          <ConversationDetailsPanel
+            conversation={conversation}
+            currentUserProfile={profile}
+            messages={messages}
+            onOpenDatabaseSetup={() => setIsSetupModalOpen(true)}
+            onOpenExportArchive={() => setIsExportModalOpen(true)}
+            onStartNewChat={onStartNewChat}
+            onUpdateGroup={onUpdateGroup}
+            onAddGroupMembers={onAddGroupMembers}
+            onRemoveGroupMember={onRemoveGroupMember}
+            onLeaveGroup={onLeaveGroup}
+          />
+        </div>
+      )}
+
+      {/* Tablet/Mobile Slide-Over Details Panel */}
+      {mobileDetailsOpen && (
+        <div
+          className="fixed inset-0 z-50 flex justify-end bg-black/45 backdrop-blur-xs xl:hidden"
+          onClick={() => setMobileDetailsOpen(false)}
+        >
+          <div
+            className="h-full w-[19.375rem] max-w-[90vw] bg-[#FAF9FF] p-[0.75rem] shadow-2xl dark:bg-[#11111B]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <ConversationDetailsPanel
+              conversation={conversation}
+              currentUserProfile={profile}
+              messages={messages}
+              onOpenDatabaseSetup={() => {
+                setMobileDetailsOpen(false);
+                setIsSetupModalOpen(true);
+              }}
+              onOpenExportArchive={() => {
+                setMobileDetailsOpen(false);
+                setIsExportModalOpen(true);
+              }}
+              onStartNewChat={() => {
+                setMobileDetailsOpen(false);
+                onStartNewChat?.();
+              }}
+              onUpdateGroup={onUpdateGroup}
+              onAddGroupMembers={onAddGroupMembers}
+              onRemoveGroupMember={onRemoveGroupMember}
+              onLeaveGroup={async (convId) => {
+                const ok = await onLeaveGroup?.(convId);
+                if (ok) setMobileDetailsOpen(false);
+                return Boolean(ok);
+              }}
+              onClose={() => setMobileDetailsOpen(false)}
+            />
+          </div>
+        </div>
+      )}
+
+      <ChatThemePickerModal
+        open={isThemePickerOpen}
+        onClose={() => setIsThemePickerOpen(false)}
+        conversationId={conversation.id}
+        conversationTitle={displayName}
+      />
+
+      <ChatExportModal
+        open={isExportModalOpen}
+        onClose={() => setIsExportModalOpen(false)}
+        conversation={conversation}
+        messages={allMessages}
+        currentUserProfile={profile}
+      />
+
+      <OnlineCallModal
+        open={activeCallMode !== null}
+        mode={activeCallMode || 'audio'}
+        conversationId={conversation.id}
+        title={displayName}
+        avatarUrl={conversation.avatar_url || otherUser?.avatar_url}
+        isRecipientOnline={status === 'online' || groupOnlineCount > 0}
+        onClose={(durationSeconds, endedMode) => {
+          setActiveCallMode(null);
+          if (durationSeconds && durationSeconds > 0) {
+            const mins = Math.floor(durationSeconds / 60);
+            const secs = durationSeconds % 60;
+            const timeLabel = mins > 0 ? `${mins}m ${secs}s` : `${secs}s`;
+            void sendMessage(
+              `📞 Encrypted ${endedMode === 'video' ? 'video' : 'voice'} call • ${timeLabel}`
+            );
+          }
+        }}
+      />
+
+      <DatabaseSetupModal
+        open={isSetupModalOpen}
+        onOpenChange={setIsSetupModalOpen}
+      />
+    </div>
+  );
+}

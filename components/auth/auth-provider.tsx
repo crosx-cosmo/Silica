@@ -1,0 +1,679 @@
+'use client';
+
+import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
+import {
+  onAuthStateChanged,
+  signInWithPopup,
+  signInWithEmailAndPassword,
+  createUserWithEmailAndPassword,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  updateProfile as updateFirebaseAuthProfile,
+  updatePassword as updateFirebasePassword,
+  signOut as firebaseSignOut,
+  type User as FirebaseUser,
+} from 'firebase/auth';
+import {
+  deleteDoc,
+  doc,
+  getDoc,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+} from 'firebase/firestore';
+import {
+  auth,
+  db,
+  googleProvider,
+  handleFirestoreError,
+  OperationType,
+} from '@/lib/firebase/client';
+import {
+  checkUsernameAvailabilityInFirestore,
+  mapPublicProfileDoc,
+} from '@/lib/services/user-service';
+import { markUserOffline } from '@/lib/services/presence-service';
+import type { UserProfile } from '@/types/database.types';
+import { toast } from 'sonner';
+
+export interface AppUser {
+  id: string;
+  uid: string;
+  email: string | null;
+  displayName: string | null;
+  photoURL: string | null;
+  emailVerified: boolean;
+  providerIds: string[];
+}
+
+interface AuthContextType {
+  user: AppUser | null;
+  profile: UserProfile | null;
+  isLoading: boolean;
+  isProfileIncomplete: boolean;
+  needsEmailVerification: boolean;
+  hasPasswordProvider: boolean;
+  isConfigured: boolean;
+  signInWithGoogle: () => Promise<{ success: boolean; error?: string }>;
+  signInWithEmail: (
+    email: string,
+    password: string
+  ) => Promise<{ success: boolean; needsVerification?: boolean; error?: string }>;
+  signUpWithEmail: (
+    email: string,
+    password: string,
+    displayName: string
+  ) => Promise<{ success: boolean; needsVerification?: boolean; error?: string }>;
+  sendPasswordReset: (email: string) => Promise<{ success: boolean; error?: string }>;
+  resendVerificationEmail: () => Promise<{ success: boolean; error?: string }>;
+  checkEmailVerification: () => Promise<{ verified: boolean; error?: string }>;
+  updateUserPassword: (newPassword: string) => Promise<{ success: boolean; error?: string }>;
+  signOut: () => Promise<void>;
+  updateProfile: (updates: {
+    username?: string;
+    display_name?: string;
+    avatar_url?: string | null;
+    bio?: string | null;
+  }) => Promise<{ success: boolean; error?: string }>;
+  checkUsernameAvailability: (
+    username: string
+  ) => Promise<{ isAvailable: boolean; message?: string }>;
+  refreshProfile: () => Promise<void>;
+}
+
+const AuthContext = createContext<AuthContextType | undefined>(undefined);
+
+function mapFirebaseUser(fbUser: FirebaseUser): AppUser {
+  return {
+    id: fbUser.uid,
+    uid: fbUser.uid,
+    email: fbUser.email,
+    displayName: fbUser.displayName,
+    photoURL: fbUser.photoURL,
+    emailVerified: fbUser.emailVerified,
+    providerIds: fbUser.providerData.map((p) => p.providerId),
+  };
+}
+
+function formatFirebaseAuthError(err: unknown): string {
+  const code = (err as { code?: string })?.code || '';
+  switch (code) {
+    case 'auth/operation-not-allowed':
+      return 'Email/Password sign-in is not enabled yet in Firebase Console. Enable it under Authentication -> Sign-in method.';
+    case 'auth/invalid-credential':
+    case 'auth/user-not-found':
+    case 'auth/wrong-password':
+      return 'Invalid email or password. Please check your credentials and try again.';
+    case 'auth/email-already-in-use':
+      return 'An account with this email already exists. Try signing in or using Google Sign-In.';
+    case 'auth/weak-password':
+      return 'Password is too weak. Use at least 8 characters with letters and numbers.';
+    case 'auth/invalid-email':
+      return 'Please enter a valid email address.';
+    case 'auth/too-many-requests':
+      return 'Too many attempts. Please wait a moment before trying again.';
+    case 'auth/requires-recent-login':
+      return 'For security, please sign out and sign back in before changing your password.';
+    case 'auth/popup-closed-by-user':
+    case 'auth/cancelled-popup-request':
+      return 'Sign-in cancelled.';
+    default:
+      return err instanceof Error ? err.message : 'Authentication failed. Please try again.';
+  }
+}
+
+export function AuthProvider({ children }: { children: React.ReactNode }) {
+  const [user, setUser] = useState<AppUser | null>(null);
+  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const inFlightProfileSyncRef = React.useRef<Map<string, Promise<UserProfile>>>(new Map());
+
+  const syncOrCreateUserProfile = useCallback(
+    async (fbUser: FirebaseUser): Promise<UserProfile> => {
+      const uid = fbUser.uid;
+      const existingInFlight = inFlightProfileSyncRef.current.get(uid);
+      if (existingInFlight) {
+        return existingInFlight;
+      }
+
+      const syncPromise = (async (): Promise<UserProfile> => {
+        // Ensure Firebase Auth ID token is ready and propagated to the Firestore client
+        try {
+          await fbUser.getIdToken();
+        } catch {
+          // Proceed with cached auth session
+        }
+
+        const email = (fbUser.email || `${uid}@whisper.local`).slice(0, 320);
+
+        // 1. Ensure private PII document exists in /users/{uid}
+        try {
+          const privateRef = doc(db, 'users', uid);
+          const privateSnap = await getDoc(privateRef);
+          if (!privateSnap.exists()) {
+            await setDoc(privateRef, {
+              uid,
+              email,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          } else if (privateSnap.data()?.email !== email) {
+            await updateDoc(privateRef, {
+              email,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        } catch (err) {
+          console.warn('Private user doc sync note:', err);
+        }
+
+        // 2. Load or initialize public non-PII profile in /publicProfiles/{uid}
+        const publicRef = doc(db, 'publicProfiles', uid);
+        const tempHandle = `user_${uid.slice(0, 8).toLowerCase().replace(/[^a-z0-9]/g, 'x')}`;
+        const rawDisplayName = (
+          fbUser.displayName?.trim() ||
+          fbUser.email?.split('@')[0]?.trim() ||
+          'Silica User'
+        ).slice(0, 80);
+        const displayName = rawDisplayName.length >= 1 ? rawDisplayName : 'Silica User';
+        const avatarUrl = (fbUser.photoURL || '').trim().slice(0, 150000);
+
+        try {
+          const publicSnap = await getDoc(publicRef);
+          if (publicSnap.exists()) {
+            const rawData = publicSnap.data() as Record<string, unknown>;
+            const currentAvatar =
+              typeof rawData.avatarUrl === 'string' ? rawData.avatarUrl.trim() : '';
+            if (!currentAvatar && avatarUrl) {
+              try {
+                await updateDoc(publicRef, {
+                  avatarUrl,
+                  updatedAt: serverTimestamp(),
+                });
+                rawData.avatarUrl = avatarUrl;
+              } catch {
+                rawData.avatarUrl = avatarUrl;
+              }
+            }
+            const mapped = mapPublicProfileDoc(publicSnap.id, rawData);
+            return { ...mapped, email: fbUser.email || undefined };
+          }
+        } catch {
+          // If initial getDoc failed transiently before token sync, refresh token and retry once
+          try {
+            await fbUser.getIdToken(true);
+            const retrySnap = await getDoc(publicRef);
+            if (retrySnap.exists()) {
+              const mapped = mapPublicProfileDoc(
+                retrySnap.id,
+                retrySnap.data() as Record<string, unknown>
+              );
+              return { ...mapped, email: fbUser.email || undefined };
+            }
+          } catch {
+            // Proceed to create
+          }
+        }
+
+        const claimRef = doc(db, 'usernames', tempHandle);
+        try {
+          const claimSnap = await getDoc(claimRef);
+          if (!claimSnap.exists()) {
+            await setDoc(claimRef, {
+              uid,
+              username: tempHandle,
+              createdAt: serverTimestamp(),
+            });
+          }
+        } catch {
+          // Ignore if another account already holds starter handle
+        }
+
+        try {
+          await setDoc(publicRef, {
+            uid,
+            username: tempHandle,
+            usernameLower: tempHandle,
+            displayName,
+            displayNameLower: displayName.toLowerCase(),
+            avatarUrl,
+            bio: '',
+            status: 'online',
+            isDiscoverable: true,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } catch (writeErr) {
+          // Check if a concurrent tab or listener created the profile milliseconds earlier
+          try {
+            const checkSnap = await getDoc(publicRef);
+            if (checkSnap.exists()) {
+              const mapped = mapPublicProfileDoc(
+                checkSnap.id,
+                checkSnap.data() as Record<string, unknown>
+              );
+              return { ...mapped, email: fbUser.email || undefined };
+            }
+          } catch {
+            // Fall through to structured error reporter
+          }
+          handleFirestoreError(writeErr, OperationType.WRITE, `publicProfiles/${uid}`);
+        }
+
+        const nowIso = new Date().toISOString();
+        return {
+          id: uid,
+          email: fbUser.email || undefined,
+          username: tempHandle,
+          display_name: displayName,
+          avatar_url: avatarUrl || null,
+          bio: null,
+          status: 'online',
+          created_at: nowIso,
+          updated_at: nowIso,
+        };
+      })();
+
+      inFlightProfileSyncRef.current.set(uid, syncPromise);
+      try {
+        return await syncPromise;
+      } finally {
+        inFlightProfileSyncRef.current.delete(uid);
+      }
+    },
+    []
+  );
+
+  const refreshProfile = useCallback(async () => {
+    const current = auth.currentUser;
+    if (!current || !current.emailVerified) return;
+    const loaded = await syncOrCreateUserProfile(current);
+    setProfile(loaded);
+  }, [syncOrCreateUserProfile]);
+
+  useEffect(() => {
+    let isMounted = true;
+
+    const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
+      if (!isMounted) return;
+
+      if (!fbUser) {
+        setUser(null);
+        setProfile(null);
+        setIsLoading(false);
+        return;
+      }
+
+      const mappedUser = mapFirebaseUser(fbUser);
+      setUser(mappedUser);
+
+      // Do not write to Firestore until email_verified == true (matches firestore.rules)
+      if (!fbUser.emailVerified) {
+        setProfile(null);
+        setIsLoading(false);
+        return;
+      }
+
+      try {
+        const userProfile = await syncOrCreateUserProfile(fbUser);
+        if (isMounted) {
+          setProfile(userProfile);
+        }
+      } catch (err) {
+        console.error('Failed to sync profile:', err);
+      } finally {
+        if (isMounted) {
+          setIsLoading(false);
+        }
+      }
+    });
+
+    return () => {
+      isMounted = false;
+      unsubscribe();
+    };
+  }, [syncOrCreateUserProfile]);
+
+  const signInWithGoogle = async (): Promise<{ success: boolean; error?: string }> => {
+    try {
+      setIsLoading(true);
+      const result = await signInWithPopup(auth, googleProvider);
+      if (result.user) {
+        setUser(mapFirebaseUser(result.user));
+        if (result.user.emailVerified) {
+          const userProfile = await syncOrCreateUserProfile(result.user);
+          setProfile(userProfile);
+        }
+        toast.success('Signed in with Google.');
+      }
+      return { success: true };
+    } catch (err: unknown) {
+      const msg = formatFirebaseAuthError(err);
+      if (msg !== 'Sign-in cancelled.') {
+        toast.error(msg);
+      }
+      return { success: false, error: msg };
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const signInWithEmail = async (
+    email: string,
+    password: string
+  ): Promise<{ success: boolean; needsVerification?: boolean; error?: string }> => {
+    try {
+      const result = await signInWithEmailAndPassword(auth, email.trim(), password);
+      const fbUser = result.user;
+      setUser(mapFirebaseUser(fbUser));
+
+      if (!fbUser.emailVerified) {
+        toast.info('Please verify your email address before entering Silica.');
+        return { success: true, needsVerification: true };
+      }
+
+      const userProfile = await syncOrCreateUserProfile(fbUser);
+      setProfile(userProfile);
+      toast.success('Signed in successfully.');
+      return { success: true, needsVerification: false };
+    } catch (err: unknown) {
+      const msg = formatFirebaseAuthError(err);
+      toast.error(msg);
+      return { success: false, error: msg };
+    }
+  };
+
+  const signUpWithEmail = async (
+    email: string,
+    password: string,
+    displayName: string
+  ): Promise<{ success: boolean; needsVerification?: boolean; error?: string }> => {
+    try {
+      const cleanName = displayName.trim().slice(0, 80);
+      const result = await createUserWithEmailAndPassword(auth, email.trim(), password);
+      const fbUser = result.user;
+
+      if (cleanName) {
+        await updateFirebaseAuthProfile(fbUser, { displayName: cleanName });
+      }
+
+      await sendEmailVerification(fbUser);
+      setUser(mapFirebaseUser(fbUser));
+      setProfile(null);
+
+      toast.success('Account created! Check your inbox to verify your email.');
+      return { success: true, needsVerification: true };
+    } catch (err: unknown) {
+      const msg = formatFirebaseAuthError(err);
+      toast.error(msg);
+      return { success: false, error: msg };
+    }
+  };
+
+  const sendPasswordReset = async (
+    email: string
+  ): Promise<{ success: boolean; error?: string }> => {
+    try {
+      await sendPasswordResetEmail(auth, email.trim());
+      toast.success('If an account exists for that email, a reset link has been sent.');
+      return { success: true };
+    } catch (err: unknown) {
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/user-not-found') {
+        // Avoid disclosing whether an email is registered
+        toast.success('If an account exists for that email, a reset link has been sent.');
+        return { success: true };
+      }
+      const msg = formatFirebaseAuthError(err);
+      toast.error(msg);
+      return { success: false, error: msg };
+    }
+  };
+
+  const resendVerificationEmail = async (): Promise<{ success: boolean; error?: string }> => {
+    const current = auth.currentUser;
+    if (!current) {
+      return { success: false, error: 'No active session found.' };
+    }
+    try {
+      await sendEmailVerification(current);
+      toast.success('Verification email resent. Please check your inbox and spam folder.');
+      return { success: true };
+    } catch (err: unknown) {
+      const msg = formatFirebaseAuthError(err);
+      toast.error(msg);
+      return { success: false, error: msg };
+    }
+  };
+
+  const checkEmailVerification = async (): Promise<{ verified: boolean; error?: string }> => {
+    const current = auth.currentUser;
+    if (!current) {
+      return { verified: false, error: 'No active session found.' };
+    }
+    try {
+      await current.reload();
+      // Force fresh ID token so Firestore security rules immediately see email_verified == true
+      await current.getIdToken(true);
+
+      const refreshed = auth.currentUser;
+      if (!refreshed || !refreshed.emailVerified) {
+        toast.info('Email not verified yet. Please click the link in your inbox first.');
+        return { verified: false };
+      }
+
+      setUser(mapFirebaseUser(refreshed));
+      const userProfile = await syncOrCreateUserProfile(refreshed);
+      setProfile(userProfile);
+      toast.success('Email verified! Welcome to Silica.');
+      return { verified: true };
+    } catch (err: unknown) {
+      const msg = formatFirebaseAuthError(err);
+      toast.error(msg);
+      return { verified: false, error: msg };
+    }
+  };
+
+  const updateUserPassword = async (
+    newPassword: string
+  ): Promise<{ success: boolean; error?: string }> => {
+    const current = auth.currentUser;
+    if (!current) {
+      return { success: false, error: 'Not authenticated.' };
+    }
+    try {
+      await updateFirebasePassword(current, newPassword);
+      toast.success('Password updated successfully.');
+      return { success: true };
+    } catch (err: unknown) {
+      const msg = formatFirebaseAuthError(err);
+      toast.error(msg);
+      return { success: false, error: msg };
+    }
+  };
+
+  const signOut = async (): Promise<void> => {
+    try {
+      setIsLoading(true);
+      const current = auth.currentUser;
+      if (current?.uid && current.emailVerified) {
+        await Promise.race([
+          markUserOffline(current.uid).catch(() => {}),
+          new Promise((resolve) => setTimeout(resolve, 1500)),
+        ]);
+      }
+      await firebaseSignOut(auth);
+      setUser(null);
+      setProfile(null);
+      toast.success('Signed out.');
+    } catch (err) {
+      console.error('Sign out error:', err);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const checkUsernameAvailability = useCallback(
+    async (username: string): Promise<{ isAvailable: boolean; message?: string }> => {
+      return checkUsernameAvailabilityInFirestore(username, user?.id);
+    },
+    [user?.id]
+  );
+
+  const updateProfile = async (updates: {
+    username?: string;
+    display_name?: string;
+    avatar_url?: string | null;
+    bio?: string | null;
+  }): Promise<{ success: boolean; error?: string }> => {
+    if (!user || !user.emailVerified) {
+      return { success: false, error: 'Verified account required.' };
+    }
+
+    try {
+      const uid = user.uid;
+      const oldUsername = profile?.username || '';
+      const cleanUsername = (updates.username || oldUsername).toLowerCase().trim();
+      const cleanDisplayName = (updates.display_name || profile?.display_name || 'Silica User')
+        .trim()
+        .slice(0, 80);
+      const fallbackGmailAvatar = (user.photoURL || '').trim();
+      const rawAvatarInput =
+        updates.avatar_url !== undefined ? updates.avatar_url || '' : profile?.avatar_url || '';
+      const cleanAvatar = (rawAvatarInput.trim() || fallbackGmailAvatar).slice(0, 150000);
+      const cleanBio = (updates.bio !== undefined ? updates.bio || '' : profile?.bio || '')
+        .trim()
+        .slice(0, 300);
+
+      if (!/^[a-z0-9_.]{3,30}$/.test(cleanUsername)) {
+        return {
+          success: false,
+          error: 'Username must be 3-30 lowercase letters, numbers, dots, or underscores.',
+        };
+      }
+
+      if (!cleanDisplayName) {
+        return { success: false, error: 'Display name is required.' };
+      }
+
+      if (cleanUsername !== oldUsername) {
+        const availability = await checkUsernameAvailabilityInFirestore(cleanUsername, uid);
+        if (!availability.isAvailable) {
+          toast.error(availability.message || 'Username already taken.');
+          return { success: false, error: availability.message || 'Username already taken.' };
+        }
+
+        const newClaimRef = doc(db, 'usernames', cleanUsername);
+        const existingClaim = await getDoc(newClaimRef);
+        if (!existingClaim.exists()) {
+          await setDoc(newClaimRef, {
+            uid,
+            username: cleanUsername,
+            createdAt: serverTimestamp(),
+          });
+        } else if (existingClaim.data()?.uid !== uid) {
+          return { success: false, error: 'This username was just claimed by another user.' };
+        }
+      }
+
+      const publicRef = doc(db, 'publicProfiles', uid);
+      await updateDoc(publicRef, {
+        username: cleanUsername,
+        usernameLower: cleanUsername,
+        displayName: cleanDisplayName,
+        displayNameLower: cleanDisplayName.toLowerCase(),
+        avatarUrl: cleanAvatar,
+        bio: cleanBio,
+        status: 'online',
+        isDiscoverable: true,
+        updatedAt: serverTimestamp(),
+      });
+
+      if (oldUsername && oldUsername !== cleanUsername) {
+        try {
+          const oldClaimRef = doc(db, 'usernames', oldUsername);
+          const oldSnap = await getDoc(oldClaimRef);
+          if (oldSnap.exists() && oldSnap.data()?.uid === uid) {
+            await deleteDoc(oldClaimRef);
+          }
+        } catch {
+          // Non-fatal cleanup
+        }
+      }
+
+      const nowIso = new Date().toISOString();
+      setProfile((prev) =>
+        prev
+          ? {
+              ...prev,
+              username: cleanUsername,
+              display_name: cleanDisplayName,
+              avatar_url: cleanAvatar || null,
+              bio: cleanBio || null,
+              updated_at: nowIso,
+            }
+          : {
+              id: uid,
+              email: user.email || undefined,
+              username: cleanUsername,
+              display_name: cleanDisplayName,
+              avatar_url: cleanAvatar || null,
+              bio: cleanBio || null,
+              status: 'online',
+              created_at: nowIso,
+              updated_at: nowIso,
+            }
+      );
+
+      toast.success('Profile updated.');
+      return { success: true };
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to update profile.';
+      toast.error(msg);
+      return { success: false, error: msg };
+    }
+  };
+
+  const needsEmailVerification = Boolean(user && !user.emailVerified);
+  const hasPasswordProvider = Boolean(user?.providerIds.includes('password'));
+  const isProfileIncomplete = Boolean(
+    user &&
+      user.emailVerified &&
+      (!profile?.username || profile.username.startsWith('user_') || !profile?.display_name)
+  );
+
+  return (
+    <AuthContext.Provider
+      value={{
+        user,
+        profile,
+        isLoading,
+        isProfileIncomplete,
+        needsEmailVerification,
+        hasPasswordProvider,
+        isConfigured: true,
+        signInWithGoogle,
+        signInWithEmail,
+        signUpWithEmail,
+        sendPasswordReset,
+        resendVerificationEmail,
+        checkEmailVerification,
+        updateUserPassword,
+        signOut,
+        updateProfile,
+        checkUsernameAvailability,
+        refreshProfile,
+      }}
+    >
+      {children}
+    </AuthContext.Provider>
+  );
+}
+
+export function useAuth(): AuthContextType {
+  const context = useContext(AuthContext);
+  if (!context) {
+    throw new Error('useAuth must be used within an AuthProvider');
+  }
+  return context;
+}

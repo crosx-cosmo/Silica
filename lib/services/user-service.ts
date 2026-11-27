@@ -1,0 +1,198 @@
+/**
+ * User Service — Firestore Public Profile Discovery, Shared TTL Cache & Handle Registry
+ * Queries non-PII /publicProfiles with strict isDiscoverable == true filter.
+ */
+
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  query,
+  where,
+  type Timestamp,
+} from 'firebase/firestore';
+import { db, handleFirestoreError, OperationType } from '@/lib/firebase/client';
+import type { UserProfile } from '@/types/database.types';
+
+export interface SearchUsersResult {
+  users: UserProfile[];
+  error?: string;
+}
+
+const PROFILE_CACHE_TTL_MS = 120_000;
+const MAX_PROFILE_CACHE_SIZE = 500;
+const sharedProfileCache = new Map<string, { profile: UserProfile; expiresAt: number }>();
+
+export function setCachedUserProfile(profile: UserProfile): void {
+  if (!profile?.id) return;
+  if (sharedProfileCache.size >= MAX_PROFILE_CACHE_SIZE) {
+    const oldestKey = sharedProfileCache.keys().next().value;
+    if (oldestKey) sharedProfileCache.delete(oldestKey);
+  }
+  sharedProfileCache.set(profile.id, {
+    profile,
+    expiresAt: Date.now() + PROFILE_CACHE_TTL_MS,
+  });
+}
+
+export function getCachedUserProfile(uid: string): UserProfile | undefined {
+  if (!uid) return undefined;
+  const entry = sharedProfileCache.get(uid);
+  if (!entry) return undefined;
+  if (entry.expiresAt <= Date.now()) {
+    sharedProfileCache.delete(uid);
+    return undefined;
+  }
+  return entry.profile;
+}
+
+export function toIsoString(val: unknown): string {
+  if (!val) return new Date().toISOString();
+  if (typeof val === 'string') return val;
+  if (typeof val === 'object' && val !== null && 'toDate' in val) {
+    return (val as Timestamp).toDate().toISOString();
+  }
+  return new Date().toISOString();
+}
+
+export function mapPublicProfileDoc(id: string, data: Record<string, unknown>): UserProfile {
+  const profile: UserProfile = {
+    id,
+    username: String(data.username || `user_${id.slice(0, 8)}`),
+    display_name: String(data.displayName || data.username || 'Encrypted User'),
+    avatar_url: typeof data.avatarUrl === 'string' && data.avatarUrl ? data.avatarUrl : null,
+    bio: typeof data.bio === 'string' && data.bio ? data.bio : null,
+    status: (data.status as UserProfile['status']) || 'online',
+    created_at: toIsoString(data.createdAt),
+    updated_at: toIsoString(data.updatedAt),
+  };
+  setCachedUserProfile(profile);
+  return profile;
+}
+
+/**
+ * Searches discoverable users by username or display name.
+ * Always filters by isDiscoverable == true to comply with Firestore list rules.
+ */
+export async function searchUsers(
+  searchQuery: string,
+  currentUserId?: string
+): Promise<SearchUsersResult> {
+  const clean = searchQuery.trim().toLowerCase().replace(/^@/, '');
+  if (!clean || clean.length < 2) {
+    return { users: [] };
+  }
+
+  try {
+    const profilesRef = collection(db, 'publicProfiles');
+    const q = query(profilesRef, where('isDiscoverable', '==', true), limit(50));
+    const snapshot = await getDocs(q);
+
+    const matched: UserProfile[] = [];
+    snapshot.forEach((docSnap) => {
+      if (currentUserId && docSnap.id === currentUserId) return;
+      const data = docSnap.data() as Record<string, unknown>;
+      const uname = String(data.usernameLower || data.username || '').toLowerCase();
+      const dname = String(data.displayNameLower || data.displayName || '').toLowerCase();
+      if (uname.includes(clean) || dname.includes(clean)) {
+        matched.push(mapPublicProfileDoc(docSnap.id, data));
+      }
+    });
+
+    return { users: matched.slice(0, 20) };
+  } catch (err: unknown) {
+    try {
+      handleFirestoreError(err, OperationType.LIST, 'publicProfiles');
+    } catch {
+      const msg = err instanceof Error ? err.message : 'Failed to search users.';
+      return { users: [], error: msg };
+    }
+  }
+}
+
+/**
+ * Fetches discoverable users for contact pickers (e.g. Create Group & Add Members).
+ */
+export async function fetchDiscoverableUsers(
+  currentUserId?: string,
+  maxCount = 40
+): Promise<SearchUsersResult> {
+  try {
+    const profilesRef = collection(db, 'publicProfiles');
+    const q = query(profilesRef, where('isDiscoverable', '==', true), limit(maxCount));
+    const snapshot = await getDocs(q);
+
+    const users: UserProfile[] = [];
+    snapshot.forEach((docSnap) => {
+      if (currentUserId && docSnap.id === currentUserId) return;
+      users.push(mapPublicProfileDoc(docSnap.id, docSnap.data() as Record<string, unknown>));
+    });
+
+    users.sort((a, b) => a.display_name.localeCompare(b.display_name));
+    return { users };
+  } catch (err: unknown) {
+    try {
+      handleFirestoreError(err, OperationType.LIST, 'publicProfiles');
+    } catch {
+      const msg = err instanceof Error ? err.message : 'Failed to load contacts.';
+      return { users: [], error: msg };
+    }
+  }
+}
+
+/**
+ * Fetch a single user profile by UID from /publicProfiles/{userId} with shared TTL cache.
+ */
+export async function getUserProfileById(
+  userId: string
+): Promise<{ profile: UserProfile | null; error?: string }> {
+  if (!userId) return { profile: null };
+  const cached = getCachedUserProfile(userId);
+  if (cached) {
+    return { profile: cached };
+  }
+  try {
+    const ref = doc(db, 'publicProfiles', userId);
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      return { profile: null };
+    }
+    return { profile: mapPublicProfileDoc(snap.id, snap.data() as Record<string, unknown>) };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : 'Failed to load profile.';
+    return { profile: null, error: msg };
+  }
+}
+
+/**
+ * Checks whether a lowercase handle is available in /usernames/{username}.
+ */
+export async function checkUsernameAvailabilityInFirestore(
+  username: string,
+  currentUserId?: string
+): Promise<{ isAvailable: boolean; message?: string }> {
+  const clean = username.trim().toLowerCase();
+  if (!clean || clean.length < 3 || clean.length > 30 || !/^[a-z0-9_.]+$/.test(clean)) {
+    return {
+      isAvailable: false,
+      message: 'Handle must be 3-30 lowercase letters, numbers, dots, or underscores.',
+    };
+  }
+
+  try {
+    const claimRef = doc(db, 'usernames', clean);
+    const snap = await getDoc(claimRef);
+    if (!snap.exists()) {
+      return { isAvailable: true };
+    }
+    const ownerUid = (snap.data() as { uid?: string }).uid;
+    if (currentUserId && ownerUid === currentUserId) {
+      return { isAvailable: true, message: 'Current handle' };
+    }
+    return { isAvailable: false, message: 'This username is already taken.' };
+  } catch {
+    return { isAvailable: false, message: 'Could not verify username availability.' };
+  }
+}

@@ -1,0 +1,644 @@
+/**
+ * Message Service — Firebase Firestore + Cloudflare R2 Attachments
+ * Handles all message CRUD, replies, edits, soft-delete, emoji reactions, and read receipts
+ * strictly adhering to /firestore.rules schemas and serverTimestamp() guarantees.
+ */
+
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  writeBatch,
+} from 'firebase/firestore';
+import { db } from '@/lib/firebase/client';
+import {
+  getCachedUserProfile,
+  setCachedUserProfile,
+  toIsoString as firestoreTimestampToIso,
+} from '@/lib/services/user-service';
+import type {
+  ExtendedMessage,
+  MessageAttachment,
+  MessageReactionGroup,
+  NewAttachmentPayload,
+  QuotedMessageSummary,
+} from '@/types/chat.types';
+import type { UserProfile } from '@/types/database.types';
+import {
+  cleanupOrphanedStorageFile,
+  resolveAttachmentsSignedUrls,
+} from '@/lib/services/attachment-service';
+import {
+  decryptTextForConversation,
+  encryptPreviewBounded,
+  encryptTextForConversation,
+  getCachedDecryptedText,
+  isE2eePayload,
+} from '@/lib/crypto/e2ee-service';
+
+export { firestoreTimestampToIso };
+export const MAX_MESSAGE_LENGTH = 2800;
+
+export function cacheUserProfile(profile: UserProfile): void {
+  setCachedUserProfile(profile);
+}
+
+export function getCachedProfile(uid: string): UserProfile | undefined {
+  return getCachedUserProfile(uid);
+}
+
+export interface SendFirestoreMessageParams {
+  conversationId: string;
+  senderId: string;
+  participants: string[];
+  content?: string | null;
+  messageType?: 'text' | 'image' | 'file' | 'audio' | 'video' | 'system';
+  replyToMessageId?: string | null;
+  replySenderName?: string;
+  replyExcerpt?: string;
+  attachments?: NewAttachmentPayload[];
+}
+
+function encodeEmojiHex(emoji: string): string {
+  return Array.from(emoji)
+    .map((ch) => (ch.codePointAt(0) || 0).toString(16))
+    .join('-');
+}
+
+function buildLegacyReactionDocId(messageId: string, userId: string, emoji: string): string {
+  const safeId = `${messageId}_${userId}_${encodeEmojiHex(emoji)}`.replace(/[^a-zA-Z0-9_\-]/g, '_');
+  return safeId.slice(0, 128);
+}
+
+function buildMessageReactionDocId(userId: string, emoji: string): string {
+  const safeId = `${userId}_${encodeEmojiHex(emoji)}`.replace(/[^a-zA-Z0-9_\-]/g, '_');
+  return safeId.slice(0, 128);
+}
+
+function buildAttachmentPreviewLabel(
+  messageType: 'text' | 'image' | 'file' | 'audio' | 'video' | 'system',
+  fileName?: string
+): string {
+  switch (messageType) {
+    case 'image':
+      return '📷 Photo';
+    case 'audio':
+      return '🎤 Voice message';
+    case 'video':
+      return '🎬 Video';
+    case 'file':
+      return fileName ? `📎 ${fileName}` : '📎 File attachment';
+    default:
+      return '';
+  }
+}
+
+/**
+ * Maps a raw Firestore message document to the UI ExtendedMessage model.
+ * Uses synchronous in-memory decrypted plaintext cache when available.
+ */
+export function mapFirestoreMessageDoc(
+  id: string,
+  data: Record<string, unknown>,
+  reactionsMap: Map<string, MessageReactionGroup[]>
+): ExtendedMessage {
+  const conversationId = String(data.conversationId || '');
+  const createdAt = firestoreTimestampToIso(data.createdAt);
+  const updatedAt = firestoreTimestampToIso(data.updatedAt || data.createdAt);
+  const isDeleted = Boolean(data.isDeleted);
+  const isEdited = Boolean(data.isEdited);
+
+  const rawAttachments = Array.isArray(data.attachments)
+    ? (data.attachments as Array<Record<string, unknown>>)
+    : [];
+
+  const mappedAttachments: MessageAttachment[] = rawAttachments.map((att, idx) => ({
+    id: String(att.id || `${id}_att_${idx}`),
+    message_id: id,
+    storage_path: String(att.storagePath || ''),
+    file_name: String(att.fileName || 'attachment'),
+    mime_type: String(att.mimeType || 'application/octet-stream'),
+    file_size: Number(att.fileSize || 0),
+    created_at: createdAt,
+    signedUrl: null,
+  }));
+
+  const rawContent = isDeleted ? null : String(data.content || '') || null;
+  const cachedContent = rawContent
+    ? getCachedDecryptedText(rawContent, conversationId)
+    : null;
+  const contentIsEncrypted = Boolean(rawContent && isE2eePayload(rawContent));
+
+  const replyId = String(data.replyToMessageId || '');
+  const rawReplyExcerpt = String(data.replyExcerpt || '') || null;
+  const cachedReply = rawReplyExcerpt
+    ? getCachedDecryptedText(rawReplyExcerpt, conversationId)
+    : null;
+
+  const replySummary: QuotedMessageSummary | null = replyId
+    ? {
+        id: replyId,
+        sender_id: '',
+        sender_name: String(data.replySenderName || 'Participant'),
+        content: cachedReply ? cachedReply.text : rawReplyExcerpt,
+        deleted_at: null,
+      }
+    : null;
+
+  const senderId = String(data.senderId || '');
+
+  return {
+    id,
+    conversation_id: conversationId,
+    sender_id: senderId,
+    content: cachedContent ? cachedContent.text : rawContent,
+    message_type: (data.messageType as ExtendedMessage['message_type']) || 'text',
+    reply_to_message_id: replyId || null,
+    reply_to: replySummary,
+    attachments: mappedAttachments,
+    edited_at: isEdited && data.editedAt ? firestoreTimestampToIso(data.editedAt) : null,
+    deleted_at: isDeleted && data.deletedAt ? firestoreTimestampToIso(data.deletedAt) : null,
+    read_by: typeof data.readBy === 'string' && data.readBy ? data.readBy : null,
+    read_at: data.readAt ? firestoreTimestampToIso(data.readAt) : null,
+    created_at: createdAt,
+    updated_at: updatedAt,
+    reactions: reactionsMap.get(id) || [],
+    sender_profile: getCachedUserProfile(senderId),
+    status: 'sent',
+    is_encrypted: contentIsEncrypted || mappedAttachments.length > 0,
+    e2ee_verified: cachedContent ? cachedContent.verified : contentIsEncrypted,
+  };
+}
+
+/**
+ * Asynchronously decrypts any SubtleCrypto E2EE envelopes on a mapped ExtendedMessage.
+ */
+export async function decryptExtendedMessage(
+  msg: ExtendedMessage
+): Promise<ExtendedMessage> {
+  if (msg.deleted_at || msg.message_type === 'system') {
+    return msg;
+  }
+
+  let nextContent = msg.content;
+  let isEncrypted = Boolean(msg.is_encrypted);
+  let verified = Boolean(msg.e2ee_verified);
+
+  if (msg.content && isE2eePayload(msg.content)) {
+    const res = await decryptTextForConversation(msg.content, msg.conversation_id);
+    nextContent = res.text;
+    isEncrypted = true;
+    verified = res.verified;
+  }
+
+  let nextReply = msg.reply_to;
+  if (msg.reply_to?.content && isE2eePayload(msg.reply_to.content)) {
+    const replyRes = await decryptTextForConversation(
+      msg.reply_to.content,
+      msg.conversation_id
+    );
+    nextReply = {
+      ...msg.reply_to,
+      content: replyRes.text,
+    };
+  }
+
+  if (
+    nextContent === msg.content &&
+    nextReply === msg.reply_to &&
+    isEncrypted === Boolean(msg.is_encrypted) &&
+    verified === Boolean(msg.e2ee_verified)
+  ) {
+    return msg;
+  }
+
+  return {
+    ...msg,
+    content: nextContent,
+    reply_to: nextReply,
+    is_encrypted: isEncrypted,
+    e2ee_verified: verified,
+  };
+}
+
+/**
+ * Persists a new message into /conversations/{conversationId}/messages/{messageId}
+ * with SubtleCrypto AES-256-GCM end-to-end encryption and updates the parent conversation preview.
+ */
+export async function sendMessage(
+  params: SendFirestoreMessageParams
+): Promise<{ message: ExtendedMessage | null; error?: string; migrationNeeded?: boolean }> {
+  const {
+    conversationId,
+    senderId,
+    participants,
+    content,
+    messageType = 'text',
+    replyToMessageId,
+    replySenderName = '',
+    replyExcerpt = '',
+    attachments = [],
+  } = params;
+
+  if (!conversationId || !senderId) {
+    return { message: null, error: 'Authentication and active conversation required.' };
+  }
+
+  const trimmed = (content || '').trim();
+  const hasAttachments = attachments.length > 0;
+
+  if (!trimmed && !hasAttachments) {
+    return { message: null, error: 'Cannot send an empty message.' };
+  }
+
+  if (trimmed.length > MAX_MESSAGE_LENGTH) {
+    return {
+      message: null,
+      error: `Message exceeds maximum length of ${MAX_MESSAGE_LENGTH} characters.`,
+    };
+  }
+
+  let resolvedType: 'text' | 'image' | 'file' | 'audio' | 'video' | 'system' = messageType;
+  if (hasAttachments && resolvedType === 'text') {
+    const firstMime = attachments[0].mimeType.toLowerCase();
+    if (firstMime.startsWith('image/')) resolvedType = 'image';
+    else if (firstMime.startsWith('audio/')) resolvedType = 'audio';
+    else if (firstMime.startsWith('video/')) resolvedType = 'video';
+    else resolvedType = 'file';
+  }
+
+  const normalizedAttachments = attachments.slice(0, 5).map((att, index) => ({
+    id: `att_${Date.now()}_${index}`,
+    storagePath: att.storagePath,
+    fileName: (att.fileName || 'attachment').slice(0, 255),
+    mimeType: (att.mimeType || 'application/octet-stream').slice(0, 128),
+    fileSize: Math.max(1, Math.min(Math.round(att.fileSize), 26214400)),
+  }));
+
+  const msgColRef = collection(db, 'conversations', conversationId, 'messages');
+  const newMsgRef = doc(msgColRef);
+
+  try {
+    // Encrypt outgoing message content and quoted reply excerpt via SubtleCrypto AES-256-GCM
+    const shouldEncrypt = resolvedType !== 'system';
+    const persistedContent =
+      shouldEncrypt && trimmed
+        ? await encryptTextForConversation(trimmed, conversationId)
+        : trimmed;
+
+    const persistedReplyExcerpt =
+      replyToMessageId && replyExcerpt
+        ? shouldEncrypt
+          ? await encryptPreviewBounded(replyExcerpt, conversationId, 240)
+          : replyExcerpt.slice(0, 240)
+        : '';
+
+    await setDoc(newMsgRef, {
+      conversationId,
+      senderId,
+      participants,
+      content: persistedContent,
+      messageType: resolvedType,
+      replyToMessageId: replyToMessageId ? replyToMessageId.slice(0, 128) : '',
+      replySenderName: replyToMessageId ? replySenderName.slice(0, 80) : '',
+      replyExcerpt: persistedReplyExcerpt,
+      attachments: normalizedAttachments,
+      isEdited: false,
+      editedAt: null,
+      isDeleted: false,
+      deletedAt: null,
+      readBy: '',
+      readAt: null,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    const rawPreviewText =
+      trimmed || buildAttachmentPreviewLabel(resolvedType, normalizedAttachments[0]?.fileName);
+    const persistedPreviewText =
+      shouldEncrypt && rawPreviewText
+        ? await encryptPreviewBounded(rawPreviewText, conversationId, 240)
+        : rawPreviewText.slice(0, 240);
+
+    await updateDoc(doc(db, 'conversations', conversationId), {
+      lastMessageText: persistedPreviewText,
+      lastMessageSenderId: senderId,
+      lastMessageAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    }).catch(() => {});
+
+    const nowIso = new Date().toISOString();
+    let hydratedAttachments: MessageAttachment[] = normalizedAttachments.map((a) => ({
+      id: a.id,
+      message_id: newMsgRef.id,
+      storage_path: a.storagePath,
+      file_name: a.fileName,
+      mime_type: a.mimeType,
+      file_size: a.fileSize,
+      created_at: nowIso,
+      signedUrl: null,
+    }));
+
+    if (hydratedAttachments.length > 0) {
+      hydratedAttachments = await resolveAttachmentsSignedUrls(hydratedAttachments);
+    }
+
+    return {
+      message: {
+        id: newMsgRef.id,
+        conversation_id: conversationId,
+        sender_id: senderId,
+        content: trimmed || null,
+        message_type: resolvedType,
+        reply_to_message_id: replyToMessageId || null,
+        reply_to: replyToMessageId
+          ? {
+              id: replyToMessageId,
+              sender_id: '',
+              sender_name: replySenderName || 'Participant',
+              content: replyExcerpt || null,
+              deleted_at: null,
+            }
+          : null,
+        attachments: hydratedAttachments,
+        edited_at: null,
+        deleted_at: null,
+        read_by: null,
+        read_at: null,
+        created_at: nowIso,
+        updated_at: nowIso,
+        reactions: [],
+        sender_profile: getCachedUserProfile(senderId),
+        status: 'sent',
+        is_encrypted: shouldEncrypt,
+        e2ee_verified: shouldEncrypt,
+      },
+    };
+  } catch (err: unknown) {
+    if (attachments.length > 0) {
+      await Promise.allSettled(
+        attachments.map((att) => cleanupOrphanedStorageFile(att.storagePath))
+      );
+    }
+    const msg = err instanceof Error ? err.message : 'Failed to send message.';
+    return { message: null, error: msg };
+  }
+}
+
+/**
+ * Edits an existing text message authored by the current user, re-encrypting via SubtleCrypto AES-256-GCM.
+ */
+export async function editMessage(
+  conversationId: string,
+  messageId: string,
+  userId: string,
+  newContent: string
+): Promise<{ success: boolean; error?: string }> {
+  if (!conversationId || !messageId || !userId) {
+    return { success: false, error: 'Missing required edit parameters.' };
+  }
+
+  const trimmed = newContent.trim();
+  if (!trimmed) {
+    return { success: false, error: 'Message content cannot be empty.' };
+  }
+  if (trimmed.length > MAX_MESSAGE_LENGTH) {
+    return { success: false, error: `Message exceeds ${MAX_MESSAGE_LENGTH} characters.` };
+  }
+
+  try {
+    const encryptedContent = await encryptTextForConversation(trimmed, conversationId);
+    const msgRef = doc(db, 'conversations', conversationId, 'messages', messageId);
+    await updateDoc(msgRef, {
+      content: encryptedContent,
+      isEdited: true,
+      editedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return { success: true };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : 'Failed to save edit.';
+    return { success: false, error: msg };
+  }
+}
+
+/**
+ * Soft-deletes an existing message authored by the current user, purging content & attachments.
+ */
+export async function deleteMessage(
+  conversationId: string,
+  messageId: string,
+  userId: string,
+  attachmentPaths: string[] = []
+): Promise<{ success: boolean; error?: string }> {
+  if (!conversationId || !messageId || !userId) {
+    return { success: false, error: 'Missing required delete parameters.' };
+  }
+
+  try {
+    const msgRef = doc(db, 'conversations', conversationId, 'messages', messageId);
+    await updateDoc(msgRef, {
+      content: '',
+      attachments: [],
+      isDeleted: true,
+      deletedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    if (attachmentPaths.length > 0) {
+      await Promise.allSettled(
+        attachmentPaths.map((path) => cleanupOrphanedStorageFile(path))
+      );
+    }
+
+    return { success: true };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : 'Failed to delete message.';
+    return { success: false, error: msg };
+  }
+}
+
+/**
+ * Toggles an emoji reaction inside the message's Firestore 'reactions' sub-collection:
+ * /conversations/{conversationId}/messages/{messageId}/reactions/{reactionId}
+ */
+export async function toggleMessageReaction(
+  conversationId: string,
+  messageId: string,
+  userId: string,
+  participants: string[],
+  emoji: string
+): Promise<{ success: boolean; action: 'added' | 'removed'; error?: string }> {
+  const normalizedEmoji = (emoji || '').trim().slice(0, 32);
+  if (!conversationId || !messageId || !userId || !normalizedEmoji) {
+    return { success: false, action: 'removed', error: 'Missing reaction parameters.' };
+  }
+
+  const reactionId = buildMessageReactionDocId(userId, normalizedEmoji);
+  const reactionRef = doc(
+    db,
+    'conversations',
+    conversationId,
+    'messages',
+    messageId,
+    'reactions',
+    reactionId
+  );
+
+  const legacyReactionId = buildLegacyReactionDocId(messageId, userId, normalizedEmoji);
+  const legacyReactionRef = doc(db, 'conversations', conversationId, 'reactions', legacyReactionId);
+
+  try {
+    const [existingNested, existingLegacy] = await Promise.all([
+      getDoc(reactionRef),
+      getDoc(legacyReactionRef).catch(() => null),
+    ]);
+
+    if (existingNested.exists() || existingLegacy?.exists()) {
+      const removals: Promise<void>[] = [];
+      if (existingNested.exists()) removals.push(deleteDoc(reactionRef));
+      if (existingLegacy?.exists()) removals.push(deleteDoc(legacyReactionRef));
+      await Promise.all(removals);
+      return { success: true, action: 'removed' };
+    }
+
+    await setDoc(reactionRef, {
+      conversationId,
+      messageId,
+      userId,
+      emoji: normalizedEmoji,
+      participants,
+      createdAt: serverTimestamp(),
+    });
+    return { success: true, action: 'added' };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : 'Failed to update reaction.';
+    return { success: false, action: 'removed', error: msg };
+  }
+}
+
+/**
+ * Updates the current user's read receipt cursor in /conversations/{conversationId}/members/{userId}.
+ * Uses single-trip updateDoc first, falling back to setDoc only if the member doc doesn't exist yet.
+ */
+export async function markConversationAsRead(
+  conversationId: string,
+  userId: string,
+  participants?: string[]
+): Promise<{ success: boolean; error?: string }> {
+  if (!conversationId || !userId) {
+    return { success: false, error: 'Missing parameters.' };
+  }
+
+  const memberRef = doc(db, 'conversations', conversationId, 'members', userId);
+  try {
+    await updateDoc(memberRef, {
+      lastReadAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return { success: true };
+  } catch (err: unknown) {
+    if (participants && participants.length > 0) {
+      try {
+        await setDoc(memberRef, {
+          conversationId,
+          userId,
+          participants,
+          role: 'member',
+          joinedAt: serverTimestamp(),
+          lastReadAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        return { success: true };
+      } catch (fallbackErr: unknown) {
+        const msg = fallbackErr instanceof Error ? fallbackErr.message : 'Failed to update read receipt.';
+        return { success: false, error: msg };
+      }
+    }
+    const msg = err instanceof Error ? err.message : 'Failed to update read receipt.';
+    return { success: false, error: msg };
+  }
+}
+
+/**
+ * Marks specific individual incoming messages as viewed/read by the recipient in Firestore.
+ * Uses an atomic writeBatch with a per-document fallback if any message was already marked concurrently.
+ */
+export async function markMessagesAsRead(
+  conversationId: string,
+  messageIds: string[],
+  readerUserId: string
+): Promise<{ success: boolean; markedCount: number; error?: string }> {
+  if (!conversationId || !readerUserId || messageIds.length === 0) {
+    return { success: true, markedCount: 0 };
+  }
+
+  const uniqueIds = Array.from(new Set(messageIds.filter(Boolean))).slice(0, 25);
+  if (uniqueIds.length === 0) {
+    return { success: true, markedCount: 0 };
+  }
+
+  const payload = {
+    readBy: readerUserId,
+    readAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    const batch = writeBatch(db);
+    for (const msgId of uniqueIds) {
+      const msgRef = doc(db, 'conversations', conversationId, 'messages', msgId);
+      batch.update(msgRef, payload);
+    }
+    await batch.commit();
+    return { success: true, markedCount: uniqueIds.length };
+  } catch {
+    let markedCount = 0;
+    await Promise.allSettled(
+      uniqueIds.map(async (msgId) => {
+        const msgRef = doc(db, 'conversations', conversationId, 'messages', msgId);
+        await updateDoc(msgRef, payload);
+        markedCount += 1;
+      })
+    );
+    return { success: markedCount > 0, markedCount };
+  }
+}
+
+/**
+ * Updates the current user's live typing heartbeat in /conversations/{conversationId}/members/{userId}.
+ * Uses single-trip updateDoc first without a preceding getDoc read, falling back to setDoc only on not-found.
+ */
+export async function setTypingIndicator(
+  conversationId: string,
+  userId: string,
+  isTyping: boolean,
+  participants?: string[]
+): Promise<void> {
+  if (!conversationId || !userId) return;
+
+  const memberRef = doc(db, 'conversations', conversationId, 'members', userId);
+  try {
+    await updateDoc(memberRef, {
+      typingAt: isTyping ? serverTimestamp() : null,
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    if (participants && participants.length > 0) {
+      await setDoc(memberRef, {
+        conversationId,
+        userId,
+        participants,
+        role: 'member',
+        joinedAt: serverTimestamp(),
+        lastReadAt: serverTimestamp(),
+        typingAt: isTyping ? serverTimestamp() : null,
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
+    }
+  }
+}

@@ -1,0 +1,154 @@
+import { Conversation, Message, UserProfile } from './database.types';
+
+export type NavigationTab = 'chats' | 'contacts' | 'archive' | 'settings';
+
+export interface ConversationSummary extends Conversation {
+  unread_count: number;
+  last_message?: {
+    content: string;
+    sender_id: string;
+    created_at: string;
+    is_read: boolean;
+  } | null;
+  other_participant?: UserProfile | null;
+  description?: string | null;
+  participants?: string[];
+  participant_profiles?: UserProfile[];
+  admin_ids?: string[];
+  is_pinned?: boolean;
+  is_muted?: boolean;
+  is_archived?: boolean;
+}
+
+export interface MessageReactionGroup {
+  emoji: string;
+  count: number;
+  userIds: string[];
+  hasReacted: boolean;
+}
+
+export interface QuotedMessageSummary {
+  id: string;
+  sender_id: string;
+  sender_name?: string;
+  content: string | null;
+  deleted_at: string | null;
+}
+
+export interface MessageAttachment {
+  id: string;
+  message_id: string;
+  storage_path: string;
+  file_name: string;
+  mime_type: string;
+  file_size: number;
+  created_at: string;
+  signedUrl?: string | null;
+  downloadUrl?: string | null;
+}
+
+export interface NewAttachmentPayload {
+  storagePath: string;
+  fileName: string;
+  mimeType: string;
+  fileSize: number;
+}
+
+export interface StagedMediaFile {
+  id: string;
+  file: File;
+  previewUrl?: string;
+  type: 'image' | 'file' | 'audio' | 'video';
+  name: string;
+  size: number;
+  progress?: number;
+  error?: string;
+}
+
+export interface ExtendedMessage extends Omit<Message, 'reactions'> {
+  client_id?: string;
+  status?: 'sending' | 'sent' | 'error';
+  error_message?: string;
+  read_by?: string | null;
+  read_at?: string | null;
+  reactions?: MessageReactionGroup[];
+  reply_to?: QuotedMessageSummary | null;
+  attachments?: MessageAttachment[];
+  is_encrypted?: boolean;
+  e2ee_verified?: boolean;
+}
+
+export interface SendMessageOptions {
+  conversationId: string;
+  senderId: string;
+  content?: string | null;
+  messageType?: Message['message_type'];
+  replyToMessageId?: string | null;
+  attachments?: NewAttachmentPayload[];
+}
+
+export interface FetchMessagesResult {
+  messages: ExtendedMessage[];
+  hasMore: boolean;
+  nextCursor?: {
+    createdAt: string;
+    id: string;
+  } | null;
+  error?: string;
+  migrationNeeded?: boolean;
+}
+
+export interface TypingState {
+  userId: string;
+  conversationId: string;
+  isTyping: boolean;
+}
+
+export interface ActiveConversationState {
+  conversationId: string | null;
+  recipientProfile?: UserProfile | null;
+  isLoading: boolean;
+  error?: string | null;
+}
+
+export type StoryBackgroundStyle =
+  | 'lavender-dream'
+  | 'obsidian-plum'
+  | 'mint-aurora'
+  | 'sunset-orchid'
+  | 'midnight-indigo'
+  | 'emerald-velvet';
+
+export interface StoryItem {
+  id: string;
+  author_id: string;
+  author_name: string;
+  author_username: string;
+  author_avatar_url: string;
+  media_type: 'text' | 'image';
+  text_content: string;
+  background_style: StoryBackgroundStyle;
+  storage_path: string;
+  signed_url?: string | null;
+  created_at: string;
+  expires_at: string;
+  has_viewed: boolean;
+}
+
+export interface StoryGroup {
+  author_id: string;
+  author_name: string;
+  author_username: string;
+  author_avatar_url: string;
+  stories: StoryItem[];
+  has_unseen: boolean;
+  latest_at: string;
+}
+
+export interface StoryViewerEntry {
+  viewer_id: string;
+  viewer_name: string;
+  viewer_avatar_url: string;
+  viewed_at: string;
+}
+
