@@ -888,7 +888,7 @@ export function useConversationMessages({
         mime_type: att.mimeType,
         file_size: att.fileSize,
         created_at: nowIso,
-        signedUrl: null,
+        signedUrl: att.inlineData || null,
       }));
 
       const optimisticEntry: ExtendedMessage = {

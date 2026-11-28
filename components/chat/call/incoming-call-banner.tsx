@@ -4,7 +4,7 @@ import * as React from 'react';
 import { Phone, PhoneOff, Video, Lock } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Avatar } from '@/components/ui/avatar';
-import type { CallSessionDoc } from '@/lib/services/call-service';
+import { unlockCallAudioOutput, type CallSessionDoc } from '@/lib/services/call-service';
 
 interface IncomingCallBannerProps {
   incomingCall: CallSessionDoc | null;
@@ -159,7 +159,10 @@ export function IncomingCallBanner({
               type="button"
               whileHover={{ scale: 1.02 }}
               whileTap={{ scale: 0.96 }}
-              onClick={() => onAccept(incomingCall)}
+              onClick={() => {
+                unlockCallAudioOutput();
+                onAccept(incomingCall);
+              }}
               className="flex h-[2.625rem] items-center justify-center gap-[0.5rem] rounded-[0.875rem] bg-emerald-500 px-[0.875rem] text-[0.8125rem] font-bold text-white shadow-[0_6px_20px_rgba(16,185,129,0.45)] hover:bg-emerald-600 transition-colors cursor-pointer"
             >
               {incomingCall.mode === 'video' ? (

@@ -14,6 +14,7 @@ import { StoriesTray } from '@/components/stories/stories-tray';
 import { AddStoryDialog } from '@/components/stories/add-story-dialog';
 import { StoryViewerModal } from '@/components/stories/story-viewer-modal';
 import { AuthContainer } from '@/components/auth/auth-container';
+import { BiometricVaultGate } from '@/components/auth/biometric-vault-gate';
 import { ProfileSetupDialog } from '@/components/auth/profile-setup-dialog';
 import { ProfileSettingsDialog } from '@/components/profile/profile-settings-dialog';
 import {
@@ -67,6 +68,16 @@ import { ThemeStudioSelector } from '@/components/ui/theme-toggle';
 import { toast } from 'sonner';
 import { AppShellSkeleton } from '@/components/ui/chat-skeletons';
 import {
+  subscribeBiometricVault,
+  getBiometricVaultSnapshot,
+  getServerBiometricVaultSnapshot,
+  isBiometricVaultRequired,
+  setBiometricVaultRequired,
+  lockBiometricVaultSession,
+  registerWebAuthnPasskey,
+  removeStoredPasskey,
+} from '@/lib/services/webauthn-service';
+import {
   User,
   LogOut,
   Radio,
@@ -79,6 +90,10 @@ import {
   Play,
   Sparkles,
   ShieldCheck,
+  Fingerprint,
+  Lock,
+  KeyRound,
+  Trash2,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 
@@ -115,6 +130,28 @@ export function AppShell() {
     subscribeNotificationPreferences,
     getNotificationPreferencesSnapshot,
     getServerNotificationPreferencesSnapshot
+  );
+
+  // Reactive WebAuthn & Passkey Biometric Vault state
+  const biometricVault = React.useSyncExternalStore(
+    subscribeBiometricVault,
+    getBiometricVaultSnapshot,
+    getServerBiometricVaultSnapshot
+  );
+
+  const userPasskeys = React.useMemo(
+    () =>
+      user
+        ? biometricVault.credentials.filter((c) => c.userId === user.id)
+        : [],
+    [user, biometricVault.credentials]
+  );
+
+  const requireBiometricStep = user ? isBiometricVaultRequired(user.id) : false;
+
+  const isVaultBiometricallyUnlocked = Boolean(
+    user &&
+      (!requireBiometricStep || Boolean(biometricVault.unlockedUserIds[user.id]))
   );
 
   // Refs for real-time incoming message alert detection
@@ -241,8 +278,9 @@ export function AppShell() {
   }, [user]);
 
   // Real-time Firestore subscription for the user's direct conversations + incoming alert engine
+  // Gated until the WebAuthn / Passkey biometric step unlocks the encrypted message store
   React.useEffect(() => {
-    if (!user || needsEmailVerification) return;
+    if (!user || needsEmailVerification || !isVaultBiometricallyUnlocked) return;
     const uid = user.id;
 
     hasHydratedConversationsRef.current = false;
@@ -305,11 +343,11 @@ export function AppShell() {
     return () => {
       unsubscribe();
     };
-  }, [user, needsEmailVerification]);
+  }, [user, needsEmailVerification, isVaultBiometricallyUnlocked]);
 
   // Real-time Firestore subscription for active 24-hour Stories
   React.useEffect(() => {
-    if (!user || needsEmailVerification) return;
+    if (!user || needsEmailVerification || !isVaultBiometricallyUnlocked) return;
     const uid = user.id;
 
     const unsubscribe = subscribeActiveStories(uid, (groups) => {
@@ -319,11 +357,11 @@ export function AppShell() {
     return () => {
       unsubscribe();
     };
-  }, [user, needsEmailVerification]);
+  }, [user, needsEmailVerification, isVaultBiometricallyUnlocked]);
 
   // Global real-time Firestore subscription for incoming Audio & Video Calls
   React.useEffect(() => {
-    if (!user || needsEmailVerification) return;
+    if (!user || needsEmailVerification || !isVaultBiometricallyUnlocked) return;
     const uid = user.id;
 
     const unsubscribe = subscribeToIncomingCalls(uid, (ringingCall) => {
@@ -341,7 +379,7 @@ export function AppShell() {
     return () => {
       unsubscribe();
     };
-  }, [user, needsEmailVerification, acceptedIncomingCall?.callId]);
+  }, [user, needsEmailVerification, isVaultBiometricallyUnlocked, acceptedIncomingCall?.callId]);
 
   const handleToggleConversationPref = React.useCallback(
     async (
@@ -755,7 +793,22 @@ export function AppShell() {
     return <AuthContainer />;
   }
 
-  // 3. Authenticated state -> 4-Column Floating Lavender-Plum Messenger Shell
+  // 2b. WebAuthn / Google Passkey Biometric Security Gate before accessing the encrypted message store
+  if (!isVaultBiometricallyUnlocked) {
+    return (
+      <BiometricVaultGate
+        userId={user.id}
+        userEmail={user.email}
+        userDisplayName={profile?.display_name || user.displayName || 'Silica User'}
+        userAvatarUrl={profile?.avatar_url || user.photoURL}
+        userCredentials={userPasskeys}
+        isWebAuthnSupported={biometricVault.isSupported}
+        onSignOut={() => void signOut()}
+      />
+    );
+  }
+
+  // 3. Authenticated & Biometrically Verified state -> 4-Column Floating Lavender-Plum Messenger Shell
   return (
     <div className="flex h-dvh w-full max-w-[100vw] flex-col overflow-hidden bg-[#ECEEFF] text-[#1D1B2B] antialiased dark:bg-[#0C0C14] dark:text-[#F4F3FA] md:p-3 lg:p-4">
       {/* Modals */}
@@ -1263,12 +1316,125 @@ export function AppShell() {
                     </Button>
                   </motion.div>
 
+                  {/* WebAuthn Biometric Passkey & Vault Security Card */}
+                  <div className="mt-3 rounded-2xl border border-[#ECEAF7] bg-[#FAF9FF] p-3 dark:border-[#27253B] dark:bg-[#1B1A2A] space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-[0.08em] text-[#4B4470] dark:text-[#CFC9EC]">
+                        <Fingerprint className="h-3.5 w-3.5 text-[#7A68F0] dark:text-[#D9F99D]" />
+                        <span>Biometric Passkey Vault</span>
+                      </span>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                          requireBiometricStep
+                            ? 'bg-[#EFEAFF] text-[#5E4FD4] dark:bg-[#2A2644] dark:text-[#D9F99D]'
+                            : 'bg-[#EFEFF5] text-[#6B6780] dark:bg-[#262438] dark:text-[#A4A0BC]'
+                        }`}
+                      >
+                        {requireBiometricStep ? 'Protected' : 'Optional'}
+                      </span>
+                    </div>
+
+                    <p className="text-[11px] leading-relaxed text-[#7E7999] dark:text-[#9D98B5]">
+                      Require WebAuthn biometrics (Fingerprint / Face ID) or Google Passkey before opening your encrypted message store.
+                    </p>
+
+                    {userPasskeys.length > 0 && (
+                      <div className="space-y-1.5">
+                        {userPasskeys.map((cred) => (
+                          <div
+                            key={cred.credentialId}
+                            className="flex items-center justify-between rounded-xl border border-[#E5E0FA] bg-white px-2.5 py-1.5 text-[11px] dark:border-[#2D2946] dark:bg-[#151422]"
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <KeyRound className="h-3.5 w-3.5 shrink-0 text-[#6D5CE7] dark:text-[#D9F99D]" />
+                              <span className="truncate font-semibold text-[#1D1B2B] dark:text-white">
+                                {cred.deviceLabel}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                removeStoredPasskey(cred.credentialId);
+                                toast.success('Passkey removed from this device.');
+                              }}
+                              className="ml-2 text-[#8D89A3] hover:text-red-500 transition-colors cursor-pointer"
+                              title="Remove registered passkey"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={async () => {
+                          const res = await registerWebAuthnPasskey({
+                            userId: user.id,
+                            userEmail: user.email || `${user.id}@silica.local`,
+                            userDisplayName:
+                              profile?.display_name || user.displayName || 'Silica User',
+                          });
+                          if (res.success) {
+                            toast.success('Biometric Passkey registered on this device!');
+                          } else if (res.error) {
+                            toast.error(res.error);
+                          }
+                        }}
+                        className="h-8 rounded-xl text-[11px] gap-1.5 cursor-pointer"
+                      >
+                        <Fingerprint className="h-3.5 w-3.5 text-[#7A68F0]" />
+                        <span>Enroll Passkey</span>
+                      </Button>
+
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => {
+                          setBiometricVaultRequired(true, user.id);
+                          lockBiometricVaultSession(user.id);
+                          toast.info('Encrypted message store locked.');
+                        }}
+                        className="h-8 rounded-xl text-[11px] gap-1.5 cursor-pointer"
+                      >
+                        <Lock className="h-3.5 w-3.5 text-[#7A68F0]" />
+                        <span>Lock Vault Now</span>
+                      </Button>
+                    </div>
+
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => {
+                        const nextReq = !requireBiometricStep;
+                        setBiometricVaultRequired(nextReq, user.id);
+                        toast.success(
+                          nextReq
+                            ? 'Biometric step enabled before accessing messages.'
+                            : 'Biometric startup gate paused on this device.'
+                        );
+                      }}
+                      className="w-full h-8 rounded-xl text-[11px] justify-between px-2.5 cursor-pointer"
+                    >
+                      <span>Require Biometric Step on Startup</span>
+                      <span className="font-bold text-[#6D5CE7] dark:text-[#D9F99D]">
+                        {requireBiometricStep ? 'ON' : 'OFF'}
+                      </span>
+                    </Button>
+                  </div>
+
                   <motion.div whileHover={{ scale: 1.01 }} whileTap={{ scale: 0.985 }}>
                     <Button
                       variant="destructive"
                       size="sm"
                       onClick={() => signOut()}
-                      className="w-full justify-start gap-2.5 text-xs h-10 rounded-xl mt-6 cursor-pointer"
+                      className="w-full justify-start gap-2.5 text-xs h-10 rounded-xl mt-4 cursor-pointer"
                     >
                       <LogOut className="h-4 w-4" />
                       <span>Sign Out</span>

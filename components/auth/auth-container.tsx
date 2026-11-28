@@ -20,8 +20,15 @@ import {
   Eye,
   EyeOff,
   Sparkles,
+  Fingerprint,
+  KeyRound,
 } from 'lucide-react';
 import { motion } from 'motion/react';
+import {
+  authenticateWithGooglePasskey,
+  loadStoredPasskeys,
+  verifyWebAuthnBiometricStep,
+} from '@/lib/services/webauthn-service';
 
 type AuthMode = 'login' | 'signup' | 'forgot';
 
@@ -48,6 +55,7 @@ export function AuthContainer() {
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isGoogleLoading, setIsGoogleLoading] = useState(false);
+  const [isPasskeyLoading, setIsPasskeyLoading] = useState(false);
   const [isCheckingVerify, setIsCheckingVerify] = useState(false);
   const [isResending, setIsResending] = useState(false);
   const [resetSent, setResetSent] = useState(false);
@@ -68,6 +76,33 @@ export function AuthContainer() {
     setIsGoogleLoading(false);
     if (!result.success && result.error && result.error !== 'Sign-in cancelled.') {
       setError(result.error);
+    }
+  };
+
+  const handlePasskeyBiometricLogin = async () => {
+    setError(null);
+    setIsPasskeyLoading(true);
+    try {
+      const storedPasskeys = loadStoredPasskeys().filter(
+        (c) => !c.credentialId.startsWith('gpasskey_')
+      );
+      if (storedPasskeys.length > 0) {
+        const bioRes = await verifyWebAuthnBiometricStep();
+        if (!bioRes.success && bioRes.error) {
+          setError(bioRes.error);
+          return;
+        }
+      }
+      const passkeyRes = await authenticateWithGooglePasskey();
+      if (
+        !passkeyRes.success &&
+        passkeyRes.error &&
+        passkeyRes.error !== 'Google Passkey sign-in cancelled.'
+      ) {
+        setError(passkeyRes.error);
+      }
+    } finally {
+      setIsPasskeyLoading(false);
     }
   };
 
@@ -199,7 +234,7 @@ export function AuthContainer() {
         description: 'Sign in with email & password or Google to access your encrypted chats.',
       };
 
-  const busy = isSubmitting || isGoogleLoading || isLoading;
+  const busy = isSubmitting || isGoogleLoading || isPasskeyLoading || isLoading;
 
   return (
     <div className="relative flex min-h-dvh w-full max-w-[100vw] overflow-x-hidden flex-col items-center justify-center p-4 sm:p-6 bg-[#ECEEFF] dark:bg-[#0C0C14] reading:bg-[#EFE7D6] transition-colors">
@@ -607,25 +642,48 @@ export function AuthContainer() {
                   <div className="flex-grow border-t border-[#E8E5F5] dark:border-[#2A283E]" />
                 </div>
 
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={handleGoogleSignIn}
-                  disabled={busy}
-                  className="w-full h-10 rounded-xl border-[#DDD8F3] bg-white text-[#1D1B2B] hover:bg-[#F7F5FF] dark:border-[#2F2C47] dark:bg-[#1C1B2B] dark:text-white dark:hover:bg-[#252338] font-semibold text-xs gap-2"
-                >
-                  {isGoogleLoading ? (
-                    <>
-                      <Loader2 className="h-4 w-4 animate-spin text-[#7A68F0]" />
-                      <span>Connecting Google...</span>
-                    </>
-                  ) : (
-                    <>
-                      <ShieldCheck className="h-4 w-4 text-[#7A68F0]" />
-                      <span>Continue with Google</span>
-                    </>
-                  )}
-                </Button>
+                <div className="space-y-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={handleGoogleSignIn}
+                    disabled={busy}
+                    className="w-full h-10 rounded-xl border-[#DDD8F3] bg-white text-[#1D1B2B] hover:bg-[#F7F5FF] dark:border-[#2F2C47] dark:bg-[#1C1B2B] dark:text-white dark:hover:bg-[#252338] font-semibold text-xs gap-2"
+                  >
+                    {isGoogleLoading ? (
+                      <>
+                        <Loader2 className="h-4 w-4 animate-spin text-[#7A68F0]" />
+                        <span>Connecting Google...</span>
+                      </>
+                    ) : (
+                      <>
+                        <ShieldCheck className="h-4 w-4 text-[#7A68F0]" />
+                        <span>Continue with Google</span>
+                      </>
+                    )}
+                  </Button>
+
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => void handlePasskeyBiometricLogin()}
+                    disabled={busy}
+                    className="w-full h-10 rounded-xl border-[#C8B9FA] bg-[#F8F6FF] text-[#2B244D] hover:bg-[#EFEAFF] dark:border-[#3D3566] dark:bg-[#211E36] dark:text-[#E9D5FF] dark:hover:bg-[#2B2747] font-semibold text-xs gap-2"
+                  >
+                    {isPasskeyLoading ? (
+                      <>
+                        <Loader2 className="h-4 w-4 animate-spin text-[#6D5CE7] dark:text-[#D9F99D]" />
+                        <span>Verifying Biometric Passkey...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Fingerprint className="h-4 w-4 text-[#6D5CE7] dark:text-[#D9F99D]" />
+                        <span>Sign In with Google Passkey / Biometrics</span>
+                        <KeyRound className="h-3.5 w-3.5 opacity-75" />
+                      </>
+                    )}
+                  </Button>
+                </div>
               </>
             )}
           </div>

@@ -33,6 +33,7 @@ import {
   mapPublicProfileDoc,
 } from '@/lib/services/user-service';
 import { markUserOffline } from '@/lib/services/presence-service';
+import { lockBiometricVaultSession } from '@/lib/services/webauthn-service';
 import type { UserProfile } from '@/types/database.types';
 import { toast } from 'sonner';
 
@@ -126,6 +127,54 @@ function formatFirebaseAuthError(err: unknown): string {
   }
 }
 
+const PROFILE_CACHE_PREFIX = 'silica_profile_cache_v2_';
+
+function getCachedUserProfile(uid: string): UserProfile | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(`${PROFILE_CACHE_PREFIX}${uid}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as UserProfile;
+    if (parsed && parsed.id === uid && parsed.username) {
+      return parsed;
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return null;
+}
+
+function setCachedUserProfile(uid: string, userProfile: UserProfile): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(`${PROFILE_CACHE_PREFIX}${uid}`, JSON.stringify(userProfile));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function deriveCleanPermanentHandle(fbUser: FirebaseUser): string {
+  const uidSuffix = fbUser.uid
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '')
+    .slice(0, 4)
+    .padEnd(4, '7');
+  const rawBase = (
+    fbUser.displayName?.trim() ||
+    fbUser.email?.split('@')[0]?.trim() ||
+    'silica'
+  )
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+
+  const safeBase =
+    !rawBase || rawBase.startsWith('user_') || rawBase.length < 2
+      ? 'member'
+      : rawBase.slice(0, 20);
+  return `${safeBase}_${uidSuffix}`.slice(0, 30);
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<AppUser | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
@@ -141,6 +190,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
 
       const syncPromise = (async (): Promise<UserProfile> => {
+        // Hydrate from local cache immediately if available
+        const cachedProfile = getCachedUserProfile(uid);
+
         // Ensure Firebase Auth ID token is ready and propagated to the Firestore client
         try {
           await fbUser.getIdToken();
@@ -173,34 +225,93 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
         // 2. Load or initialize public non-PII profile in /publicProfiles/{uid}
         const publicRef = doc(db, 'publicProfiles', uid);
-        const tempHandle = `user_${uid.slice(0, 8).toLowerCase().replace(/[^a-z0-9]/g, 'x')}`;
+        const permanentHandle =
+          cachedProfile?.username && !cachedProfile.username.startsWith('user_')
+            ? cachedProfile.username
+            : deriveCleanPermanentHandle(fbUser);
         const rawDisplayName = (
+          cachedProfile?.display_name?.trim() ||
           fbUser.displayName?.trim() ||
           fbUser.email?.split('@')[0]?.trim() ||
           'Silica User'
         ).slice(0, 80);
         const displayName = rawDisplayName.length >= 1 ? rawDisplayName : 'Silica User';
-        const avatarUrl = (fbUser.photoURL || '').trim().slice(0, 150000);
+        const avatarUrl = (fbUser.photoURL || cachedProfile?.avatar_url || '').trim().slice(0, 150000);
+
+        let publicDocVerifiedMissing = false;
+
+        const processExistingPublicSnap = async (
+          snapId: string,
+          rawData: Record<string, unknown>
+        ): Promise<UserProfile> => {
+          const currentAvatar =
+            typeof rawData.avatarUrl === 'string' ? rawData.avatarUrl.trim() : '';
+          const storedUsername =
+            typeof rawData.username === 'string' ? rawData.username.trim().toLowerCase() : '';
+          const needsHandleUpgrade = !storedUsername || storedUsername.startsWith('user_');
+
+          const updatesToApply: Record<string, unknown> = {};
+          if (!currentAvatar && avatarUrl) {
+            updatesToApply.avatarUrl = avatarUrl;
+            rawData.avatarUrl = avatarUrl;
+          }
+
+          if (needsHandleUpgrade) {
+            try {
+              const claimRef = doc(db, 'usernames', permanentHandle);
+              const claimSnap = await getDoc(claimRef);
+              if (!claimSnap.exists()) {
+                await setDoc(claimRef, {
+                  uid,
+                  username: permanentHandle,
+                  createdAt: serverTimestamp(),
+                });
+              }
+              if (!claimSnap.exists() || claimSnap.data()?.uid === uid) {
+                updatesToApply.username = permanentHandle;
+                updatesToApply.usernameLower = permanentHandle;
+                rawData.username = permanentHandle;
+                rawData.usernameLower = permanentHandle;
+              }
+            } catch {
+              rawData.username = permanentHandle;
+              rawData.usernameLower = permanentHandle;
+            }
+          }
+
+          if (Object.keys(updatesToApply).length > 0) {
+            try {
+              await updateDoc(publicRef, {
+                ...updatesToApply,
+                updatedAt: serverTimestamp(),
+              });
+            } catch {
+              // Ignore non-fatal profile repair error
+            }
+          }
+
+          const mapped = mapPublicProfileDoc(snapId, rawData);
+          const finalProfile: UserProfile = {
+            ...mapped,
+            username:
+              mapped.username && !mapped.username.startsWith('user_')
+                ? mapped.username
+                : permanentHandle,
+            email: fbUser.email || undefined,
+          };
+          setCachedUserProfile(uid, finalProfile);
+          return finalProfile;
+        };
 
         try {
           const publicSnap = await getDoc(publicRef);
           if (publicSnap.exists()) {
-            const rawData = publicSnap.data() as Record<string, unknown>;
-            const currentAvatar =
-              typeof rawData.avatarUrl === 'string' ? rawData.avatarUrl.trim() : '';
-            if (!currentAvatar && avatarUrl) {
-              try {
-                await updateDoc(publicRef, {
-                  avatarUrl,
-                  updatedAt: serverTimestamp(),
-                });
-                rawData.avatarUrl = avatarUrl;
-              } catch {
-                rawData.avatarUrl = avatarUrl;
-              }
-            }
-            const mapped = mapPublicProfileDoc(publicSnap.id, rawData);
-            return { ...mapped, email: fbUser.email || undefined };
+            return await processExistingPublicSnap(
+              publicSnap.id,
+              publicSnap.data() as Record<string, unknown>
+            );
+          } else {
+            publicDocVerifiedMissing = true;
           }
         } catch {
           // If initial getDoc failed transiently before token sync, refresh token and retry once
@@ -208,24 +319,44 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             await fbUser.getIdToken(true);
             const retrySnap = await getDoc(publicRef);
             if (retrySnap.exists()) {
-              const mapped = mapPublicProfileDoc(
+              return await processExistingPublicSnap(
                 retrySnap.id,
                 retrySnap.data() as Record<string, unknown>
               );
-              return { ...mapped, email: fbUser.email || undefined };
+            } else {
+              publicDocVerifiedMissing = true;
             }
           } catch {
-            // Proceed to create
+            // Transient network error: NEVER overwrite an existing Firestore profile!
+            if (cachedProfile) {
+              return cachedProfile;
+            }
+            const nowIso = new Date().toISOString();
+            return {
+              id: uid,
+              email: fbUser.email || undefined,
+              username: permanentHandle,
+              display_name: displayName,
+              avatar_url: avatarUrl || null,
+              bio: null,
+              status: 'online',
+              created_at: nowIso,
+              updated_at: nowIso,
+            };
           }
         }
 
-        const claimRef = doc(db, 'usernames', tempHandle);
+        if (!publicDocVerifiedMissing && cachedProfile) {
+          return cachedProfile;
+        }
+
+        const claimRef = doc(db, 'usernames', permanentHandle);
         try {
           const claimSnap = await getDoc(claimRef);
           if (!claimSnap.exists()) {
             await setDoc(claimRef, {
               uid,
-              username: tempHandle,
+              username: permanentHandle,
               createdAt: serverTimestamp(),
             });
           }
@@ -236,8 +367,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         try {
           await setDoc(publicRef, {
             uid,
-            username: tempHandle,
-            usernameLower: tempHandle,
+            username: permanentHandle,
+            usernameLower: permanentHandle,
             displayName,
             displayNameLower: displayName.toLowerCase(),
             avatarUrl,
@@ -252,11 +383,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           try {
             const checkSnap = await getDoc(publicRef);
             if (checkSnap.exists()) {
-              const mapped = mapPublicProfileDoc(
+              return await processExistingPublicSnap(
                 checkSnap.id,
                 checkSnap.data() as Record<string, unknown>
               );
-              return { ...mapped, email: fbUser.email || undefined };
             }
           } catch {
             // Fall through to structured error reporter
@@ -265,10 +395,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
 
         const nowIso = new Date().toISOString();
-        return {
+        const createdProfile: UserProfile = {
           id: uid,
           email: fbUser.email || undefined,
-          username: tempHandle,
+          username: permanentHandle,
           display_name: displayName,
           avatar_url: avatarUrl || null,
           bio: null,
@@ -276,6 +406,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           created_at: nowIso,
           updated_at: nowIso,
         };
+        setCachedUserProfile(uid, createdProfile);
+        return createdProfile;
       })();
 
       inFlightProfileSyncRef.current.set(uid, syncPromise);
@@ -509,6 +641,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         ]);
       }
       await firebaseSignOut(auth);
+      lockBiometricVaultSession(current?.uid || null);
       setUser(null);
       setProfile(null);
       toast.success('Signed out.');
@@ -608,28 +741,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
 
       const nowIso = new Date().toISOString();
-      setProfile((prev) =>
-        prev
-          ? {
-              ...prev,
-              username: cleanUsername,
-              display_name: cleanDisplayName,
-              avatar_url: cleanAvatar || null,
-              bio: cleanBio || null,
-              updated_at: nowIso,
-            }
-          : {
-              id: uid,
-              email: user.email || undefined,
-              username: cleanUsername,
-              display_name: cleanDisplayName,
-              avatar_url: cleanAvatar || null,
-              bio: cleanBio || null,
-              status: 'online',
-              created_at: nowIso,
-              updated_at: nowIso,
-            }
-      );
+      const updatedProfile: UserProfile = profile
+        ? {
+            ...profile,
+            username: cleanUsername,
+            display_name: cleanDisplayName,
+            avatar_url: cleanAvatar || null,
+            bio: cleanBio || null,
+            updated_at: nowIso,
+          }
+        : {
+            id: uid,
+            email: user.email || undefined,
+            username: cleanUsername,
+            display_name: cleanDisplayName,
+            avatar_url: cleanAvatar || null,
+            bio: cleanBio || null,
+            status: 'online',
+            created_at: nowIso,
+            updated_at: nowIso,
+          };
+      setCachedUserProfile(uid, updatedProfile);
+      setProfile(updatedProfile);
 
       toast.success('Profile updated.');
       return { success: true };
@@ -645,9 +778,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     user && hasPasswordProvider && !user.emailVerified
   );
   const isProfileIncomplete = Boolean(
-    user &&
+    !isLoading &&
+      user &&
+      profile &&
       !needsEmailVerification &&
-      (!profile?.username || profile.username.startsWith('user_') || !profile?.display_name)
+      (!profile.username || profile.username.startsWith('user_') || !profile.display_name)
   );
 
   return (

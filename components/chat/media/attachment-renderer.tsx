@@ -173,32 +173,44 @@ export const AttachmentRenderer = React.memo(function AttachmentRenderer({
             imageAttachments.length === 1 ? 'grid-cols-1' : 'grid-cols-2'
           )}
         >
-          {imageAttachments.map((img) => {
+          {imageAttachments.map((img, index) => {
             const signedUrl = urlMap[img.storage_path];
+            const isHeroSpan =
+              (imageAttachments.length === 3 || imageAttachments.length === 5) &&
+              index === 0;
             return (
-              <ImageAttachmentItem
+              <div
                 key={img.id}
-                attachment={img}
-                signedUrl={signedUrl}
-                isLoading={isLoadingUrls}
-                isSingle={imageAttachments.length === 1}
-                onOpenLightbox={(resolvedUrl) => {
-                  setActiveLightboxImage({
-                    url: resolvedUrl,
-                    fileName: img.file_name,
-                    storagePath: img.storage_path,
-                  });
-                }}
-                onDownload={() => handleDownload(img)}
-              />
+                className={cn(isHeroSpan && 'col-span-2')}
+              >
+                <ImageAttachmentItem
+                  attachment={img}
+                  signedUrl={signedUrl}
+                  isLoading={isLoadingUrls}
+                  isSingle={imageAttachments.length === 1 || isHeroSpan}
+                  onOpenLightbox={(resolvedUrl) => {
+                    setActiveLightboxImage({
+                      url: resolvedUrl,
+                      fileName: img.file_name,
+                      storagePath: img.storage_path,
+                    });
+                  }}
+                  onDownload={() => handleDownload(img)}
+                />
+              </div>
             );
           })}
         </div>
       )}
 
-      {/* 2. Video Players */}
+      {/* 2. Video Players (Single or Multi-Video Grid) */}
       {videoAttachments.length > 0 && (
-        <div className="flex flex-col gap-1.5">
+        <div
+          className={cn(
+            'grid gap-1.5',
+            videoAttachments.length === 1 ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'
+          )}
+        >
           {videoAttachments.map((vid) => (
             <VideoAttachmentItem
               key={vid.id}

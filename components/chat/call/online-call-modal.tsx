@@ -27,9 +27,12 @@ import {
   answerIncomingCallSession,
   buildCallDocId,
   fetchCallSession,
+  getSharedCallAudioContext,
   initiateOutgoingCallSession,
-  pushCallMediaRelayPacket,
+  pushCallAudioRelayChunk,
+  pushCallVideoRelayFrame,
   subscribeToCallSession,
+  unlockCallAudioOutput,
   updateCallSessionStatus,
   type CallSessionDoc,
   type OnlineCallMode,
@@ -37,6 +40,23 @@ import {
 import { toast } from 'sonner';
 
 export type { OnlineCallMode };
+
+function dataUrlToArrayBuffer(dataUrl: string): ArrayBuffer | null {
+  try {
+    const commaIdx = dataUrl.indexOf(',');
+    if (commaIdx === -1) return null;
+    const base64 = dataUrl.slice(commaIdx + 1);
+    const binary = window.atob(base64);
+    const len = binary.length;
+    const bytes = new Uint8Array(len);
+    for (let i = 0; i < len; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return bytes.buffer;
+  } catch {
+    return null;
+  }
+}
 
 interface OnlineCallModalProps {
   open: boolean;
@@ -88,6 +108,7 @@ export function OnlineCallModal({
   const localVideoRef = React.useRef<HTMLVideoElement | null>(null);
   const remoteVideoRef = React.useRef<HTMLVideoElement | null>(null);
   const remoteAudioRef = React.useRef<HTMLAudioElement | null>(null);
+  const relayFallbackAudioRef = React.useRef<HTMLAudioElement | null>(null);
 
   const localStreamRef = React.useRef<MediaStream | null>(null);
   const visualizerStreamRef = React.useRef<MediaStream | null>(null);
@@ -101,11 +122,21 @@ export function OnlineCallModal({
   const pendingIceCandidatesRef = React.useRef<Array<{ raw: string; init: RTCIceCandidateInit }>>([]);
   const remoteDescSetRef = React.useRef<boolean>(false);
   const settingRemoteDescRef = React.useRef<boolean>(false);
-  const localRelaySeqRef = React.useRef<number>(0);
-  const lastPlayedRemoteRelaySeqRef = React.useRef<number>(0);
-  const latestAudioChunkRef = React.useRef<string | undefined>(undefined);
+
+  const localAudioSeqRef = React.useRef<number>(0);
+  const localVideoSeqRef = React.useRef<number>(0);
+  const lastPlayedRemoteAudioSeqRef = React.useRef<number>(0);
+  const lastRenderedRemoteVideoSeqRef = React.useRef<number>(0);
+  const isAudioPushInFlightRef = React.useRef<boolean>(false);
+  const isVideoPushInFlightRef = React.useRef<boolean>(false);
+  const webrtcInboundAudioActiveRef = React.useRef<boolean>(false);
+  const lastInboundAudioBytesRef = React.useRef<number>(0);
 
   const audioCtxRef = React.useRef<AudioContext | null>(null);
+  const playbackAudioCtxRef = React.useRef<AudioContext | null>(null);
+  const remoteWebAudioSourceRef = React.useRef<MediaStreamAudioSourceNode | null>(null);
+  const remoteWebAudioGainRef = React.useRef<GainNode | null>(null);
+  const nextAudioPlayTimeRef = React.useRef<number>(0);
   const analyserFrameRef = React.useRef<number | null>(null);
   const elapsedRef = React.useRef<number>(0);
   const closedByRemoteRef = React.useRef<boolean>(false);
@@ -197,6 +228,73 @@ export function OnlineCallModal({
     []
   );
 
+  const ensurePlaybackAudioContext = React.useCallback((): AudioContext | null => {
+    const shared = getSharedCallAudioContext();
+    if (shared) {
+      playbackAudioCtxRef.current = shared;
+      return shared;
+    }
+    return playbackAudioCtxRef.current;
+  }, []);
+
+  const playRelayAudioChunk = React.useCallback(
+    (audioDataUrl: string) => {
+      if (!audioDataUrl || !callMetaRef.current.isSpeakerOn) return;
+
+      const fallbackDomPlay = () => {
+        try {
+          if (!relayFallbackAudioRef.current) {
+            relayFallbackAudioRef.current = new Audio();
+          }
+          const el = relayFallbackAudioRef.current;
+          el.src = audioDataUrl;
+          el.volume = 1.0;
+          el.muted = false;
+          el.play().catch(() => {});
+        } catch {
+          // Ignore fallback audio element error
+        }
+      };
+
+      const ctx = ensurePlaybackAudioContext();
+      const rawBuffer = dataUrlToArrayBuffer(audioDataUrl);
+      if (!ctx || !rawBuffer) {
+        fallbackDomPlay();
+        return;
+      }
+
+      ctx
+        .decodeAudioData(rawBuffer.slice(0))
+        .then((audioBuffer) => {
+          if (!callMetaRef.current.isSpeakerOn || ctx.state === 'closed') return;
+          if (ctx.state === 'suspended') {
+            ctx.resume().catch(() => {});
+          }
+          const source = ctx.createBufferSource();
+          source.buffer = audioBuffer;
+          const gainNode = ctx.createGain();
+          gainNode.gain.value = 1.25;
+          source.connect(gainNode);
+          gainNode.connect(ctx.destination);
+
+          const now = ctx.currentTime;
+          // Maintain a smooth 45ms jitter buffer window; reset if clock drifted
+          if (
+            nextAudioPlayTimeRef.current < now ||
+            nextAudioPlayTimeRef.current > now + 2.4
+          ) {
+            nextAudioPlayTimeRef.current = now + 0.045;
+          }
+          source.start(nextAudioPlayTimeRef.current);
+          nextAudioPlayTimeRef.current += audioBuffer.duration;
+        })
+        .catch(() => {
+          fallbackDomPlay();
+        });
+    },
+    [ensurePlaybackAudioContext]
+  );
+
   const stopAllStreams = React.useCallback(() => {
     if (analyserFrameRef.current !== null) {
       window.cancelAnimationFrame(analyserFrameRef.current);
@@ -205,6 +303,33 @@ export function OnlineCallModal({
     if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
       audioCtxRef.current.close().catch(() => {});
       audioCtxRef.current = null;
+    }
+    if (remoteWebAudioSourceRef.current) {
+      try {
+        remoteWebAudioSourceRef.current.disconnect();
+      } catch {
+        // Ignore
+      }
+      remoteWebAudioSourceRef.current = null;
+    }
+    if (remoteWebAudioGainRef.current) {
+      try {
+        remoteWebAudioGainRef.current.disconnect();
+      } catch {
+        // Ignore
+      }
+      remoteWebAudioGainRef.current = null;
+    }
+    nextAudioPlayTimeRef.current = 0;
+    webrtcInboundAudioActiveRef.current = false;
+    lastInboundAudioBytesRef.current = 0;
+    if (relayFallbackAudioRef.current) {
+      try {
+        relayFallbackAudioRef.current.pause();
+        relayFallbackAudioRef.current.src = '';
+      } catch {
+        // Ignore
+      }
     }
     if (relayMediaRecorderRef.current) {
       try {
@@ -249,7 +374,8 @@ export function OnlineCallModal({
     settingRemoteDescRef.current = false;
     addedIceCandidatesRef.current.clear();
     pendingIceCandidatesRef.current = [];
-    latestAudioChunkRef.current = undefined;
+    isAudioPushInFlightRef.current = false;
+    isVideoPushInFlightRef.current = false;
   }, []);
 
   const attachVoiceActivityMeter = React.useCallback((stream: MediaStream) => {
@@ -296,8 +422,15 @@ export function OnlineCallModal({
     let cancelled = false;
     closedByRemoteRef.current = false;
     elapsedRef.current = 0;
-    localRelaySeqRef.current = 0;
-    lastPlayedRemoteRelaySeqRef.current = 0;
+    localAudioSeqRef.current = 0;
+    localVideoSeqRef.current = 0;
+    lastPlayedRemoteAudioSeqRef.current = 0;
+    lastRenderedRemoteVideoSeqRef.current = 0;
+    isAudioPushInFlightRef.current = false;
+    isVideoPushInFlightRef.current = false;
+
+    // Pre-warm playback AudioContext on call modal mount
+    ensurePlaybackAudioContext();
 
     const meta = callMetaRef.current;
     const callId = meta.incomingSession?.callId || buildCallDocId(conversationId);
@@ -413,6 +546,28 @@ export function OnlineCallModal({
             .join(',');
           if (!remoteAudioStreamRef.current || currentAudioIds !== nextAudioIds) {
             remoteAudioStreamRef.current = new MediaStream(audioTracks);
+            // Also bridge remote WebRTC audio stream into the unlocked Web Audio API context
+            // so mobile Chrome/Safari play remote voice even after a 15-second ringing delay
+            try {
+              const ctx = ensurePlaybackAudioContext();
+              if (ctx && remoteAudioStreamRef.current) {
+                if (remoteWebAudioSourceRef.current) {
+                  remoteWebAudioSourceRef.current.disconnect();
+                }
+                if (remoteWebAudioGainRef.current) {
+                  remoteWebAudioGainRef.current.disconnect();
+                }
+                const srcNode = ctx.createMediaStreamSource(remoteAudioStreamRef.current);
+                const gainNode = ctx.createGain();
+                gainNode.gain.value = callMetaRef.current.isSpeakerOn ? 1.15 : 0;
+                srcNode.connect(gainNode);
+                gainNode.connect(ctx.destination);
+                remoteWebAudioSourceRef.current = srcNode;
+                remoteWebAudioGainRef.current = gainNode;
+              }
+            } catch {
+              // WebAudio MediaStream bridge is an enhancement fallback
+            }
           }
           bindAndPlayMedia(
             remoteAudioRef.current,
@@ -701,42 +856,43 @@ export function OnlineCallModal({
           }
         }
 
-        // 5. Consume incoming Hybrid Real-Time Media Relay packets (4G/5G CGNAT fallback)
+        // 5. Consume incoming Hybrid Real-Time Media Relay packets (Guaranteed 2-way voice & video)
         const incomingVideoFrame =
           role === 'caller' ? session.calleeVideoFrame : session.callerVideoFrame;
+        const incomingVideoSeq =
+          role === 'caller' ? session.calleeVideoSeq : session.callerVideoSeq;
         const incomingAudioChunk =
           role === 'caller' ? session.calleeAudioChunk : session.callerAudioChunk;
-        const incomingRelaySeq =
-          role === 'caller' ? session.calleeRelaySeq : session.callerRelaySeq;
+        const incomingAudioSeq =
+          role === 'caller' ? session.calleeAudioSeq : session.callerAudioSeq;
 
-        if (incomingVideoFrame && incomingVideoFrame.startsWith('data:image/')) {
-          setRelayRemoteVideoFrame(incomingVideoFrame);
+        if (
+          incomingVideoFrame &&
+          incomingVideoFrame.startsWith('data:image/') &&
+          incomingVideoSeq > lastRenderedRemoteVideoSeqRef.current
+        ) {
+          lastRenderedRemoteVideoSeqRef.current = incomingVideoSeq;
+          // Double-buffer decode before swapping frame state to eliminate visual jitter/flicker
+          const img = new window.Image();
+          img.onload = () => {
+            if (!cancelled) {
+              setRelayRemoteVideoFrame(incomingVideoFrame);
+            }
+          };
+          img.src = incomingVideoFrame;
         }
 
         if (
-          incomingRelaySeq > lastPlayedRemoteRelaySeqRef.current &&
+          incomingAudioSeq > lastPlayedRemoteAudioSeqRef.current &&
           incomingAudioChunk &&
           incomingAudioChunk.startsWith('data:audio/') &&
           callMetaRef.current.isSpeakerOn
         ) {
-          lastPlayedRemoteRelaySeqRef.current = incomingRelaySeq;
-          const iceState = pc.iceConnectionState;
-          const isWebRtcAudioConnected =
-            (iceState === 'connected' || iceState === 'completed') &&
-            Boolean(
-              remoteAudioStreamRef.current
-                ?.getAudioTracks()
-                .some((t) => t.readyState === 'live' && !t.muted)
-            );
-          if (!isWebRtcAudioConnected) {
+          lastPlayedRemoteAudioSeqRef.current = incomingAudioSeq;
+          // Play via Web Audio API Jitter Buffer whenever native WebRTC inbound RTP audio is not verified active
+          if (!webrtcInboundAudioActiveRef.current) {
             setIsRelayActive(true);
-            try {
-              const chunkAudio = new Audio(incomingAudioChunk);
-              chunkAudio.volume = 1.0;
-              chunkAudio.play().catch(() => {});
-            } catch {
-              // Ignore audio chunk decode error
-            }
+            playRelayAudioChunk(incomingAudioChunk);
           }
         }
       });
@@ -760,21 +916,25 @@ export function OnlineCallModal({
     stopAllStreams,
     attachVoiceActivityMeter,
     bindAndPlayMedia,
+    ensurePlaybackAudioContext,
+    playRelayAudioChunk,
   ]);
 
-  // 6. Outgoing Hybrid Real-Time Media Relay Engine (Streams compressed camera frames & voice audio chunks when connected)
+  // 6. Outgoing Hybrid Real-Time Media Relay Engine (Streams compressed camera frames & full-duplex voice audio chunks when connected)
   React.useEffect(() => {
     if (!open || callState !== 'connected') return;
 
+    let active = true;
     const callId = activeCallIdRef.current || buildCallDocId(conversationId);
     const canvas = document.createElement('canvas');
-    canvas.width = 260;
-    canvas.height = 340;
+    canvas.width = 220;
+    canvas.height = 290;
     const ctx = canvas.getContext('2d');
 
-    // Start low-bitrate voice chunk recorder on a cloned audio track so WebRTC mic track is untouched
+    // Start low-bitrate gapless voice chunk recorder on a cloned audio track so WebRTC mic track is untouched
     const rawAudioTrack = localStreamRef.current?.getAudioTracks()[0];
-    let recorderTimer: number | null = null;
+    let sliceTimeoutId: number | null = null;
+    let retryMuteTimeoutId: number | null = null;
 
     if (rawAudioTrack && typeof MediaRecorder !== 'undefined') {
       try {
@@ -790,8 +950,16 @@ export function OnlineCallModal({
         const supportedMime =
           mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m)) || '';
 
-        const startCycle = () => {
-          if (!relayAudioStreamRef.current || callMetaRef.current.isMicMuted) return;
+        const startNextVoiceSlice = () => {
+          if (!active || !relayAudioStreamRef.current) return;
+
+          // Always transmit outgoing voice relay chunks when mic is unmuted so the remote peer
+          // receives our voice even if one-way NAT or mobile autoplay blocks their WebRTC RTP stream
+          if (callMetaRef.current.isMicMuted) {
+            retryMuteTimeoutId = window.setTimeout(startNextVoiceSlice, 350);
+            return;
+          }
+
           try {
             const rec = supportedMime
               ? new MediaRecorder(relayAudioStreamRef.current, {
@@ -802,53 +970,111 @@ export function OnlineCallModal({
             relayMediaRecorderRef.current = rec;
             const chunks: BlobPart[] = [];
             rec.ondataavailable = (ev) => {
-              if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+              if (ev.data && ev.data.size > 0) {
+                chunks.push(ev.data);
+              }
             };
             rec.onstop = () => {
-              if (chunks.length === 0 || callMetaRef.current.isMicMuted) return;
+              // Immediately launch the next recording slice for zero-gap voice capture
+              if (active) {
+                startNextVoiceSlice();
+              }
+              if (!active || chunks.length === 0 || callMetaRef.current.isMicMuted) return;
+              if (isAudioPushInFlightRef.current) return;
+
               const blob = new Blob(chunks, { type: rec.mimeType || 'audio/webm' });
-              if (blob.size > 45000) return;
+              if (blob.size < 80 || blob.size > 42000) return;
+
               const reader = new FileReader();
               reader.onloadend = () => {
-                if (typeof reader.result === 'string' && reader.result.startsWith('data:audio/')) {
-                  latestAudioChunkRef.current = reader.result;
+                if (
+                  !active ||
+                  typeof reader.result !== 'string' ||
+                  !reader.result.startsWith('data:audio/') ||
+                  isAudioPushInFlightRef.current
+                ) {
+                  return;
                 }
+                isAudioPushInFlightRef.current = true;
+                localAudioSeqRef.current += 1;
+                void pushCallAudioRelayChunk({
+                  callId,
+                  role,
+                  audioChunk: reader.result,
+                  audioSeq: localAudioSeqRef.current,
+                }).finally(() => {
+                  isAudioPushInFlightRef.current = false;
+                });
               };
               reader.readAsDataURL(blob);
             };
             rec.start();
-            window.setTimeout(() => {
+            sliceTimeoutId = window.setTimeout(() => {
               try {
-                if (rec.state !== 'inactive') rec.stop();
+                if (rec.state !== 'inactive') {
+                  rec.stop();
+                }
               } catch {
-                // Ignore stop error
+                if (active) startNextVoiceSlice();
               }
-            }, 950);
+            }, 760);
           } catch {
-            // Ignore recorder cycle error
+            retryMuteTimeoutId = window.setTimeout(startNextVoiceSlice, 600);
           }
         };
 
-        startCycle();
-        recorderTimer = window.setInterval(startCycle, 1050);
+        startNextVoiceSlice();
       } catch {
         // Fallback when MediaRecorder is unavailable
       }
     }
 
-    // Push relay packets every 550ms whenever WebRTC ICE is not directly connected or video/audio needs relay
-    const relayInterval = window.setInterval(() => {
+    // Verify real WebRTC inbound audio RTP bytes every 900ms via getStats()
+    const statsCheckInterval = window.setInterval(async () => {
+      if (!active) return;
+      const pc = peerConnectionRef.current;
+      if (!pc || (pc.iceConnectionState !== 'connected' && pc.iceConnectionState !== 'completed')) {
+        webrtcInboundAudioActiveRef.current = false;
+        return;
+      }
+      try {
+        const stats = await pc.getStats();
+        let currentAudioBytes = 0;
+        stats.forEach((report) => {
+          if (
+            report.type === 'inbound-rtp' &&
+            (report.kind === 'audio' || report.mediaType === 'audio') &&
+            typeof report.bytesReceived === 'number'
+          ) {
+            currentAudioBytes += report.bytesReceived;
+          }
+        });
+        const delta = currentAudioBytes - lastInboundAudioBytesRef.current;
+        lastInboundAudioBytesRef.current = currentAudioBytes;
+        const domAudioPlaying = Boolean(
+          remoteAudioRef.current &&
+            !remoteAudioRef.current.paused &&
+            remoteAudioRef.current.currentTime > 0
+        );
+        webrtcInboundAudioActiveRef.current = delta > 450 && domAudioPlaying;
+      } catch {
+        webrtcInboundAudioActiveRef.current = false;
+      }
+    }, 900);
+
+    // Backpressure-controlled video frame loop (never queues overlapping writes on slow 4G connections)
+    const videoRelayInterval = window.setInterval(() => {
+      if (!active || isVideoPushInFlightRef.current) return;
+
       const pc = peerConnectionRef.current;
       const iceState = pc?.iceConnectionState || 'new';
       const isDirectWebRtcHealthy =
         (iceState === 'connected' || iceState === 'completed') && hasRemoteVideo;
 
-      // Always relay if ICE is checking/disconnected/failed OR if remote video isn't established
-      if (isDirectWebRtcHealthy && (iceState === 'connected' || iceState === 'completed')) {
+      if (isDirectWebRtcHealthy) {
         return;
       }
 
-      let frameDataUrl: string | undefined = undefined;
       const vidEl = localVideoRef.current;
       const meta = callMetaRef.current;
       if (
@@ -861,31 +1087,34 @@ export function OnlineCallModal({
       ) {
         try {
           ctx.drawImage(vidEl, 0, 0, canvas.width, canvas.height);
-          frameDataUrl = canvas.toDataURL('image/jpeg', 0.42);
+          const frameDataUrl = canvas.toDataURL('image/jpeg', 0.38);
+          if (frameDataUrl && frameDataUrl.startsWith('data:image/')) {
+            isVideoPushInFlightRef.current = true;
+            localVideoSeqRef.current += 1;
+            void pushCallVideoRelayFrame({
+              callId,
+              role,
+              videoFrame: frameDataUrl,
+              videoSeq: localVideoSeqRef.current,
+            }).finally(() => {
+              isVideoPushInFlightRef.current = false;
+            });
+          }
         } catch {
-          // Ignore canvas capture error
+          isVideoPushInFlightRef.current = false;
         }
       }
-
-      const audioChunkToSend = meta.isMicMuted ? undefined : latestAudioChunkRef.current;
-      latestAudioChunkRef.current = undefined;
-
-      if (frameDataUrl || audioChunkToSend) {
-        localRelaySeqRef.current += 1;
-        void pushCallMediaRelayPacket({
-          callId,
-          role,
-          videoFrame: frameDataUrl,
-          audioChunk: audioChunkToSend,
-          seq: localRelaySeqRef.current,
-        });
-      }
-    }, 550);
+    }, 340);
 
     return () => {
-      window.clearInterval(relayInterval);
-      if (recorderTimer !== null) {
-        window.clearInterval(recorderTimer);
+      active = false;
+      window.clearInterval(statsCheckInterval);
+      window.clearInterval(videoRelayInterval);
+      if (sliceTimeoutId !== null) {
+        window.clearTimeout(sliceTimeoutId);
+      }
+      if (retryMuteTimeoutId !== null) {
+        window.clearTimeout(retryMuteTimeoutId);
       }
       if (relayMediaRecorderRef.current) {
         try {
@@ -902,7 +1131,7 @@ export function OnlineCallModal({
         relayAudioStreamRef.current = null;
       }
     };
-  }, [open, callState, conversationId, role, hasRemoteVideo]);
+  }, [open, callState, conversationId, role, hasRemoteVideo, streamRevision]);
 
   // Keep media elements bound and playing whenever stream/layout state changes
   React.useEffect(() => {
@@ -915,6 +1144,9 @@ export function OnlineCallModal({
     }
     if (remoteAudioRef.current && remoteAudioStreamRef.current) {
       bindAndPlayMedia(remoteAudioRef.current, remoteAudioStreamRef.current, !isSpeakerOn);
+    }
+    if (remoteWebAudioGainRef.current) {
+      remoteWebAudioGainRef.current.gain.value = isSpeakerOn ? 1.15 : 0;
     }
   }, [
     isVideoEnabled,
@@ -1131,8 +1363,14 @@ export function OnlineCallModal({
 
   return (
     <div
+      onPointerDown={() => {
+        unlockCallAudioOutput();
+        ensurePlaybackAudioContext();
+      }}
       onClick={() => {
         // Ensure browser audio autoplay policy is unlocked on any tap inside the call stage
+        unlockCallAudioOutput();
+        ensurePlaybackAudioContext();
         if (remoteAudioRef.current && remoteAudioRef.current.paused) {
           remoteAudioRef.current.play().catch(() => {});
         }
@@ -1140,10 +1378,10 @@ export function OnlineCallModal({
           remoteVideoRef.current.play().catch(() => {});
         }
       }}
-      className="fixed inset-0 z-[95] flex items-center justify-center bg-black/75 p-3 sm:p-5 backdrop-blur-md animate-in fade-in duration-200"
+      className="fixed inset-0 z-[95] flex items-center justify-center bg-black/75 p-2.5 sm:p-5 backdrop-blur-md animate-in fade-in duration-200"
     >
       <audio ref={remoteAudioRef} autoPlay playsInline />
-      <div className="relative flex h-[min(640px,92dvh)] w-full max-w-3xl flex-col justify-between overflow-hidden rounded-[2rem] border border-[#A855F7]/30 bg-gradient-to-b from-[#161328] via-[#100E1D] to-[#0A0913] p-5 sm:p-6 text-white shadow-[0_28px_90px_rgba(0,0,0,0.75)]">
+      <div className="relative flex h-[min(640px,92dvh)] w-full max-w-3xl flex-col justify-between overflow-hidden rounded-[2rem] border border-[#A855F7]/30 bg-gradient-to-b from-[#161328] via-[#100E1D] to-[#0A0913] p-4 sm:p-6 text-white shadow-[0_28px_90px_rgba(0,0,0,0.75)]">
         {/* Ambient Neon Purple Glow Orbs */}
         <div className="pointer-events-none absolute -top-24 left-1/2 h-64 w-64 -translate-x-1/2 rounded-full bg-[#A855F7]/20 blur-3xl" />
         <div className="pointer-events-none absolute -bottom-24 right-10 h-56 w-56 rounded-full bg-[#6D5CE7]/15 blur-3xl" />
@@ -1181,7 +1419,7 @@ export function OnlineCallModal({
             <img
               src={relayRemoteVideoFrame}
               alt={`${title} live video`}
-              className="h-full w-full object-cover"
+              className="h-full w-full object-cover transition-opacity duration-150"
             />
           )}
           <div className="absolute inset-0 bg-gradient-to-b from-black/65 via-transparent to-black/80" />
@@ -1193,7 +1431,7 @@ export function OnlineCallModal({
             !showLocalVideoFeed
               ? 'opacity-0 pointer-events-none absolute h-1 w-1 overflow-hidden'
               : hasAnyRemoteVideo
-              ? 'absolute bottom-24 right-5 z-20 h-32 w-24 sm:h-40 sm:w-28 overflow-hidden rounded-2xl border-2 border-[#A855F7]/70 bg-[#141222] shadow-2xl transition-all duration-300'
+              ? 'absolute bottom-24 right-4 sm:right-5 z-20 h-32 w-24 sm:h-40 sm:w-28 overflow-hidden rounded-2xl border-2 border-[#A855F7]/70 bg-[#141222] shadow-2xl transition-all duration-300'
               : 'absolute inset-0 z-0 bg-[#0B0A14] transition-all duration-300'
           }
         >
@@ -1213,15 +1451,15 @@ export function OnlineCallModal({
         </div>
 
         {/* Top Bar: E2EE Verification Badge + Safety Emoji Strip + Minimize */}
-        <div className="relative z-10 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 rounded-full border border-white/12 bg-black/40 px-3 py-1.5 backdrop-blur-md">
-            <Lock className="h-3.5 w-3.5 text-[#D9F99D]" />
-            <span className="text-[11px] font-semibold tracking-wide text-[#E5E0FF]">
-              SubtleCrypto E2EE Call
+        <div className="relative z-10 flex items-center justify-between gap-1.5 sm:gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2 rounded-full border border-white/12 bg-black/40 px-2.5 sm:px-3 py-1.5 backdrop-blur-md shrink-0">
+            <Lock className="h-3.5 w-3.5 shrink-0 text-[#D9F99D]" />
+            <span className="text-[0.6875rem] font-semibold tracking-wide text-[#E5E0FF] whitespace-nowrap">
+              <span className="hidden sm:inline">SubtleCrypto </span>E2EE Call
             </span>
-            <span className="hidden sm:inline text-white/30">|</span>
+            <span className="hidden md:inline text-white/30">|</span>
             <span
-              className="hidden sm:inline-flex items-center gap-1 text-xs"
+              className="hidden md:inline-flex items-center gap-1 text-xs"
               title="End-to-End Verification Key Emojis"
             >
               {safetyEmojis.map((em, i) => (
@@ -1230,30 +1468,30 @@ export function OnlineCallModal({
             </span>
           </div>
 
-          <div className="flex items-center gap-2">
-            <div className="inline-flex items-center gap-1.5 rounded-full border border-[#A855F7]/40 bg-[#A855F7]/15 px-3 py-1 text-[11px] font-semibold text-[#E9D5FF] backdrop-blur-md">
+          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+            <div className="inline-flex items-center gap-1.5 rounded-full border border-[#A855F7]/40 bg-[#A855F7]/15 px-2.5 sm:px-3 py-1 text-[0.6875rem] font-semibold text-[#E9D5FF] backdrop-blur-md whitespace-nowrap truncate">
               <span
-                className={`h-2 w-2 rounded-full ${
+                className={`h-2 w-2 shrink-0 rounded-full ${
                   callState === 'connected'
                     ? 'bg-[#D9F99D] shadow-[0_0_8px_2px_rgba(217,249,157,0.85)]'
                     : 'bg-[#A855F7] shadow-[0_0_8px_2px_rgba(168,85,247,0.95)]'
                 } animate-pulse`}
               />
-              <span>
+              <span className="truncate">
                 {callState === 'connected'
                   ? isRelayActive || Boolean(relayRemoteVideoFrame)
-                    ? 'Connected · Cloud Relay'
-                    : 'Call Connected'
+                    ? 'Connected · Relay'
+                    : 'Connected'
                   : isRecipientOnline
                   ? 'Peer Online'
-                  : 'Ringing Device'}
+                  : 'Ringing'}
               </span>
             </div>
 
             <button
               type="button"
               onClick={() => setShowDiagnostics((prev) => !prev)}
-              className={`flex h-8 w-8 items-center justify-center rounded-full border transition-colors backdrop-blur-md cursor-pointer ${
+              className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full border transition-colors backdrop-blur-md cursor-pointer ${
                 showDiagnostics
                   ? 'border-[#D9F99D]/60 bg-[#D9F99D]/20 text-[#D9F99D]'
                   : 'border-white/15 bg-black/40 text-white/80 hover:bg-white/15 hover:text-white'
@@ -1267,7 +1505,7 @@ export function OnlineCallModal({
             <button
               type="button"
               onClick={() => setIsMinimized(true)}
-              className="flex h-8 w-8 items-center justify-center rounded-full border border-white/15 bg-black/40 text-white/80 hover:bg-white/15 hover:text-white transition-colors backdrop-blur-md cursor-pointer"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-white/15 bg-black/40 text-white/80 hover:bg-white/15 hover:text-white transition-colors backdrop-blur-md cursor-pointer"
               title="Minimize to Picture-in-Picture"
             >
               <Minimize2 className="h-3.5 w-3.5" />
@@ -1289,6 +1527,7 @@ export function OnlineCallModal({
           remoteVideoRef={remoteVideoRef}
           remoteAudioRef={remoteAudioRef}
           onForcePlayMedia={() => {
+            ensurePlaybackAudioContext();
             const activeLocalStream = screenStreamRef.current || localStreamRef.current;
             if (localVideoRef.current && activeLocalStream) {
               bindAndPlayMedia(localVideoRef.current, activeLocalStream, true);

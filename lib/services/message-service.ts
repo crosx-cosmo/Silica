@@ -278,6 +278,9 @@ export async function sendMessage(
     else resolvedType = 'file';
   }
 
+  let cumulativeInlineChars = 0;
+  const MAX_DOC_INLINE_CHARS = 750_000;
+
   const normalizedAttachments = attachments.slice(0, 5).map((att, index) => {
     const lowerMime = (att.mimeType || '').toLowerCase();
     const attType: 'image' | 'video' | 'voice' | 'file' = lowerMime.startsWith('image/')
@@ -301,12 +304,18 @@ export async function sendMessage(
       storagePath: att.storagePath,
       fileName: (att.fileName || 'attachment').slice(0, 255),
       mimeType: (att.mimeType || 'application/octet-stream').slice(0, 128),
-      fileSize: Math.max(1, Math.min(Math.round(att.fileSize), 26214400)),
+      fileSize: Math.max(1, Math.min(Math.round(att.fileSize), 104857600)),
       type: attType,
     };
 
-    if (att.inlineData && att.inlineData.startsWith('data:')) {
+    if (
+      att.inlineData &&
+      att.inlineData.startsWith('data:') &&
+      att.inlineData.length <= 850000 &&
+      cumulativeInlineChars + att.inlineData.length <= MAX_DOC_INLINE_CHARS
+    ) {
       baseAtt.inlineData = att.inlineData;
+      cumulativeInlineChars += att.inlineData.length;
     }
 
     return baseAtt;

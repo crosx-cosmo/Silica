@@ -339,7 +339,7 @@ service cloud.firestore {
         )
         && att.fileName is string && att.fileName.size() >= 1 && att.fileName.size() <= 255
         && att.mimeType is string && att.mimeType.size() >= 3 && att.mimeType.size() <= 128
-        && att.fileSize is int && att.fileSize > 0 && att.fileSize <= 26214400
+        && att.fileSize is int && att.fileSize > 0 && att.fileSize <= 104857600
         && (!('type' in att) || att.type in ['image', 'video', 'voice', 'audio', 'file'])
         && (!('inlineData' in att) || (att.inlineData is string && att.inlineData.size() <= 850000));
     }

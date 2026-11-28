@@ -38,6 +38,10 @@ export interface CallSessionDoc {
   calleeAudioChunk: string;
   callerRelaySeq: number;
   calleeRelaySeq: number;
+  callerVideoSeq: number;
+  calleeVideoSeq: number;
+  callerAudioSeq: number;
+  calleeAudioSeq: number;
   createdAtMs: number;
   updatedAtMs: number;
 }
@@ -71,6 +75,64 @@ export function buildCallDocId(conversationId: string): string {
   return `call_${conversationId.replace(/[^a-zA-Z0-9_-]/g, '_')}`.slice(0, 128);
 }
 
+let sharedCallAudioCtx: AudioContext | null = null;
+let keepAliveOscillator: OscillatorNode | null = null;
+
+/**
+ * Must be invoked synchronously inside a direct user click/tap gesture (e.g. "Call" or "Accept Call" button).
+ * Permanently unlocks a shared Web Audio API AudioContext with an inaudible keep-alive node so mobile
+ * Chrome / iOS Safari never suspend voice playback while waiting for the remote peer to answer.
+ */
+export function unlockCallAudioOutput(): AudioContext | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return null;
+
+    if (!sharedCallAudioCtx || sharedCallAudioCtx.state === 'closed') {
+      sharedCallAudioCtx = new AudioCtx();
+    }
+    if (sharedCallAudioCtx.state === 'suspended') {
+      void sharedCallAudioCtx.resume().catch(() => {});
+    }
+
+    // Play a 1-frame silent buffer synchronously during the user gesture
+    const silentBuffer = sharedCallAudioCtx.createBuffer(1, 1, 22050);
+    const source = sharedCallAudioCtx.createBufferSource();
+    source.buffer = silentBuffer;
+    source.connect(sharedCallAudioCtx.destination);
+    source.start(0);
+
+    // Attach an ultra-low-gain keepalive node so mobile OS never suspends the AudioContext during ringing
+    if (!keepAliveOscillator) {
+      const osc = sharedCallAudioCtx.createOscillator();
+      const gain = sharedCallAudioCtx.createGain();
+      gain.gain.value = 0.00001;
+      osc.frequency.value = 1;
+      osc.connect(gain);
+      gain.connect(sharedCallAudioCtx.destination);
+      osc.start();
+      keepAliveOscillator = osc;
+    }
+
+    return sharedCallAudioCtx;
+  } catch {
+    return null;
+  }
+}
+
+export function getSharedCallAudioContext(): AudioContext | null {
+  if (sharedCallAudioCtx && sharedCallAudioCtx.state !== 'closed') {
+    if (sharedCallAudioCtx.state === 'suspended') {
+      void sharedCallAudioCtx.resume().catch(() => {});
+    }
+    return sharedCallAudioCtx;
+  }
+  return unlockCallAudioOutput();
+}
+
 function parseTimestampMs(val: unknown): number {
   if (!val) return Date.now();
   if (typeof val === 'number') return val;
@@ -93,6 +155,8 @@ export function mapCallSessionDoc(
   id: string,
   data: Record<string, unknown>
 ): CallSessionDoc {
+  const callerRelaySeq = typeof data.callerRelaySeq === 'number' ? data.callerRelaySeq : 0;
+  const calleeRelaySeq = typeof data.calleeRelaySeq === 'number' ? data.calleeRelaySeq : 0;
   return {
     callId: id,
     conversationId: String(data.conversationId || ''),
@@ -123,8 +187,16 @@ export function mapCallSessionDoc(
     calleeVideoFrame: typeof data.calleeVideoFrame === 'string' ? data.calleeVideoFrame : '',
     callerAudioChunk: typeof data.callerAudioChunk === 'string' ? data.callerAudioChunk : '',
     calleeAudioChunk: typeof data.calleeAudioChunk === 'string' ? data.calleeAudioChunk : '',
-    callerRelaySeq: typeof data.callerRelaySeq === 'number' ? data.callerRelaySeq : 0,
-    calleeRelaySeq: typeof data.calleeRelaySeq === 'number' ? data.calleeRelaySeq : 0,
+    callerRelaySeq,
+    calleeRelaySeq,
+    callerVideoSeq:
+      typeof data.callerVideoSeq === 'number' ? data.callerVideoSeq : callerRelaySeq,
+    calleeVideoSeq:
+      typeof data.calleeVideoSeq === 'number' ? data.calleeVideoSeq : calleeRelaySeq,
+    callerAudioSeq:
+      typeof data.callerAudioSeq === 'number' ? data.callerAudioSeq : callerRelaySeq,
+    calleeAudioSeq:
+      typeof data.calleeAudioSeq === 'number' ? data.calleeAudioSeq : calleeRelaySeq,
     createdAtMs: parseTimestampMs(data.createdAt),
     updatedAtMs: parseTimestampMs(data.updatedAt),
   };
@@ -179,6 +251,10 @@ export async function initiateOutgoingCallSession(params: {
       calleeAudioChunk: '',
       callerRelaySeq: 0,
       calleeRelaySeq: 0,
+      callerVideoSeq: 0,
+      calleeVideoSeq: 0,
+      callerAudioSeq: 0,
+      calleeAudioSeq: 0,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -245,44 +321,68 @@ export async function addCallIceCandidate(params: {
 }
 
 /**
- * Pushes a live compressed video frame and/or voice audio chunk over Firestore
- * as an automatic hybrid media relay when 4G/5G carrier symmetric CGNAT blocks direct P2P/TURN UDP.
+ * Dedicated low-latency voice audio chunk relay push.
+ * Uses an independent audio sequence counter so video frame updates never re-trigger or clobber audio chunks.
  */
-export async function pushCallMediaRelayPacket(params: {
+export async function pushCallAudioRelayChunk(params: {
   callId: string;
   role: 'caller' | 'receiver';
-  videoFrame?: string;
-  audioChunk?: string;
-  seq: number;
+  audioChunk: string;
+  audioSeq: number;
 }): Promise<void> {
-  if (!params.callId) return;
+  if (!params.callId || !params.audioChunk) return;
   const callRef = doc(db, 'calls', params.callId);
-  const payload: Record<string, unknown> = {
-    updatedAt: serverTimestamp(),
-  };
-
-  if (params.role === 'caller') {
-    payload.callerRelaySeq = params.seq;
-    if (params.videoFrame !== undefined) {
-      payload.callerVideoFrame = params.videoFrame;
-    }
-    if (params.audioChunk !== undefined) {
-      payload.callerAudioChunk = params.audioChunk;
-    }
-  } else {
-    payload.calleeRelaySeq = params.seq;
-    if (params.videoFrame !== undefined) {
-      payload.calleeVideoFrame = params.videoFrame;
-    }
-    if (params.audioChunk !== undefined) {
-      payload.calleeAudioChunk = params.audioChunk;
-    }
-  }
+  const payload: Record<string, unknown> =
+    params.role === 'caller'
+      ? {
+          callerAudioChunk: params.audioChunk,
+          callerAudioSeq: params.audioSeq,
+          callerRelaySeq: params.audioSeq,
+          updatedAt: serverTimestamp(),
+        }
+      : {
+          calleeAudioChunk: params.audioChunk,
+          calleeAudioSeq: params.audioSeq,
+          calleeRelaySeq: params.audioSeq,
+          updatedAt: serverTimestamp(),
+        };
 
   try {
     await updateDoc(callRef, payload);
   } catch {
-    // Non-fatal relay packet write
+    // Non-fatal audio relay packet write
+  }
+}
+
+/**
+ * Dedicated backpressure-controlled video frame relay push.
+ * Uses an independent video sequence counter so video updates never re-trigger audio playback.
+ */
+export async function pushCallVideoRelayFrame(params: {
+  callId: string;
+  role: 'caller' | 'receiver';
+  videoFrame: string;
+  videoSeq: number;
+}): Promise<void> {
+  if (!params.callId || !params.videoFrame) return;
+  const callRef = doc(db, 'calls', params.callId);
+  const payload: Record<string, unknown> =
+    params.role === 'caller'
+      ? {
+          callerVideoFrame: params.videoFrame,
+          callerVideoSeq: params.videoSeq,
+          updatedAt: serverTimestamp(),
+        }
+      : {
+          calleeVideoFrame: params.videoFrame,
+          calleeVideoSeq: params.videoSeq,
+          updatedAt: serverTimestamp(),
+        };
+
+  try {
+    await updateDoc(callRef, payload);
+  } catch {
+    // Non-fatal video relay packet write
   }
 }
 

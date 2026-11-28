@@ -15,6 +15,8 @@ import {
   Mic,
   AlertCircle,
   File as FileIcon,
+  Film,
+  Plus,
 } from 'lucide-react';
 import {
   validateAttachmentFile,
@@ -47,6 +49,7 @@ interface MessageComposerProps {
 }
 
 const MAX_ATTACHMENTS_PER_MESSAGE = 5;
+const MAX_STAGED_FILES = 15;
 
 export function MessageComposer({
   conversationId,
@@ -74,6 +77,7 @@ export function MessageComposer({
   const docInputRef = React.useRef<HTMLInputElement>(null);
   const menuRef = React.useRef<HTMLDivElement>(null);
   const stagedFilesRef = React.useRef<StagedMediaFile[]>([]);
+  const stagedSeqRef = React.useRef<number>(0);
 
   React.useEffect(() => {
     if (!showAttachmentMenu) return;
@@ -124,16 +128,16 @@ export function MessageComposer({
 
     const remainingSlots = Math.max(
       0,
-      MAX_ATTACHMENTS_PER_MESSAGE - stagedFilesRef.current.length
+      MAX_STAGED_FILES - stagedFilesRef.current.length
     );
     if (remainingSlots === 0) {
-      toast.error(`You can attach up to ${MAX_ATTACHMENTS_PER_MESSAGE} files per message.`);
+      toast.error(`You can stage up to ${MAX_STAGED_FILES} photos, videos, or files at once.`);
       return;
     }
 
     const filesToProcess = incomingFiles.slice(0, remainingSlots);
     if (incomingFiles.length > remainingSlots) {
-      toast.info(`Attached first ${remainingSlots} file(s) (max ${MAX_ATTACHMENTS_PER_MESSAGE} per message).`);
+      toast.info(`Attached first ${remainingSlots} file(s) (max ${MAX_STAGED_FILES} at once).`);
     }
 
     const newStaged: StagedMediaFile[] = [];
@@ -146,16 +150,17 @@ export function MessageComposer({
       }
 
       let previewUrl: string | undefined;
-      if (validation.category === 'image') {
+      if (validation.category === 'image' || validation.category === 'video') {
         previewUrl = URL.createObjectURL(file);
       }
 
+      stagedSeqRef.current += 1;
       newStaged.push({
-        id: `staged_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        id: `staged_${Date.now()}_${stagedSeqRef.current}`,
         file,
         previewUrl,
         type: validation.category,
-        name: file.name || `photo_${Date.now()}.png`,
+        name: file.name || `media_${Date.now()}`,
         size: file.size,
       });
     });
@@ -185,8 +190,8 @@ export function MessageComposer({
   };
 
   const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
-    const clipboardFiles = Array.from(e.clipboardData?.files || []).filter((file) =>
-      file.type.startsWith('image/')
+    const clipboardFiles = Array.from(e.clipboardData?.files || []).filter(
+      (file) => file.type.startsWith('image/') || file.type.startsWith('video/')
     );
     if (clipboardFiles.length > 0) {
       e.preventDefault();
@@ -201,6 +206,15 @@ export function MessageComposer({
         URL.revokeObjectURL(target.previewUrl);
       }
       return prev.filter((f) => f.id !== id);
+    });
+  };
+
+  const handleClearAllStagedFiles = () => {
+    setStagedFiles((prev) => {
+      prev.forEach((f) => {
+        if (f.previewUrl) URL.revokeObjectURL(f.previewUrl);
+      });
+      return [];
     });
   };
 
@@ -247,11 +261,23 @@ export function MessageComposer({
       const uploadedPayloads: NewAttachmentPayload[] = [];
 
       if (hasAttachments) {
-        for (let i = 0; i < stagedFiles.length; i++) {
+        const totalFiles = stagedFiles.length;
+        for (let i = 0; i < totalFiles; i++) {
           const staged = stagedFiles[i];
-          setUploadProgress(Math.round(((i + 1) / stagedFiles.length) * 100));
+          const basePct = Math.round((i / totalFiles) * 100);
+          setUploadProgress(Math.max(5, basePct));
 
-          const res = await uploadAttachmentToStorage(conversationId, staged.file);
+          const res = await uploadAttachmentToStorage(
+            conversationId,
+            staged.file,
+            (filePct) => {
+              const overall = Math.min(
+                99,
+                Math.round(((i + filePct / 100) / totalFiles) * 100)
+              );
+              setUploadProgress(overall);
+            }
+          );
           if (res.error || !res.payload) {
             const err = res.error || `Failed to upload ${staged.name}`;
             toast.error(err);
@@ -264,13 +290,56 @@ export function MessageComposer({
         }
       }
 
-      const result = await onSendMessage(
-        trimmed || null,
-        replyingTo?.id || null,
-        uploadedPayloads.length > 0 ? uploadedPayloads : undefined
-      );
+      // Deliver in batches of up to MAX_ATTACHMENTS_PER_MESSAGE (5) and safe Firestore inline payload bounds
+      const MAX_BATCH_INLINE_CHARS = 680_000;
+      const batches: NewAttachmentPayload[][] = [];
+      if (uploadedPayloads.length > 0) {
+        let currentBatch: NewAttachmentPayload[] = [];
+        let currentBatchInlineChars = 0;
 
-      if (result.success) {
+        for (const item of uploadedPayloads) {
+          const itemInlineLen = item.inlineData?.length || 0;
+          const exceedsCount = currentBatch.length >= MAX_ATTACHMENTS_PER_MESSAGE;
+          const exceedsInlineBytes =
+            currentBatch.length > 0 &&
+            currentBatchInlineChars + itemInlineLen > MAX_BATCH_INLINE_CHARS;
+
+          if (exceedsCount || exceedsInlineBytes) {
+            batches.push(currentBatch);
+            currentBatch = [];
+            currentBatchInlineChars = 0;
+          }
+          currentBatch.push(item);
+          currentBatchInlineChars += itemInlineLen;
+        }
+        if (currentBatch.length > 0) {
+          batches.push(currentBatch);
+        }
+      }
+
+      let finalResult: { success: boolean; error?: string } = { success: true };
+      if (batches.length <= 1) {
+        finalResult = await onSendMessage(
+          trimmed || null,
+          replyingTo?.id || null,
+          batches[0]
+        );
+      } else {
+        for (let bIdx = 0; bIdx < batches.length; bIdx++) {
+          const isFirstBatch = bIdx === 0;
+          const res = await onSendMessage(
+            isFirstBatch ? trimmed || null : null,
+            isFirstBatch ? replyingTo?.id || null : null,
+            batches[bIdx]
+          );
+          if (!res.success) {
+            finalResult = res;
+            break;
+          }
+        }
+      }
+
+      if (finalResult.success) {
         onStopTyping?.();
         setContent('');
         stagedFiles.forEach((f) => {
@@ -283,8 +352,8 @@ export function MessageComposer({
           textareaRef.current.focus();
         }
       } else {
-        setUploadError(result.error || 'Failed to send message.');
-        toast.error(result.error || 'Failed to send message.');
+        setUploadError(finalResult.error || 'Failed to send message.');
+        toast.error(finalResult.error || 'Failed to send message.');
       }
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Error sending message.';
@@ -341,11 +410,11 @@ export function MessageComposer({
 
   return (
     <div className="relative bg-[#16151E] px-3.5 py-3 border-t border-white/6">
-      {/* Hidden File Inputs */}
+      {/* Hidden File Inputs (Multi-Select Images & Videos Enabled) */}
       <input
         ref={photoOnlyInputRef}
         type="file"
-        accept="image/jpeg,image/png,image/webp,image/gif,image/avif"
+        accept="image/*,video/*"
         multiple
         className="hidden"
         onChange={handleFileSelection}
@@ -353,7 +422,7 @@ export function MessageComposer({
       <input
         ref={imageInputRef}
         type="file"
-        accept="image/jpeg,image/png,image/webp,image/gif,image/avif,video/mp4,video/webm"
+        accept="image/*,video/*"
         multiple
         className="hidden"
         onChange={handleFileSelection}
@@ -414,75 +483,138 @@ export function MessageComposer({
         </div>
       )}
 
-      {/* Staged Attachments Preview Bar */}
+      {/* Staged Attachments Preview Bar (Multiple Images, Videos & Files) */}
       {stagedFiles.length > 0 && (
-        <div className="mb-2.5 flex items-center gap-2 overflow-x-auto py-1">
-          {stagedFiles.map((staged) =>
-            staged.previewUrl ? (
-              <div
-                key={staged.id}
-                className="relative group shrink-0 overflow-hidden rounded-xl border border-white/15 bg-[#252334] shadow-sm"
+        <div className="mb-2.5 rounded-2xl border border-white/10 bg-[#201E2E] px-2.5 py-2">
+          <div className="mb-1.5 flex items-center justify-between text-[0.6875rem] text-[#C5C0DC]">
+            <span className="font-semibold">
+              {stagedFiles.length} {stagedFiles.length === 1 ? 'item' : 'items'} ready to send
+            </span>
+            {stagedFiles.length > 1 && !isSubmitting && (
+              <button
+                type="button"
+                onClick={handleClearAllStagedFiles}
+                className="text-[0.6875rem] font-medium text-red-300 hover:text-red-200 cursor-pointer"
               >
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={staged.previewUrl}
-                  alt={staged.name}
-                  className="h-16 w-16 object-cover"
-                />
-                <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 via-black/40 to-transparent px-1.5 py-0.5">
-                  <span className="block truncate text-[9px] font-mono text-white/90 tabular-nums">
-                    {formatFileSize(staged.size)}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => handleRemoveStagedFile(staged.id)}
-                  disabled={isSubmitting}
-                  className="absolute top-1 right-1 flex h-5 w-5 items-center justify-center rounded-full bg-black/70 text-white hover:bg-red-500 transition-colors"
-                  title="Remove image"
-                  aria-label={`Remove ${staged.name}`}
+                Clear all
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 overflow-x-auto py-0.5">
+            {stagedFiles.map((staged) =>
+              staged.previewUrl && staged.type === 'video' ? (
+                <div
+                  key={staged.id}
+                  className="relative group shrink-0 overflow-hidden rounded-xl border border-[#A855F7]/40 bg-[#141220] shadow-sm"
                 >
-                  <X className="h-3 w-3" />
-                </button>
-              </div>
-            ) : (
-              <div
-                key={staged.id}
-                className="relative group shrink-0 flex items-center gap-2 p-1.5 rounded-xl border border-white/12 bg-[#252334] text-xs text-white max-w-[210px]"
+                  <video
+                    src={staged.previewUrl}
+                    muted
+                    playsInline
+                    preload="metadata"
+                    className="h-16 w-16 object-cover"
+                  />
+                  <div className="pointer-events-none absolute top-1 left-1 flex items-center gap-0.5 rounded bg-black/75 px-1 py-0.5 text-[0.5625rem] font-bold text-[#D9F99D]">
+                    <Film className="h-2.5 w-2.5" />
+                    <span>VID</span>
+                  </div>
+                  <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 via-black/45 to-transparent px-1.5 py-0.5">
+                    <span className="block truncate text-[0.5625rem] font-mono text-white/90 tabular-nums">
+                      {formatFileSize(staged.size)}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveStagedFile(staged.id)}
+                    disabled={isSubmitting}
+                    className="absolute top-1 right-1 flex h-5 w-5 items-center justify-center rounded-full bg-black/75 text-white hover:bg-red-500 transition-colors cursor-pointer"
+                    title="Remove video"
+                    aria-label={`Remove ${staged.name}`}
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              ) : staged.previewUrl ? (
+                <div
+                  key={staged.id}
+                  className="relative group shrink-0 overflow-hidden rounded-xl border border-white/15 bg-[#252334] shadow-sm"
+                >
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={staged.previewUrl}
+                    alt={staged.name}
+                    className="h-16 w-16 object-cover"
+                  />
+                  <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 via-black/40 to-transparent px-1.5 py-0.5">
+                    <span className="block truncate text-[0.5625rem] font-mono text-white/90 tabular-nums">
+                      {formatFileSize(staged.size)}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveStagedFile(staged.id)}
+                    disabled={isSubmitting}
+                    className="absolute top-1 right-1 flex h-5 w-5 items-center justify-center rounded-full bg-black/70 text-white hover:bg-red-500 transition-colors cursor-pointer"
+                    title="Remove image"
+                    aria-label={`Remove ${staged.name}`}
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              ) : (
+                <div
+                  key={staged.id}
+                  className="relative group shrink-0 flex items-center gap-2 p-1.5 rounded-xl border border-white/12 bg-[#252334] text-xs text-white max-w-[210px]"
+                >
+                  <div className="h-10 w-10 rounded-lg bg-white/8 flex items-center justify-center shrink-0">
+                    <FileIcon className="h-4 w-4 text-[#C5BAFF]" />
+                  </div>
+
+                  <div className="flex flex-col min-w-0 pr-5">
+                    <span className="font-medium text-[11px] truncate text-white" title={staged.name}>
+                      {staged.name}
+                    </span>
+                    <span className="text-[10px] text-[#A29DBB] font-mono tabular-nums">
+                      {formatFileSize(staged.size)}
+                    </span>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveStagedFile(staged.id)}
+                    disabled={isSubmitting}
+                    className="absolute top-1 right-1 flex h-5 w-5 items-center justify-center rounded-full bg-black/50 text-white/80 hover:bg-red-500 hover:text-white transition-colors cursor-pointer"
+                    title="Remove attachment"
+                    aria-label={`Remove ${staged.name}`}
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              )
+            )}
+
+            {/* Quick "+ Add More" tile when under MAX_STAGED_FILES */}
+            {stagedFiles.length < MAX_STAGED_FILES && !isSubmitting && (
+              <button
+                type="button"
+                onClick={() => imageInputRef.current?.click()}
+                className="flex h-16 w-14 shrink-0 flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-white/20 bg-white/5 text-[#C5C0DC] hover:border-[#D9F99D]/60 hover:bg-white/10 hover:text-[#D9F99D] transition-colors cursor-pointer"
+                title="Add more photos or videos"
+                aria-label="Add more photos or videos"
               >
-                <div className="h-10 w-10 rounded-lg bg-white/8 flex items-center justify-center shrink-0">
-                  <FileIcon className="h-4 w-4 text-[#C5BAFF]" />
-                </div>
+                <Plus className="h-4 w-4" />
+                <span className="text-[0.5625rem] font-semibold">Add</span>
+              </button>
+            )}
 
-                <div className="flex flex-col min-w-0 pr-5">
-                  <span className="font-medium text-[11px] truncate text-white" title={staged.name}>
-                    {staged.name}
-                  </span>
-                  <span className="text-[10px] text-[#A29DBB] font-mono tabular-nums">
-                    {formatFileSize(staged.size)}
-                  </span>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => handleRemoveStagedFile(staged.id)}
-                  disabled={isSubmitting}
-                  className="absolute top-1 right-1 flex h-5 w-5 items-center justify-center rounded-full bg-black/50 text-white/80 hover:bg-red-500 hover:text-white transition-colors"
-                  title="Remove attachment"
-                  aria-label={`Remove ${staged.name}`}
-                >
-                  <X className="h-3 w-3" />
-                </button>
+            {uploadProgress !== null && (
+              <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#D9F99D]/15 text-[#D9F99D] text-xs font-medium shrink-0">
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                <span className="font-mono tabular-nums">Uploading {uploadProgress}%</span>
               </div>
-            )
-          )}
-
-          {uploadProgress !== null && (
-            <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#D9F99D]/15 text-[#D9F99D] text-xs font-medium shrink-0">
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              <span className="font-mono tabular-nums">Uploading {uploadProgress}%</span>
-            </div>
-          )}
+            )}
+          </div>
         </div>
       )}
 
@@ -506,7 +638,7 @@ export function MessageComposer({
               type="button"
               onClick={() => setShowAttachmentMenu((prev) => !prev)}
               disabled={disabled || isSubmitting}
-              className={`flex h-8 w-8 items-center justify-center rounded-full shrink-0 transition-colors ${
+              className={`flex h-8 w-8 items-center justify-center rounded-full shrink-0 transition-colors cursor-pointer ${
                 showAttachmentMenu || stagedFiles.length > 0
                   ? 'bg-[#D9F99D]/20 text-[#D9F99D]'
                   : 'text-[#ABA6C4] hover:bg-white/10 hover:text-white'
@@ -522,7 +654,7 @@ export function MessageComposer({
                 <button
                   type="button"
                   onClick={() => imageInputRef.current?.click()}
-                  className="flex items-center gap-2.5 w-full px-3 py-2 rounded-xl text-xs font-medium text-white hover:bg-white/10 transition-colors text-left"
+                  className="flex items-center gap-2.5 w-full px-3 py-2 rounded-xl text-xs font-medium text-white hover:bg-white/10 transition-colors text-left cursor-pointer"
                 >
                   <div className="flex h-6 w-6 items-center justify-center rounded-lg bg-[#D9F99D]/15 text-[#D9F99D]">
                     <ImageIcon className="h-3.5 w-3.5" />
@@ -533,7 +665,7 @@ export function MessageComposer({
                 <button
                   type="button"
                   onClick={() => docInputRef.current?.click()}
-                  className="flex items-center gap-2.5 w-full px-3 py-2 rounded-xl text-xs font-medium text-white hover:bg-white/10 transition-colors text-left"
+                  className="flex items-center gap-2.5 w-full px-3 py-2 rounded-xl text-xs font-medium text-white hover:bg-white/10 transition-colors text-left cursor-pointer"
                 >
                   <div className="flex h-6 w-6 items-center justify-center rounded-lg bg-[#93C5FD]/15 text-[#93C5FD]">
                     <FileText className="h-3.5 w-3.5" />
@@ -549,7 +681,7 @@ export function MessageComposer({
                       setIsRecordingVoice(true);
                       onTyping?.();
                     }}
-                    className="flex items-center gap-2.5 w-full px-3 py-2 rounded-xl text-xs font-medium text-white hover:bg-white/10 transition-colors text-left"
+                    className="flex items-center gap-2.5 w-full px-3 py-2 rounded-xl text-xs font-medium text-white hover:bg-white/10 transition-colors text-left cursor-pointer"
                   >
                     <div className="flex h-6 w-6 items-center justify-center rounded-lg bg-[#F9A8D4]/15 text-[#F9A8D4]">
                       <Mic className="h-3.5 w-3.5" />
@@ -561,14 +693,14 @@ export function MessageComposer({
             )}
           </div>
 
-          {/* Direct One-Click Image Sharing Trigger */}
+          {/* Direct One-Click Multi-Image & Multi-Video Sharing Trigger */}
           <button
             type="button"
             onClick={() => photoOnlyInputRef.current?.click()}
             disabled={disabled || isSubmitting}
-            className="flex h-8 w-8 items-center justify-center rounded-full shrink-0 text-[#ABA6C4] hover:bg-white/10 hover:text-[#D9F99D] transition-colors disabled:opacity-50"
-            title="Share image (or drag & paste)"
-            aria-label="Share image"
+            className="flex h-8 w-8 items-center justify-center rounded-full shrink-0 text-[#ABA6C4] hover:bg-white/10 hover:text-[#D9F99D] transition-colors disabled:opacity-50 cursor-pointer"
+            title="Select multiple photos & videos (or drag & paste)"
+            aria-label="Select multiple photos & videos"
           >
             <ImageIcon className="h-4 w-4" />
           </button>

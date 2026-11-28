@@ -25,6 +25,7 @@ import {
   OnlineCallModal,
   type OnlineCallMode,
 } from '@/components/chat/call/online-call-modal';
+import { unlockCallAudioOutput } from '@/lib/services/call-service';
 import type { ConversationSummary, ExtendedMessage } from '@/types/chat.types';
 import {
   Lock,
@@ -720,7 +721,10 @@ export function ActiveConversationView({
               type="button"
               whileHover={{ scale: 1.08 }}
               whileTap={{ scale: 0.91 }}
-              onClick={() => setActiveCallMode('audio')}
+              onClick={() => {
+                unlockCallAudioOutput();
+                setActiveCallMode('audio');
+              }}
               className="flex h-[2rem] w-[2rem] items-center justify-center rounded-full bg-[#252336] text-white transition-colors hover:bg-[#A855F7] hover:shadow-[0_0_12px_rgba(168,85,247,0.65)] dark:bg-[#191727] dark:hover:bg-[#A855F7] cursor-pointer"
               title={`Start encrypted voice call with ${displayName}`}
               aria-label="Start encrypted voice call"
@@ -733,7 +737,10 @@ export function ActiveConversationView({
               type="button"
               whileHover={{ scale: 1.08 }}
               whileTap={{ scale: 0.91 }}
-              onClick={() => setActiveCallMode('video')}
+              onClick={() => {
+                unlockCallAudioOutput();
+                setActiveCallMode('video');
+              }}
               className="flex h-[2rem] w-[2rem] items-center justify-center rounded-full bg-[#252336] text-white transition-colors hover:bg-[#A855F7] hover:shadow-[0_0_12px_rgba(168,85,247,0.65)] dark:bg-[#191727] dark:hover:bg-[#A855F7] cursor-pointer"
               title={`Start encrypted video call with ${displayName}`}
               aria-label="Start encrypted video call"

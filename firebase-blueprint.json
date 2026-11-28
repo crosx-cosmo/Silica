@@ -67,7 +67,7 @@
         },
         "avatarUrl": {
           "type": "string",
-          "maxLength": 1000
+          "maxLength": 150000
         },
         "bio": {
           "type": "string",
@@ -165,7 +165,7 @@
         },
         "avatarUrl": {
           "type": "string",
-          "maxLength": 1000,
+          "maxLength": 150000,
           "description": "Optional group avatar URL."
         },
         "adminIds": {
@@ -655,6 +655,18 @@
           "type": "number"
         },
         "calleeRelaySeq": {
+          "type": "number"
+        },
+        "callerVideoSeq": {
+          "type": "number"
+        },
+        "calleeVideoSeq": {
+          "type": "number"
+        },
+        "callerAudioSeq": {
+          "type": "number"
+        },
+        "calleeAudioSeq": {
           "type": "number"
         },
         "createdAt": {
