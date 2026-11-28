@@ -133,6 +133,7 @@ export interface StoryItem {
   signed_url?: string | null;
   inline_data?: string | null;
   duration_seconds?: number;
+  view_count?: number;
   created_at: string;
   expires_at: string;
   has_viewed: boolean;
@@ -146,6 +147,7 @@ export interface StoryGroup {
   stories: StoryItem[];
   has_unseen: boolean;
   latest_at: string;
+  total_views?: number;
 }
 
 export interface StoryViewerEntry {
@@ -153,5 +155,16 @@ export interface StoryViewerEntry {
   viewer_name: string;
   viewer_avatar_url: string;
   viewed_at: string;
+  reaction_emoji?: string | null;
 }
+
+export interface EphemeralStoryReactionPayload {
+  emoji: string;
+  storyId: string;
+  storyAuthorId: string;
+  mediaType: 'text' | 'image' | 'video';
+  storyExcerpt: string;
+  expiresAt: string;
+}
+
 

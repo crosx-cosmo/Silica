@@ -144,12 +144,30 @@ export function AuthContainer() {
   const handleVerifyCheck = async () => {
     setError(null);
     setIsCheckingVerify(true);
-    const res = await checkEmailVerification();
+    const res = await checkEmailVerification({ silent: false });
     setIsCheckingVerify(false);
     if (!res.verified && res.error) {
       setError(res.error);
     }
   };
+
+  // Automatically poll Firebase Auth every 3.5s while waiting on email verification
+  React.useEffect(() => {
+    if (!needsEmailVerification) return;
+    const pollTimer = window.setInterval(() => {
+      void checkEmailVerification({ silent: true });
+    }, 3500);
+    const onFocus = () => {
+      void checkEmailVerification({ silent: true });
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onFocus);
+    return () => {
+      window.clearInterval(pollTimer);
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onFocus);
+    };
+  }, [needsEmailVerification, checkEmailVerification]);
 
   const handleResend = async () => {
     setError(null);
@@ -163,7 +181,7 @@ export function AuthContainer() {
 
   const cardHeader = needsEmailVerification
     ? {
-        title: 'Verify Your Email',
+        title: 'Waiting for Email Verification',
         description: 'Confirm your email address to unlock your private Silica workspace.',
       }
     : mode === 'signup'
@@ -194,17 +212,25 @@ export function AuthContainer() {
         {needsEmailVerification ? (
           <div className="space-y-4">
             <div className="rounded-2xl border border-[#E5E0FA] bg-[#F7F5FF] p-4 text-center dark:border-[#2E294A] dark:bg-[#1E1C2F]">
-              <div className="mx-auto mb-2.5 flex h-10 w-10 items-center justify-center rounded-xl bg-[#7A68F0]/15 text-[#6D5CE7] dark:text-[#C5BAFF]">
+              <div className="mx-auto mb-2.5 flex h-11 w-11 items-center justify-center rounded-2xl bg-[#7A68F0]/15 text-[#6D5CE7] dark:text-[#C5BAFF] relative">
                 <Mail className="h-5 w-5" />
+                <span className="absolute -right-1 -top-1 flex h-3.5 w-3.5">
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#6D5CE7] opacity-75" />
+                  <span className="relative inline-flex h-3.5 w-3.5 rounded-full bg-[#6D5CE7] dark:bg-[#D9F99D]" />
+                </span>
               </div>
               <p className="text-xs font-semibold text-[#1D1B2B] dark:text-white">
-                Verification link sent to
+                Verification confirmation link sent to
               </p>
               <p className="mt-0.5 text-xs font-mono text-[#6D5CE7] dark:text-[#C5BAFF] break-all">
                 {user?.email}
               </p>
+              <div className="mt-2.5 inline-flex items-center gap-1.5 rounded-full bg-[#6D5CE7]/10 px-3 py-1 text-[10.5px] font-semibold text-[#5B4AD1] dark:bg-[#7A68F0]/20 dark:text-[#D9F99D]">
+                <Loader2 className="h-3 w-3 animate-spin" />
+                <span>Waiting for email verification to complete...</span>
+              </div>
               <p className="mt-2 text-[11px] leading-relaxed text-[#6E698A] dark:text-[#9D98B5]">
-                Click the verification link in your email (check spam if needed), then tap the button below to continue.
+                Open your email inbox (or spam folder) and click the verification link. This page will automatically detect confirmation and sign you in!
               </p>
             </div>
 

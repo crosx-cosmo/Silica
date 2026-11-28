@@ -39,6 +39,7 @@ import {
   getCachedDecryptedText,
   isE2eePayload,
 } from '@/lib/crypto/e2ee-service';
+import { parseEphemeralStoryReactionContent } from '@/lib/services/story-service';
 
 export { firestoreTimestampToIso };
 export const MAX_MESSAGE_LENGTH = 2800;
@@ -349,8 +350,10 @@ export async function sendMessage(
       updatedAt: serverTimestamp(),
     });
 
-    const rawPreviewText =
-      trimmed || buildAttachmentPreviewLabel(resolvedType, normalizedAttachments[0]?.fileName);
+    const parsedStoryReaction = parseEphemeralStoryReactionContent(trimmed);
+    const rawPreviewText = parsedStoryReaction
+      ? `Reacted ${parsedStoryReaction.payload.emoji} to story`
+      : trimmed || buildAttachmentPreviewLabel(resolvedType, normalizedAttachments[0]?.fileName);
     const persistedPreviewText =
       shouldEncrypt && rawPreviewText
         ? await encryptPreviewBounded(rawPreviewText, conversationId, 240)

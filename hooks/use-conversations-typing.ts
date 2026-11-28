@@ -30,11 +30,11 @@ export function useConversationsTyping(
   const timersByConvRef = React.useRef<Map<string, number>>(new Map());
   const unsubsByConvRef = React.useRef<Map<string, () => void>>(new Map());
 
-  // Build stable primitive key of top 25 conversation IDs to subscribe to
+  // Build stable primitive key of top 8 recent conversation IDs to subscribe to
   const conversationIdsKey = React.useMemo(() => {
     if (!currentUserId || conversations.length === 0) return '';
     return conversations
-      .slice(0, 25)
+      .slice(0, 8)
       .map((c) => c.id)
       .join(',');
   }, [conversations, currentUserId]);

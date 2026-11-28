@@ -27,6 +27,7 @@ import {
   Loader2,
   Users,
   Lock,
+  Sparkles,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { toast } from 'sonner';
@@ -35,6 +36,7 @@ import {
   QuickReactionPicker,
   QUICK_REACTION_EMOJIS,
 } from '@/components/chat/emoji-reaction-picker';
+import { parseEphemeralStoryReactionContent } from '@/lib/services/story-service';
 
 /**
  * Highlights search query terms safely as React nodes without raw HTML injection.
@@ -508,6 +510,16 @@ function MessageBubbleComponent({
 
   const hasAttachments = Boolean(message.attachments && message.attachments.length > 0);
 
+  const ephemeralStoryReaction = React.useMemo(
+    () => parseEphemeralStoryReactionContent(message.content),
+    [message.content]
+  );
+
+  // Ephemeral story reaction events expire automatically when their 24h story window ends
+  if (ephemeralStoryReaction?.isExpired) {
+    return null;
+  }
+
   return (
     <div
       id={`msg-${message.id}`}
@@ -694,12 +706,37 @@ function MessageBubbleComponent({
                   isCurrentUser={isCurrentUser}
                 />
               )}
-              {message.content && (
-                <FormattedMessageText
-                  text={message.content}
-                  searchHighlight={searchHighlight}
-                  hasAttachments={hasAttachments}
-                />
+              {ephemeralStoryReaction ? (
+                <div className="flex items-center gap-3 rounded-xl border border-white/15 bg-black/20 px-3 py-2">
+                  <motion.div
+                    initial={{ scale: 0.6, rotate: -12 }}
+                    animate={{ scale: 1, rotate: 0 }}
+                    transition={{ type: 'spring', stiffness: 420, damping: 18 }}
+                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-white/12 text-2xl shadow-inner ring-1 ring-white/20"
+                  >
+                    {ephemeralStoryReaction.payload.emoji}
+                  </motion.div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <Sparkles className="h-3 w-3 text-[#D9F99D] shrink-0" />
+                      <span className="text-[11px] font-bold tracking-tight text-[#D9F99D]">
+                        Ephemeral Story Reaction · 24h
+                      </span>
+                    </div>
+                    <p className="mt-0.5 truncate text-[11.5px] font-medium text-white/90">
+                      {ephemeralStoryReaction.payload.storyExcerpt ||
+                        `${ephemeralStoryReaction.payload.mediaType.toUpperCase()} Story`}
+                    </p>
+                  </div>
+                </div>
+              ) : (
+                message.content && (
+                  <FormattedMessageText
+                    text={message.content}
+                    searchHighlight={searchHighlight}
+                    hasAttachments={hasAttachments}
+                  />
+                )
               )}
 
               {/* Bottom-Right Real-Time Visual Read Receipt (Single / Double Checkmarks) */}

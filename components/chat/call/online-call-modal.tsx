@@ -28,6 +28,7 @@ import {
   buildCallDocId,
   fetchCallSession,
   initiateOutgoingCallSession,
+  pushCallMediaRelayPacket,
   subscribeToCallSession,
   updateCallSessionStatus,
   type CallSessionDoc,
@@ -75,6 +76,8 @@ export function OnlineCallModal({
   const [isSpeakerOn, setIsSpeakerOn] = React.useState(true);
   const [isMinimized, setIsMinimized] = React.useState(false);
   const [hasRemoteVideo, setHasRemoteVideo] = React.useState(false);
+  const [relayRemoteVideoFrame, setRelayRemoteVideoFrame] = React.useState<string>('');
+  const [isRelayActive, setIsRelayActive] = React.useState(false);
   const [hasLocalVideo, setHasLocalVideo] = React.useState(false);
   const [elapsedSeconds, setElapsedSeconds] = React.useState(0);
   const [safetyEmojis, setSafetyEmojis] = React.useState<string[]>(['🔒', '⚡', '🛡️', '✨']);
@@ -88,13 +91,19 @@ export function OnlineCallModal({
 
   const localStreamRef = React.useRef<MediaStream | null>(null);
   const visualizerStreamRef = React.useRef<MediaStream | null>(null);
+  const relayAudioStreamRef = React.useRef<MediaStream | null>(null);
+  const relayMediaRecorderRef = React.useRef<MediaRecorder | null>(null);
   const remoteAudioStreamRef = React.useRef<MediaStream | null>(null);
   const remoteVideoStreamRef = React.useRef<MediaStream | null>(null);
   const screenStreamRef = React.useRef<MediaStream | null>(null);
   const peerConnectionRef = React.useRef<RTCPeerConnection | null>(null);
   const addedIceCandidatesRef = React.useRef<Set<string>>(new Set());
-  const pendingIceCandidatesRef = React.useRef<RTCIceCandidateInit[]>([]);
+  const pendingIceCandidatesRef = React.useRef<Array<{ raw: string; init: RTCIceCandidateInit }>>([]);
   const remoteDescSetRef = React.useRef<boolean>(false);
+  const settingRemoteDescRef = React.useRef<boolean>(false);
+  const localRelaySeqRef = React.useRef<number>(0);
+  const lastPlayedRemoteRelaySeqRef = React.useRef<number>(0);
+  const latestAudioChunkRef = React.useRef<string | undefined>(undefined);
 
   const audioCtxRef = React.useRef<AudioContext | null>(null);
   const analyserFrameRef = React.useRef<number | null>(null);
@@ -112,6 +121,9 @@ export function OnlineCallModal({
     incomingSession,
     title,
     isSpeakerOn,
+    isMicMuted,
+    isVideoEnabled,
+    isScreenSharing,
   });
 
   React.useEffect(() => {
@@ -123,8 +135,22 @@ export function OnlineCallModal({
       incomingSession,
       title,
       isSpeakerOn,
+      isMicMuted,
+      isVideoEnabled,
+      isScreenSharing,
     };
-  }, [onClose, currentUserName, currentUserAvatar, participantsKey, incomingSession, title, isSpeakerOn]);
+  }, [
+    onClose,
+    currentUserName,
+    currentUserAvatar,
+    participantsKey,
+    incomingSession,
+    title,
+    isSpeakerOn,
+    isMicMuted,
+    isVideoEnabled,
+    isScreenSharing,
+  ]);
 
   // Load E2EE verification emojis for call verification header
   React.useEffect(() => {
@@ -180,6 +206,20 @@ export function OnlineCallModal({
       audioCtxRef.current.close().catch(() => {});
       audioCtxRef.current = null;
     }
+    if (relayMediaRecorderRef.current) {
+      try {
+        if (relayMediaRecorderRef.current.state !== 'inactive') {
+          relayMediaRecorderRef.current.stop();
+        }
+      } catch {
+        // Ignore recorder stop error
+      }
+      relayMediaRecorderRef.current = null;
+    }
+    if (relayAudioStreamRef.current) {
+      relayAudioStreamRef.current.getTracks().forEach((t) => t.stop());
+      relayAudioStreamRef.current = null;
+    }
     if (visualizerStreamRef.current) {
       visualizerStreamRef.current.getTracks().forEach((t) => t.stop());
       visualizerStreamRef.current = null;
@@ -206,8 +246,10 @@ export function OnlineCallModal({
     remoteAudioStreamRef.current = null;
     remoteVideoStreamRef.current = null;
     remoteDescSetRef.current = false;
+    settingRemoteDescRef.current = false;
     addedIceCandidatesRef.current.clear();
     pendingIceCandidatesRef.current = [];
+    latestAudioChunkRef.current = undefined;
   }, []);
 
   const attachVoiceActivityMeter = React.useCallback((stream: MediaStream) => {
@@ -254,33 +296,13 @@ export function OnlineCallModal({
     let cancelled = false;
     closedByRemoteRef.current = false;
     elapsedRef.current = 0;
+    localRelaySeqRef.current = 0;
+    lastPlayedRemoteRelaySeqRef.current = 0;
 
     const meta = callMetaRef.current;
     const callId = meta.incomingSession?.callId || buildCallDocId(conversationId);
     activeCallIdRef.current = callId;
     let unsubscribeSignaling: (() => void) | null = null;
-
-    const waitForInitialIceGathering = (pc: RTCPeerConnection, timeoutMs = 850): Promise<void> => {
-      if (pc.iceGatheringState === 'complete') {
-        return Promise.resolve();
-      }
-      return new Promise<void>((resolve) => {
-        let done = false;
-        const finish = () => {
-          if (done) return;
-          done = true;
-          pc.removeEventListener('icegatheringstatechange', onStateChange);
-          resolve();
-        };
-        const onStateChange = () => {
-          if (pc.iceGatheringState === 'complete') {
-            finish();
-          }
-        };
-        pc.addEventListener('icegatheringstatechange', onStateChange);
-        window.setTimeout(finish, timeoutMs);
-      });
-    };
 
     const setupCall = async () => {
       await Promise.resolve();
@@ -290,6 +312,8 @@ export function OnlineCallModal({
       setIsVideoEnabled(mode === 'video');
       setIsScreenSharing(false);
       setHasRemoteVideo(false);
+      setRelayRemoteVideoFrame('');
+      setIsRelayActive(false);
       setHasLocalVideo(false);
       setElapsedSeconds(0);
 
@@ -360,7 +384,7 @@ export function OnlineCallModal({
       // 2. Initialize RTCPeerConnection with STUN + TURN servers
       const pc = new RTCPeerConnection({
         iceServers: RTC_ICE_SERVERS,
-        iceCandidatePoolSize: 4,
+        iceCandidatePoolSize: 8,
       });
       peerConnectionRef.current = pc;
 
@@ -453,7 +477,17 @@ export function OnlineCallModal({
         const state = pc.iceConnectionState;
         if (state === 'connected' || state === 'completed') {
           setCallState('connected');
+          setIsRelayActive(false);
           syncRemoteTracksToDom();
+        } else if (state === 'failed' || state === 'disconnected') {
+          setIsRelayActive(true);
+          try {
+            if (typeof pc.restartIce === 'function') {
+              pc.restartIce();
+            }
+          } catch {
+            // Ignore ICE restart error
+          }
         }
       };
 
@@ -497,12 +531,14 @@ export function OnlineCallModal({
       }
 
       const flushPendingIceCandidates = async () => {
-        if (!remoteDescSetRef.current) return;
+        if (!remoteDescSetRef.current || !pc.remoteDescription) return;
         const queued = [...pendingIceCandidatesRef.current];
         pendingIceCandidatesRef.current = [];
-        for (const cand of queued) {
+        for (const item of queued) {
+          if (addedIceCandidatesRef.current.has(item.raw)) continue;
           try {
-            await pc.addIceCandidate(new RTCIceCandidate(cand));
+            await pc.addIceCandidate(new RTCIceCandidate(item.init));
+            addedIceCandidatesRef.current.add(item.raw);
           } catch {
             // Ignore duplicate/stale ICE candidate
           }
@@ -512,16 +548,18 @@ export function OnlineCallModal({
       const applyRemoteCandidates = async (candidateJsonList: string[]) => {
         for (const rawJson of candidateJsonList) {
           if (!rawJson || addedIceCandidatesRef.current.has(rawJson)) continue;
-          addedIceCandidatesRef.current.add(rawJson);
           try {
             const parsed = JSON.parse(rawJson) as RTCIceCandidateInit;
-            if (remoteDescSetRef.current && pc.remoteDescription) {
+            if (remoteDescSetRef.current && pc.remoteDescription && !settingRemoteDescRef.current) {
               await pc.addIceCandidate(new RTCIceCandidate(parsed));
+              addedIceCandidatesRef.current.add(rawJson);
             } else {
-              pendingIceCandidatesRef.current.push(parsed);
+              if (!pendingIceCandidatesRef.current.some((p) => p.raw === rawJson)) {
+                pendingIceCandidatesRef.current.push({ raw: rawJson, init: parsed });
+              }
             }
           } catch {
-            // Ignore malformed candidate
+            // Re-queue candidate if remoteDescription is still transitioning
           }
         }
       };
@@ -549,8 +587,6 @@ export function OnlineCallModal({
         try {
           const offer = await pc.createOffer();
           await pc.setLocalDescription(offer);
-          // Wait up to 850ms so initial host + STUN candidates are embedded directly in localDescription SDP
-          await waitForInitialIceGathering(pc, 850);
 
           if (cancelled) return;
           const finalOffer = pc.localDescription || offer;
@@ -580,16 +616,17 @@ export function OnlineCallModal({
         const sessionDoc = fetchedSession || latestMeta.incomingSession;
         if (sessionDoc?.offerSdp) {
           try {
+            settingRemoteDescRef.current = true;
             const offerDesc = JSON.parse(sessionDoc.offerSdp) as RTCSessionDescriptionInit;
-            remoteDescSetRef.current = true;
             await pc.setRemoteDescription(new RTCSessionDescription(offerDesc));
+            remoteDescSetRef.current = true;
+            settingRemoteDescRef.current = false;
+
             await applyRemoteCandidates(sessionDoc.callerCandidates || []);
             await flushPendingIceCandidates();
 
             const answer = await pc.createAnswer();
             await pc.setLocalDescription(answer);
-            // Wait up to 850ms so initial host + STUN candidates are embedded directly in answer SDP
-            await waitForInitialIceGathering(pc, 850);
 
             if (cancelled) return;
             const finalAnswer = pc.localDescription || answer;
@@ -606,13 +643,14 @@ export function OnlineCallModal({
             setCallState('connected');
             syncRemoteTracksToDom();
           } catch (err) {
-            remoteDescSetRef.current = false;
+            remoteDescSetRef.current = Boolean(pc.remoteDescription);
+            settingRemoteDescRef.current = false;
             console.warn('Failed to answer WebRTC offer:', err);
           }
         }
       }
 
-      // 4. Subscribe to real-time call session updates in Firestore
+      // 4. Subscribe to real-time call session updates in Firestore (including Hybrid Media Relay packets)
       unsubscribeSignaling = subscribeToCallSession(callId, async (session) => {
         if (!session || cancelled) return;
 
@@ -633,24 +671,72 @@ export function OnlineCallModal({
           if (session.status === 'accepted') {
             setCallState('connected');
           }
-          if (session.answerSdp && !remoteDescSetRef.current && pc.signalingState !== 'closed') {
-            // Set guard synchronously BEFORE awaiting setRemoteDescription to prevent concurrent duplicate snapshot calls
-            remoteDescSetRef.current = true;
+          if (
+            session.answerSdp &&
+            !remoteDescSetRef.current &&
+            !settingRemoteDescRef.current &&
+            pc.signalingState !== 'closed'
+          ) {
+            settingRemoteDescRef.current = true;
             try {
               const answerDesc = JSON.parse(session.answerSdp) as RTCSessionDescriptionInit;
               await pc.setRemoteDescription(new RTCSessionDescription(answerDesc));
+              remoteDescSetRef.current = true;
+              settingRemoteDescRef.current = false;
               await flushPendingIceCandidates();
               syncRemoteTracksToDom();
             } catch {
               remoteDescSetRef.current = Boolean(pc.remoteDescription);
+              settingRemoteDescRef.current = false;
             }
           }
           if (session.calleeCandidates?.length > 0) {
             await applyRemoteCandidates(session.calleeCandidates);
+            await flushPendingIceCandidates();
           }
         } else {
           if (session.callerCandidates?.length > 0) {
             await applyRemoteCandidates(session.callerCandidates);
+            await flushPendingIceCandidates();
+          }
+        }
+
+        // 5. Consume incoming Hybrid Real-Time Media Relay packets (4G/5G CGNAT fallback)
+        const incomingVideoFrame =
+          role === 'caller' ? session.calleeVideoFrame : session.callerVideoFrame;
+        const incomingAudioChunk =
+          role === 'caller' ? session.calleeAudioChunk : session.callerAudioChunk;
+        const incomingRelaySeq =
+          role === 'caller' ? session.calleeRelaySeq : session.callerRelaySeq;
+
+        if (incomingVideoFrame && incomingVideoFrame.startsWith('data:image/')) {
+          setRelayRemoteVideoFrame(incomingVideoFrame);
+        }
+
+        if (
+          incomingRelaySeq > lastPlayedRemoteRelaySeqRef.current &&
+          incomingAudioChunk &&
+          incomingAudioChunk.startsWith('data:audio/') &&
+          callMetaRef.current.isSpeakerOn
+        ) {
+          lastPlayedRemoteRelaySeqRef.current = incomingRelaySeq;
+          const iceState = pc.iceConnectionState;
+          const isWebRtcAudioConnected =
+            (iceState === 'connected' || iceState === 'completed') &&
+            Boolean(
+              remoteAudioStreamRef.current
+                ?.getAudioTracks()
+                .some((t) => t.readyState === 'live' && !t.muted)
+            );
+          if (!isWebRtcAudioConnected) {
+            setIsRelayActive(true);
+            try {
+              const chunkAudio = new Audio(incomingAudioChunk);
+              chunkAudio.volume = 1.0;
+              chunkAudio.play().catch(() => {});
+            } catch {
+              // Ignore audio chunk decode error
+            }
           }
         }
       });
@@ -675,6 +761,148 @@ export function OnlineCallModal({
     attachVoiceActivityMeter,
     bindAndPlayMedia,
   ]);
+
+  // 6. Outgoing Hybrid Real-Time Media Relay Engine (Streams compressed camera frames & voice audio chunks when connected)
+  React.useEffect(() => {
+    if (!open || callState !== 'connected') return;
+
+    const callId = activeCallIdRef.current || buildCallDocId(conversationId);
+    const canvas = document.createElement('canvas');
+    canvas.width = 260;
+    canvas.height = 340;
+    const ctx = canvas.getContext('2d');
+
+    // Start low-bitrate voice chunk recorder on a cloned audio track so WebRTC mic track is untouched
+    const rawAudioTrack = localStreamRef.current?.getAudioTracks()[0];
+    let recorderTimer: number | null = null;
+
+    if (rawAudioTrack && typeof MediaRecorder !== 'undefined') {
+      try {
+        const clonedAudioStream = new MediaStream([rawAudioTrack.clone()]);
+        relayAudioStreamRef.current = clonedAudioStream;
+
+        const mimeCandidates = [
+          'audio/webm;codecs=opus',
+          'audio/webm',
+          'audio/mp4',
+          'audio/ogg;codecs=opus',
+        ];
+        const supportedMime =
+          mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m)) || '';
+
+        const startCycle = () => {
+          if (!relayAudioStreamRef.current || callMetaRef.current.isMicMuted) return;
+          try {
+            const rec = supportedMime
+              ? new MediaRecorder(relayAudioStreamRef.current, {
+                  mimeType: supportedMime,
+                  audioBitsPerSecond: 16000,
+                })
+              : new MediaRecorder(relayAudioStreamRef.current);
+            relayMediaRecorderRef.current = rec;
+            const chunks: BlobPart[] = [];
+            rec.ondataavailable = (ev) => {
+              if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+            };
+            rec.onstop = () => {
+              if (chunks.length === 0 || callMetaRef.current.isMicMuted) return;
+              const blob = new Blob(chunks, { type: rec.mimeType || 'audio/webm' });
+              if (blob.size > 45000) return;
+              const reader = new FileReader();
+              reader.onloadend = () => {
+                if (typeof reader.result === 'string' && reader.result.startsWith('data:audio/')) {
+                  latestAudioChunkRef.current = reader.result;
+                }
+              };
+              reader.readAsDataURL(blob);
+            };
+            rec.start();
+            window.setTimeout(() => {
+              try {
+                if (rec.state !== 'inactive') rec.stop();
+              } catch {
+                // Ignore stop error
+              }
+            }, 950);
+          } catch {
+            // Ignore recorder cycle error
+          }
+        };
+
+        startCycle();
+        recorderTimer = window.setInterval(startCycle, 1050);
+      } catch {
+        // Fallback when MediaRecorder is unavailable
+      }
+    }
+
+    // Push relay packets every 550ms whenever WebRTC ICE is not directly connected or video/audio needs relay
+    const relayInterval = window.setInterval(() => {
+      const pc = peerConnectionRef.current;
+      const iceState = pc?.iceConnectionState || 'new';
+      const isDirectWebRtcHealthy =
+        (iceState === 'connected' || iceState === 'completed') && hasRemoteVideo;
+
+      // Always relay if ICE is checking/disconnected/failed OR if remote video isn't established
+      if (isDirectWebRtcHealthy && (iceState === 'connected' || iceState === 'completed')) {
+        return;
+      }
+
+      let frameDataUrl: string | undefined = undefined;
+      const vidEl = localVideoRef.current;
+      const meta = callMetaRef.current;
+      if (
+        ctx &&
+        vidEl &&
+        (meta.isVideoEnabled || meta.isScreenSharing) &&
+        vidEl.readyState >= 2 &&
+        vidEl.videoWidth > 0 &&
+        vidEl.videoHeight > 0
+      ) {
+        try {
+          ctx.drawImage(vidEl, 0, 0, canvas.width, canvas.height);
+          frameDataUrl = canvas.toDataURL('image/jpeg', 0.42);
+        } catch {
+          // Ignore canvas capture error
+        }
+      }
+
+      const audioChunkToSend = meta.isMicMuted ? undefined : latestAudioChunkRef.current;
+      latestAudioChunkRef.current = undefined;
+
+      if (frameDataUrl || audioChunkToSend) {
+        localRelaySeqRef.current += 1;
+        void pushCallMediaRelayPacket({
+          callId,
+          role,
+          videoFrame: frameDataUrl,
+          audioChunk: audioChunkToSend,
+          seq: localRelaySeqRef.current,
+        });
+      }
+    }, 550);
+
+    return () => {
+      window.clearInterval(relayInterval);
+      if (recorderTimer !== null) {
+        window.clearInterval(recorderTimer);
+      }
+      if (relayMediaRecorderRef.current) {
+        try {
+          if (relayMediaRecorderRef.current.state !== 'inactive') {
+            relayMediaRecorderRef.current.stop();
+          }
+        } catch {
+          // Ignore
+        }
+        relayMediaRecorderRef.current = null;
+      }
+      if (relayAudioStreamRef.current) {
+        relayAudioStreamRef.current.getTracks().forEach((t) => t.stop());
+        relayAudioStreamRef.current = null;
+      }
+    };
+  }, [open, callState, conversationId, role, hasRemoteVideo]);
 
   // Keep media elements bound and playing whenever stream/layout state changes
   React.useEffect(() => {
@@ -852,6 +1080,7 @@ export function OnlineCallModal({
   if (!open) return null;
 
   const showLocalVideoFeed = (isVideoEnabled && hasLocalVideo) || isScreenSharing;
+  const hasAnyRemoteVideo = hasRemoteVideo || Boolean(relayRemoteVideoFrame);
 
   // Compact Picture-in-Picture Floating Bar when minimized
   if (isMinimized) {
@@ -919,10 +1148,10 @@ export function OnlineCallModal({
         <div className="pointer-events-none absolute -top-24 left-1/2 h-64 w-64 -translate-x-1/2 rounded-full bg-[#A855F7]/20 blur-3xl" />
         <div className="pointer-events-none absolute -bottom-24 right-10 h-56 w-56 rounded-full bg-[#6D5CE7]/15 blur-3xl" />
 
-        {/* Always-Mounted Remote Video Stage */}
+        {/* Always-Mounted Remote Video Stage (Native WebRTC Video + Hybrid Media Relay Frame Stage) */}
         <div
           className={`absolute inset-0 z-0 bg-[#0B0A14] transition-opacity duration-300 ${
-            hasRemoteVideo ? 'opacity-100' : 'opacity-0 pointer-events-none'
+            hasAnyRemoteVideo ? 'opacity-100' : 'opacity-0 pointer-events-none'
           }`}
         >
           <video
@@ -943,8 +1172,18 @@ export function OnlineCallModal({
                 setHasRemoteVideo(true);
               }
             }}
-            className="h-full w-full object-cover"
+            className={`h-full w-full object-cover ${
+              hasRemoteVideo ? 'opacity-100' : 'opacity-0 absolute inset-0'
+            }`}
           />
+          {!hasRemoteVideo && relayRemoteVideoFrame && (
+            /* eslint-disable-next-line @next/next/no-img-element */
+            <img
+              src={relayRemoteVideoFrame}
+              alt={`${title} live video`}
+              className="h-full w-full object-cover"
+            />
+          )}
           <div className="absolute inset-0 bg-gradient-to-b from-black/65 via-transparent to-black/80" />
         </div>
 
@@ -953,7 +1192,7 @@ export function OnlineCallModal({
           className={
             !showLocalVideoFeed
               ? 'opacity-0 pointer-events-none absolute h-1 w-1 overflow-hidden'
-              : hasRemoteVideo
+              : hasAnyRemoteVideo
               ? 'absolute bottom-24 right-5 z-20 h-32 w-24 sm:h-40 sm:w-28 overflow-hidden rounded-2xl border-2 border-[#A855F7]/70 bg-[#141222] shadow-2xl transition-all duration-300'
               : 'absolute inset-0 z-0 bg-[#0B0A14] transition-all duration-300'
           }
@@ -968,7 +1207,7 @@ export function OnlineCallModal({
             }}
             className={`h-full w-full object-cover ${isScreenSharing ? '' : 'scale-x-[-1]'}`}
           />
-          {!hasRemoteVideo && (
+          {!hasAnyRemoteVideo && (
             <div className="absolute inset-0 bg-gradient-to-b from-black/65 via-transparent to-black/80" />
           )}
         </div>
@@ -993,8 +1232,22 @@ export function OnlineCallModal({
 
           <div className="flex items-center gap-2">
             <div className="inline-flex items-center gap-1.5 rounded-full border border-[#A855F7]/40 bg-[#A855F7]/15 px-3 py-1 text-[11px] font-semibold text-[#E9D5FF] backdrop-blur-md">
-              <span className="h-2 w-2 rounded-full bg-[#A855F7] shadow-[0_0_8px_2px_rgba(168,85,247,0.95)] animate-pulse" />
-              <span>{isRecipientOnline ? 'Peer Online' : 'Ringing Device'}</span>
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  callState === 'connected'
+                    ? 'bg-[#D9F99D] shadow-[0_0_8px_2px_rgba(217,249,157,0.85)]'
+                    : 'bg-[#A855F7] shadow-[0_0_8px_2px_rgba(168,85,247,0.95)]'
+                } animate-pulse`}
+              />
+              <span>
+                {callState === 'connected'
+                  ? isRelayActive || Boolean(relayRemoteVideoFrame)
+                    ? 'Connected · Cloud Relay'
+                    : 'Call Connected'
+                  : isRecipientOnline
+                  ? 'Peer Online'
+                  : 'Ringing Device'}
+              </span>
             </div>
 
             <button
@@ -1052,7 +1305,7 @@ export function OnlineCallModal({
 
         {/* Center Stage: Avatar + Acoustic Ring Pulse + Status */}
         <div className="relative z-10 my-auto flex flex-col items-center text-center">
-          {!hasRemoteVideo && !showLocalVideoFeed && (
+          {!hasAnyRemoteVideo && !showLocalVideoFeed && (
             <div className="relative mb-5 flex items-center justify-center">
               {/* Animated Acoustic / Ringing Ripples */}
               <div

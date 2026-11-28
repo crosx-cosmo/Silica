@@ -23,16 +23,18 @@ import {
   MAX_VIDEO_STORY_DURATION_SECONDS,
   getStoryBackground,
   recordStoryView,
+  recordStoryReaction,
   fetchStoryViewers,
+  subscribeStoryViewers,
   deleteStory,
   formatStoryRelativeTime,
   formatStoryDurationBadge,
 } from '@/lib/services/story-service';
-import type { StoryGroup, StoryViewerEntry } from '@/types/chat.types';
+import type { StoryGroup, StoryItem, StoryViewerEntry } from '@/types/chat.types';
 import type { UserProfile } from '@/types/database.types';
 import { toast } from 'sonner';
 
-const QUICK_REACTIONS = ['❤️', '🔥', '😂', '😮', '👏'];
+const QUICK_REACTIONS = ['❤️', '🔥', '😂', '😮', '👏', '😍', '🎉', '💯'];
 const DEFAULT_STORY_DURATION_MS = 6000;
 const MAX_VIDEO_STORY_DURATION_MS = MAX_VIDEO_STORY_DURATION_SECONDS * 1000; // 5:00 minutes (300,000 ms)
 
@@ -43,6 +45,13 @@ interface StoryViewerModalProps {
   onClose: () => void;
   onAddStory: () => void;
   onReplyToStory: (authorId: string, replyText: string) => Promise<void>;
+  onReactToStory?: (story: StoryItem, emoji: string) => Promise<void>;
+}
+
+interface FloatingReactionBurst {
+  id: string;
+  emoji: string;
+  offsetX: number;
 }
 
 export function StoryViewerModal({
@@ -52,6 +61,7 @@ export function StoryViewerModal({
   onClose,
   onAddStory,
   onReplyToStory,
+  onReactToStory,
 }: StoryViewerModalProps) {
   const isOpen = initialGroupIndex !== null && storyGroups.length > 0;
 
@@ -89,6 +99,8 @@ export function StoryViewerModal({
   const [videoTotalSec, setVideoTotalSec] = React.useState(0);
   const [replyText, setReplyText] = React.useState('');
   const [isSendingReply, setIsSendingReply] = React.useState(false);
+  const [selectedReactionEmoji, setSelectedReactionEmoji] = React.useState<string | null>(null);
+  const [floatingBursts, setFloatingBursts] = React.useState<FloatingReactionBurst[]>([]);
   const [isDeleting, setIsDeleting] = React.useState(false);
   const [showViewers, setShowViewers] = React.useState(false);
   const [viewers, setViewers] = React.useState<StoryViewerEntry[]>([]);
@@ -103,6 +115,7 @@ export function StoryViewerModal({
       setVideoElapsedSec(0);
       setVideoTotalSec(0);
       setShowViewers(false);
+      setSelectedReactionEmoji(null);
     },
     [initialGroupIndex]
   );
@@ -147,6 +160,18 @@ export function StoryViewerModal({
       viewer: currentUserProfile,
     });
   }, [isOpen, currentStoryId, currentStoryAuthorId, currentUserProfile]);
+
+  // Real-time live subscription to viewer count & reactions for own stories
+  React.useEffect(() => {
+    if (!isOpen || !isOwnStory || !currentStoryId || !currentUserProfile) {
+      return;
+    }
+    const unsub = subscribeStoryViewers(currentStoryId, currentUserProfile.id, (liveViewers) => {
+      setViewers(liveViewers);
+      setIsLoadingViewers(false);
+    });
+    return () => unsub();
+  }, [isOpen, isOwnStory, currentStoryId, currentUserProfile]);
 
   const shouldPause = isPaused || showViewers || replyText.trim().length > 0 || isSendingReply;
 
@@ -226,7 +251,7 @@ export function StoryViewerModal({
     if (!currentStory || !currentUserProfile) return;
     const nextOpen = !showViewers;
     setShowViewers(nextOpen);
-    if (nextOpen) {
+    if (nextOpen && viewers.length === 0) {
       setIsLoadingViewers(true);
       const list = await fetchStoryViewers(currentStory.id, currentUserProfile.id);
       setViewers(list);
@@ -261,6 +286,48 @@ export function StoryViewerModal({
     setReplyText('');
   };
 
+  const burstSeqRef = React.useRef(0);
+
+  const handleQuickEmojiReaction = async (emoji: string) => {
+    if (!currentStory || !currentUserProfile || isSendingReply) return;
+    setSelectedReactionEmoji(emoji);
+
+    // Spawn 3 floating emoji particles
+    burstSeqRef.current += 1;
+    const baseId = `burst_${burstSeqRef.current}`;
+    const bursts: FloatingReactionBurst[] = [
+      { id: `${baseId}_0`, emoji, offsetX: -28 },
+      { id: `${baseId}_1`, emoji, offsetX: 0 },
+      { id: `${baseId}_2`, emoji, offsetX: 28 },
+    ];
+    setFloatingBursts((prev) => [...prev.slice(-9), ...bursts]);
+    window.setTimeout(() => {
+      setFloatingBursts((prev) =>
+        prev.filter((b) => !bursts.some((created) => created.id === b.id))
+      );
+    }, 1150);
+
+    // Record reaction on the story viewer receipt in Firestore
+    void recordStoryReaction({
+      storyId: currentStory.id,
+      storyAuthorId: currentStory.author_id,
+      viewer: currentUserProfile,
+      emoji,
+    });
+
+    // Store ephemeral story reaction event in the message database
+    setIsSendingReply(true);
+    try {
+      if (onReactToStory) {
+        await onReactToStory(currentStory, emoji);
+      } else {
+        await onReplyToStory(currentStory.author_id, emoji);
+      }
+    } finally {
+      setIsSendingReply(false);
+    }
+  };
+
   if (!isOpen || !activeGroup || !currentStory) return null;
 
   const bgConfig = getStoryBackground(currentStory.background_style);
@@ -269,6 +336,10 @@ export function StoryViewerModal({
     MAX_VIDEO_STORY_DURATION_SECONDS,
     Math.max(1, videoTotalSec || currentStory.duration_seconds || 30)
   );
+  const liveViewCount = isOwnStory
+    ? Math.max(viewers.length, currentStory.view_count ?? 0)
+    : currentStory.view_count ?? 0;
+  const reactionViewersCount = viewers.filter((v) => Boolean(v.reaction_emoji)).length;
 
   return (
     <AnimatePresence>
@@ -393,8 +464,14 @@ export function StoryViewerModal({
                 <p className="text-xs font-bold text-white truncate drop-shadow-xs">
                   {isOwnStory ? 'Your Story' : activeGroup.author_name}
                 </p>
-                <div className="flex items-center gap-1.5 text-[0.65rem] text-white/80 font-medium">
+                <div className="flex flex-wrap items-center gap-1.5 text-[0.65rem] text-white/80 font-medium">
                   <span>{formatStoryRelativeTime(currentStory.created_at)}</span>
+                  {isOwnStory && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-black/45 px-2 py-0.5 font-mono text-[0.625rem] text-white">
+                      <Eye className="h-2.5 w-2.5 text-[#D9F99D]" />
+                      {liveViewCount} {liveViewCount === 1 ? 'view' : 'views'}
+                    </span>
+                  )}
                   {isVideoStory && (
                     <span className="inline-flex items-center gap-1 rounded-full bg-black/45 px-2 py-0.5 font-mono text-[0.625rem] text-[#D9F99D]">
                       <Film className="h-2.5 w-2.5" />
@@ -508,19 +585,49 @@ export function StoryViewerModal({
                   {currentStory.text_content}
                 </div>
               )}
+
+            {/* Floating Emoji Burst Overlay */}
+            <div className="pointer-events-none absolute inset-x-0 bottom-8 z-30 flex items-center justify-center">
+              <AnimatePresence>
+                {floatingBursts.map((burst) => (
+                  <motion.span
+                    key={burst.id}
+                    initial={{ opacity: 0, y: 16, x: burst.offsetX, scale: 0.6 }}
+                    animate={{ opacity: [0, 1, 1, 0], y: -150, x: burst.offsetX * 1.4, scale: [0.8, 1.45, 1.2] }}
+                    exit={{ opacity: 0 }}
+                    transition={{ duration: 1.05, ease: 'easeOut' }}
+                    className="absolute text-4xl drop-shadow-lg"
+                  >
+                    {burst.emoji}
+                  </motion.span>
+                ))}
+              </AnimatePresence>
+            </div>
           </div>
 
-          {/* Bottom Bar: Viewers (Own Story) OR Quick Reactions + Reply (Contact Story) */}
+          {/* Bottom Bar: Viewers + View Count (Own Story) OR Quick Reactions + Reply (Contact Story) */}
           <div className="relative z-20 px-4 pb-4 pt-2">
             {isOwnStory ? (
               <div className="flex items-center justify-between gap-2">
                 <button
                   type="button"
                   onClick={handleToggleViewers}
-                  className="inline-flex items-center gap-2 rounded-full bg-black/50 px-3.5 py-2 text-xs font-semibold text-white hover:bg-black/70 backdrop-blur-sm transition-colors"
+                  className="inline-flex items-center gap-2 rounded-full bg-black/55 px-3.5 py-2 text-xs font-semibold text-white hover:bg-black/75 backdrop-blur-sm transition-colors ring-1 ring-white/15"
                 >
                   <Eye className="h-3.5 w-3.5 text-[#D9F99D]" />
-                  <span>{showViewers ? 'Hide Viewers' : 'Viewed by'}</span>
+                  <span>
+                    {showViewers ? 'Hide Viewers' : 'Viewed by'}{' '}
+                    <strong className="font-mono text-[#D9F99D]">({liveViewCount})</strong>
+                  </span>
+                  {reactionViewersCount > 0 && (
+                    <span className="ml-0.5 rounded-full bg-white/15 px-1.5 py-0.5 text-[0.65rem] font-bold text-white">
+                      {viewers
+                        .filter((v) => v.reaction_emoji)
+                        .slice(0, 3)
+                        .map((v) => v.reaction_emoji)
+                        .join('')}
+                    </span>
+                  )}
                 </button>
 
                 <button
@@ -537,20 +644,29 @@ export function StoryViewerModal({
               </div>
             ) : (
               <div className="space-y-2.5">
-                {/* Quick Emoji Reactions */}
-                <div className="flex items-center justify-center gap-2">
-                  {QUICK_REACTIONS.map((emoji) => (
-                    <button
-                      key={emoji}
-                      type="button"
-                      disabled={isSendingReply}
-                      onClick={() => void handleSendReply(emoji)}
-                      className="flex h-9 w-9 items-center justify-center rounded-full bg-black/45 text-lg hover:scale-115 hover:bg-black/65 backdrop-blur-xs transition-all active:scale-95"
-                      title={`React with ${emoji}`}
-                    >
-                      {emoji}
-                    </button>
-                  ))}
+                {/* Quick Emoji Reactions (Stored as Ephemeral Reaction Events in Message DB) */}
+                <div className="flex items-center justify-center gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar py-0.5">
+                  {QUICK_REACTIONS.map((emoji) => {
+                    const isSelected = selectedReactionEmoji === emoji;
+                    return (
+                      <motion.button
+                        key={emoji}
+                        type="button"
+                        whileHover={{ scale: 1.18, y: -2 }}
+                        whileTap={{ scale: 0.88 }}
+                        disabled={isSendingReply}
+                        onClick={() => void handleQuickEmojiReaction(emoji)}
+                        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-lg backdrop-blur-xs transition-colors ${
+                          isSelected
+                            ? 'bg-[#D9F99D]/30 ring-2 ring-[#D9F99D]'
+                            : 'bg-black/45 hover:bg-black/70 ring-1 ring-white/12'
+                        }`}
+                        title={`Send ephemeral ${emoji} story reaction`}
+                      >
+                        {emoji}
+                      </motion.button>
+                    );
+                  })}
                 </div>
 
                 {/* Direct Reply to Story -> DM */}
@@ -593,14 +709,19 @@ export function StoryViewerModal({
                 animate={{ y: 0 }}
                 exit={{ y: '100%' }}
                 transition={{ duration: 0.2 }}
-                className="absolute inset-x-0 bottom-0 z-30 flex max-h-[55%] flex-col rounded-t-3xl bg-[#1A182B]/96 p-4 text-white backdrop-blur-md border-t border-white/15"
+                className="absolute inset-x-0 bottom-0 z-30 flex max-h-[58%] flex-col rounded-t-3xl bg-[#1A182B]/96 p-4 text-white backdrop-blur-md border-t border-white/15"
               >
                 <div className="mb-3 flex items-center justify-between">
                   <div className="flex items-center gap-2">
                     <Eye className="h-4 w-4 text-[#D9F99D]" />
                     <span className="text-xs font-bold">
-                      Story Viewers ({viewers.length})
+                      Story Viewers ({liveViewCount})
                     </span>
+                    {reactionViewersCount > 0 && (
+                      <span className="rounded-full bg-[#D9F99D]/20 px-2 py-0.5 text-[0.65rem] font-semibold text-[#D9F99D]">
+                        {reactionViewersCount} reacted
+                      </span>
+                    )}
                   </div>
                   <button
                     type="button"
@@ -636,6 +757,14 @@ export function StoryViewerModal({
                           <span className="text-xs font-semibold truncate">
                             {viewer.viewer_name}
                           </span>
+                          {viewer.reaction_emoji && (
+                            <span
+                              className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-white/12 text-sm shadow-xs"
+                              title={`Reacted with ${viewer.reaction_emoji}`}
+                            >
+                              {viewer.reaction_emoji}
+                            </span>
+                          )}
                         </div>
                         <span className="text-[0.625rem] text-white/60 font-mono">
                           {formatStoryRelativeTime(viewer.viewed_at)}
@@ -665,3 +794,4 @@ export function StoryViewerModal({
     </AnimatePresence>
   );
 }
+

@@ -561,6 +561,11 @@
           "type": "string",
           "maxLength": 150000
         },
+        "reactionEmoji": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Optional quick emoji reaction recorded by the viewer on this story."
+        },
         "viewedAt": {
           "type": "string",
           "format": "date-time"
@@ -577,7 +582,7 @@
     },
     "CallSession": {
       "title": "CallSession",
-      "description": "Real-time WebRTC audio and video call signaling session between conversation participants.",
+      "description": "Real-time WebRTC audio and video call signaling session with hybrid media relay fallback between conversation participants.",
       "type": "object",
       "properties": {
         "callId": {
@@ -633,6 +638,24 @@
         },
         "calleeCandidates": {
           "type": "array"
+        },
+        "callerVideoFrame": {
+          "type": "string"
+        },
+        "calleeVideoFrame": {
+          "type": "string"
+        },
+        "callerAudioChunk": {
+          "type": "string"
+        },
+        "calleeAudioChunk": {
+          "type": "string"
+        },
+        "callerRelaySeq": {
+          "type": "number"
+        },
+        "calleeRelaySeq": {
+          "type": "number"
         },
         "createdAt": {
           "type": "string",

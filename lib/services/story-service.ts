@@ -26,6 +26,7 @@ import {
   getSignedAttachmentUrl,
 } from '@/lib/services/attachment-service';
 import type {
+  EphemeralStoryReactionPayload,
   StoryBackgroundStyle,
   StoryGroup,
   StoryItem,
@@ -39,6 +40,75 @@ import type { UserProfile } from '@/types/database.types';
  */
 export const MAX_VIDEO_STORY_DURATION_SECONDS = 300;
 export const DEFAULT_STORY_DURATION_SECONDS = 6;
+export const STORY_REACTION_MESSAGE_PREFIX = '[STORY_REACTION]';
+
+/**
+ * Encodes an ephemeral story emoji reaction event for encrypted storage in the message database.
+ */
+export function buildEphemeralStoryReactionContent(
+  payload: EphemeralStoryReactionPayload
+): string {
+  const safePayload: EphemeralStoryReactionPayload = {
+    emoji: (payload.emoji || '❤️').slice(0, 16),
+    storyId: (payload.storyId || '').slice(0, 128),
+    storyAuthorId: (payload.storyAuthorId || '').slice(0, 128),
+    mediaType:
+      payload.mediaType === 'video'
+        ? 'video'
+        : payload.mediaType === 'image'
+        ? 'image'
+        : 'text',
+    storyExcerpt: (payload.storyExcerpt || '').slice(0, 140),
+    expiresAt:
+      payload.expiresAt ||
+      new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+  };
+  return `${STORY_REACTION_MESSAGE_PREFIX}${JSON.stringify(safePayload)}`;
+}
+
+/**
+ * Decodes an ephemeral story reaction event stored in a message's content field
+ * and checks whether its 24-hour story window has expired.
+ */
+export function parseEphemeralStoryReactionContent(
+  content?: string | null
+): { payload: EphemeralStoryReactionPayload; isExpired: boolean } | null {
+  if (!content || !content.startsWith(STORY_REACTION_MESSAGE_PREFIX)) {
+    return null;
+  }
+  try {
+    const rawJson = content.slice(STORY_REACTION_MESSAGE_PREFIX.length);
+    const parsed = JSON.parse(rawJson) as Partial<EphemeralStoryReactionPayload>;
+    if (!parsed || typeof parsed.emoji !== 'string' || !parsed.storyId) {
+      return null;
+    }
+    const expiresAt =
+      typeof parsed.expiresAt === 'string' && parsed.expiresAt
+        ? parsed.expiresAt
+        : new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+    const expiresMs = Date.parse(expiresAt);
+    const isExpired = Number.isFinite(expiresMs) && Date.now() > expiresMs;
+
+    return {
+      payload: {
+        emoji: parsed.emoji,
+        storyId: String(parsed.storyId),
+        storyAuthorId: String(parsed.storyAuthorId || ''),
+        mediaType:
+          parsed.mediaType === 'video'
+            ? 'video'
+            : parsed.mediaType === 'image'
+            ? 'image'
+            : 'text',
+        storyExcerpt: String(parsed.storyExcerpt || ''),
+        expiresAt,
+      },
+      isExpired,
+    };
+  } catch {
+    return null;
+  }
+}
 
 export interface StoryBackgroundConfig {
   id: StoryBackgroundStyle;
@@ -358,7 +428,51 @@ export async function recordStoryView(params: {
 }
 
 /**
- * Fetches all viewer receipts for a story authored by the current user.
+ * Records a viewer's quick emoji reaction on a story receipt (/stories/{storyId}/views/{viewerId}).
+ */
+export async function recordStoryReaction(params: {
+  storyId: string;
+  storyAuthorId: string;
+  viewer: UserProfile;
+  emoji: string;
+}): Promise<void> {
+  if (params.viewer.id === params.storyAuthorId) return;
+  saveLocallyViewedId(params.storyId);
+
+  const viewRef = doc(db, 'stories', params.storyId, 'views', params.viewer.id);
+  try {
+    await setDoc(viewRef, {
+      storyId: params.storyId,
+      storyAuthorId: params.storyAuthorId,
+      viewerId: params.viewer.id,
+      viewerName: (params.viewer.display_name || 'Silica User').slice(0, 80),
+      viewerAvatarUrl: sanitizeAvatarUrl(params.viewer.avatar_url),
+      reactionEmoji: params.emoji.slice(0, 16),
+      viewedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-fatal reaction receipt write
+  }
+}
+
+function mapStoryViewerDoc(
+  docId: string,
+  data: Record<string, unknown>
+): StoryViewerEntry {
+  return {
+    viewer_id: String(data.viewerId || docId),
+    viewer_name: String(data.viewerName || 'Silica User'),
+    viewer_avatar_url: String(data.viewerAvatarUrl || ''),
+    viewed_at: tsToIso(data.viewedAt),
+    reaction_emoji:
+      typeof data.reactionEmoji === 'string' && data.reactionEmoji
+        ? data.reactionEmoji
+        : null,
+  };
+}
+
+/**
+ * Fetches all viewer receipts (and their emoji reactions) for a story authored by the current user.
  */
 export async function fetchStoryViewers(
   storyId: string,
@@ -370,15 +484,9 @@ export async function fetchStoryViewers(
       where('storyAuthorId', '==', storyAuthorId)
     );
     const snap = await getDocs(q);
-    const viewers: StoryViewerEntry[] = snap.docs.map((d) => {
-      const data = d.data() as Record<string, unknown>;
-      return {
-        viewer_id: String(data.viewerId || d.id),
-        viewer_name: String(data.viewerName || 'Silica User'),
-        viewer_avatar_url: String(data.viewerAvatarUrl || ''),
-        viewed_at: tsToIso(data.viewedAt),
-      };
-    });
+    const viewers: StoryViewerEntry[] = snap.docs.map((d) =>
+      mapStoryViewerDoc(d.id, d.data() as Record<string, unknown>)
+    );
     viewers.sort(
       (a, b) => new Date(b.viewed_at).getTime() - new Date(a.viewed_at).getTime()
     );
@@ -386,6 +494,35 @@ export async function fetchStoryViewers(
   } catch {
     return [];
   }
+}
+
+/**
+ * Real-time subscription to viewer receipts & view counts for an author's active story.
+ */
+export function subscribeStoryViewers(
+  storyId: string,
+  storyAuthorId: string,
+  onUpdate: (viewers: StoryViewerEntry[]) => void
+): Unsubscribe {
+  const q = query(
+    collection(db, 'stories', storyId, 'views'),
+    where('storyAuthorId', '==', storyAuthorId)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const viewers: StoryViewerEntry[] = snap.docs.map((d) =>
+        mapStoryViewerDoc(d.id, d.data() as Record<string, unknown>)
+      );
+      viewers.sort(
+        (a, b) => new Date(b.viewed_at).getTime() - new Date(a.viewed_at).getTime()
+      );
+      onUpdate(viewers);
+    },
+    () => {
+      // Ignore transient listener error
+    }
+  );
 }
 
 /**
@@ -452,7 +589,7 @@ export function subscribeActiveStories(
         })
         .filter((item) => !Number.isNaN(item.expiresMs) && item.expiresMs > nowMs);
 
-      // Hydrate R2 signed URLs (or inline fallback) for photo & video stories and check view receipts once per session
+      // Hydrate R2 signed URLs (or inline fallback) for photo & video stories, view counts for own stories, and view receipts once per session
       const hydratedItems: StoryItem[] = await Promise.all(
         rawItems.map(async (item) => {
           let signedUrl: string | null = item.inline_data || null;
@@ -464,12 +601,13 @@ export function subscribeActiveStories(
             signedUrl = await getSignedAttachmentUrl(item.storage_path);
           }
 
+          let viewCount: number | undefined = undefined;
           let hasViewed = item.has_viewed;
-          if (
-            !hasViewed &&
-            item.author_id !== currentUserId &&
-            !checkedReceiptCache.has(item.id)
-          ) {
+
+          if (item.author_id === currentUserId) {
+            const ownViewers = await fetchStoryViewers(item.id, currentUserId);
+            viewCount = ownViewers.length;
+          } else if (!hasViewed && !checkedReceiptCache.has(item.id)) {
             try {
               const viewSnap = await getDoc(
                 doc(db, 'stories', item.id, 'views', currentUserId)
@@ -497,6 +635,7 @@ export function subscribeActiveStories(
             storage_path: item.storage_path,
             inline_data: item.inline_data,
             duration_seconds: item.duration_seconds,
+            view_count: viewCount,
             signed_url: signedUrl,
             created_at: item.created_at,
             expires_at: item.expires_at,
@@ -518,10 +657,12 @@ export function subscribeActiveStories(
             stories: [story],
             has_unseen: !story.has_viewed,
             latest_at: story.created_at,
+            total_views: story.view_count ?? 0,
           });
         } else {
           existing.stories.push(story);
           if (!story.has_viewed) existing.has_unseen = true;
+          existing.total_views = (existing.total_views || 0) + (story.view_count ?? 0);
           if (
             new Date(story.created_at).getTime() > new Date(existing.latest_at).getTime()
           ) {
@@ -578,3 +719,4 @@ export function formatStoryRelativeTime(isoDate: string): string {
   const hours = Math.floor(mins / 60);
   return `${hours}h ago`;
 }
+

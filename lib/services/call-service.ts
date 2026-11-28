@@ -32,6 +32,12 @@ export interface CallSessionDoc {
   answerSdp: string;
   callerCandidates: string[];
   calleeCandidates: string[];
+  callerVideoFrame: string;
+  calleeVideoFrame: string;
+  callerAudioChunk: string;
+  calleeAudioChunk: string;
+  callerRelaySeq: number;
+  calleeRelaySeq: number;
   createdAtMs: number;
   updatedAtMs: number;
 }
@@ -45,12 +51,14 @@ export const RTC_ICE_SERVERS: RTCIceServer[] = [
       'stun:stun3.l.google.com:19302',
       'stun:stun4.l.google.com:19302',
       'stun:global.stun.twilio.com:3478',
+      'stun:stun.cloudflare.com:3478',
     ],
   },
   {
     urls: [
       'turn:openrelay.metered.ca:80',
       'turn:openrelay.metered.ca:443',
+      'turn:openrelay.metered.ca:80?transport=tcp',
       'turn:openrelay.metered.ca:443?transport=tcp',
       'turns:openrelay.metered.ca:443?transport=tcp',
     ],
@@ -111,6 +119,12 @@ export function mapCallSessionDoc(
     calleeCandidates: Array.isArray(data.calleeCandidates)
       ? (data.calleeCandidates as string[]).map(String)
       : [],
+    callerVideoFrame: typeof data.callerVideoFrame === 'string' ? data.callerVideoFrame : '',
+    calleeVideoFrame: typeof data.calleeVideoFrame === 'string' ? data.calleeVideoFrame : '',
+    callerAudioChunk: typeof data.callerAudioChunk === 'string' ? data.callerAudioChunk : '',
+    calleeAudioChunk: typeof data.calleeAudioChunk === 'string' ? data.calleeAudioChunk : '',
+    callerRelaySeq: typeof data.callerRelaySeq === 'number' ? data.callerRelaySeq : 0,
+    calleeRelaySeq: typeof data.calleeRelaySeq === 'number' ? data.calleeRelaySeq : 0,
     createdAtMs: parseTimestampMs(data.createdAt),
     updatedAtMs: parseTimestampMs(data.updatedAt),
   };
@@ -159,6 +173,12 @@ export async function initiateOutgoingCallSession(params: {
       answerSdp: '',
       callerCandidates: Array.from(new Set(params.initialCandidates || [])),
       calleeCandidates: [],
+      callerVideoFrame: '',
+      calleeVideoFrame: '',
+      callerAudioChunk: '',
+      calleeAudioChunk: '',
+      callerRelaySeq: 0,
+      calleeRelaySeq: 0,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -225,6 +245,48 @@ export async function addCallIceCandidate(params: {
 }
 
 /**
+ * Pushes a live compressed video frame and/or voice audio chunk over Firestore
+ * as an automatic hybrid media relay when 4G/5G carrier symmetric CGNAT blocks direct P2P/TURN UDP.
+ */
+export async function pushCallMediaRelayPacket(params: {
+  callId: string;
+  role: 'caller' | 'receiver';
+  videoFrame?: string;
+  audioChunk?: string;
+  seq: number;
+}): Promise<void> {
+  if (!params.callId) return;
+  const callRef = doc(db, 'calls', params.callId);
+  const payload: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+
+  if (params.role === 'caller') {
+    payload.callerRelaySeq = params.seq;
+    if (params.videoFrame !== undefined) {
+      payload.callerVideoFrame = params.videoFrame;
+    }
+    if (params.audioChunk !== undefined) {
+      payload.callerAudioChunk = params.audioChunk;
+    }
+  } else {
+    payload.calleeRelaySeq = params.seq;
+    if (params.videoFrame !== undefined) {
+      payload.calleeVideoFrame = params.videoFrame;
+    }
+    if (params.audioChunk !== undefined) {
+      payload.calleeAudioChunk = params.audioChunk;
+    }
+  }
+
+  try {
+    await updateDoc(callRef, payload);
+  } catch {
+    // Non-fatal relay packet write
+  }
+}
+
+/**
  * Updates call status to 'declined' or 'ended'.
  */
 export async function updateCallSessionStatus(
@@ -236,6 +298,10 @@ export async function updateCallSessionStatus(
   try {
     await updateDoc(callRef, {
       status,
+      callerVideoFrame: '',
+      calleeVideoFrame: '',
+      callerAudioChunk: '',
+      calleeAudioChunk: '',
       updatedAt: serverTimestamp(),
     });
   } catch {

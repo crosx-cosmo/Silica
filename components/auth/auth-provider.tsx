@@ -66,7 +66,9 @@ interface AuthContextType {
   ) => Promise<{ success: boolean; needsVerification?: boolean; error?: string }>;
   sendPasswordReset: (email: string) => Promise<{ success: boolean; error?: string }>;
   resendVerificationEmail: () => Promise<{ success: boolean; error?: string }>;
-  checkEmailVerification: () => Promise<{ verified: boolean; error?: string }>;
+  checkEmailVerification: (options?: {
+    silent?: boolean;
+  }) => Promise<{ verified: boolean; error?: string }>;
   updateUserPassword: (newPassword: string) => Promise<{ success: boolean; error?: string }>;
   signOut: () => Promise<void>;
   updateProfile: (updates: {
@@ -362,6 +364,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       const userProfile = await syncOrCreateUserProfile(fbUser);
       setProfile(userProfile);
+
+      if (!fbUser.emailVerified) {
+        toast.info('Please verify your email address via the link sent to your inbox.');
+        return { success: true, needsVerification: true };
+      }
+
       toast.success('Signed in successfully.');
       return { success: true, needsVerification: false };
     } catch (err: unknown) {
@@ -385,13 +393,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         await updateFirebaseAuthProfile(fbUser, { displayName: cleanName });
       }
 
-      void sendEmailVerification(fbUser).catch(() => {});
+      await sendEmailVerification(fbUser).catch(() => {});
       setUser(mapFirebaseUser(fbUser));
       const userProfile = await syncOrCreateUserProfile(fbUser);
       setProfile(userProfile);
 
-      toast.success('Account created! Welcome to Silica.');
-      return { success: true, needsVerification: false };
+      toast.success('Verification email sent! Please confirm your email to continue.');
+      return { success: true, needsVerification: !fbUser.emailVerified };
     } catch (err: unknown) {
       const msg = formatFirebaseAuthError(err);
       toast.error(msg);
@@ -435,33 +443,42 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const checkEmailVerification = async (): Promise<{ verified: boolean; error?: string }> => {
-    const current = auth.currentUser;
-    if (!current) {
-      return { verified: false, error: 'No active session found.' };
-    }
-    try {
-      await current.reload();
-      // Force fresh ID token so Firestore security rules immediately see email_verified == true
-      await current.getIdToken(true);
-
-      const refreshed = auth.currentUser;
-      if (!refreshed || !refreshed.emailVerified) {
-        toast.info('Email not verified yet. Please click the link in your inbox first.');
-        return { verified: false };
+  const checkEmailVerification = useCallback(
+    async (options?: {
+      silent?: boolean;
+    }): Promise<{ verified: boolean; error?: string }> => {
+      const current = auth.currentUser;
+      if (!current) {
+        return { verified: false, error: 'No active session found.' };
       }
+      try {
+        await current.reload();
+        const refreshed = auth.currentUser;
+        if (!refreshed || !refreshed.emailVerified) {
+          if (!options?.silent) {
+            toast.info('Email not verified yet. Please click the link in your inbox first.');
+          }
+          return { verified: false };
+        }
 
-      setUser(mapFirebaseUser(refreshed));
-      const userProfile = await syncOrCreateUserProfile(refreshed);
-      setProfile(userProfile);
-      toast.success('Email verified! Welcome to Silica.');
-      return { verified: true };
-    } catch (err: unknown) {
-      const msg = formatFirebaseAuthError(err);
-      toast.error(msg);
-      return { verified: false, error: msg };
-    }
-  };
+        // Force fresh ID token so Firestore security rules immediately see email_verified == true
+        await refreshed.getIdToken(true);
+
+        setUser(mapFirebaseUser(refreshed));
+        const userProfile = await syncOrCreateUserProfile(refreshed);
+        setProfile(userProfile);
+        toast.success('Email verified! Welcome to Silica.');
+        return { verified: true };
+      } catch (err: unknown) {
+        const msg = formatFirebaseAuthError(err);
+        if (!options?.silent) {
+          toast.error(msg);
+        }
+        return { verified: false, error: msg };
+      }
+    },
+    [syncOrCreateUserProfile]
+  );
 
   const updateUserPassword = async (
     newPassword: string
@@ -623,10 +640,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const needsEmailVerification = false;
   const hasPasswordProvider = Boolean(user?.providerIds.includes('password'));
+  const needsEmailVerification = Boolean(
+    user && hasPasswordProvider && !user.emailVerified
+  );
   const isProfileIncomplete = Boolean(
     user &&
+      !needsEmailVerification &&
       (!profile?.username || profile.username.startsWith('user_') || !profile?.display_name)
   );
 

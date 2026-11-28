@@ -16,7 +16,12 @@ import { StoryViewerModal } from '@/components/stories/story-viewer-modal';
 import { AuthContainer } from '@/components/auth/auth-container';
 import { ProfileSetupDialog } from '@/components/auth/profile-setup-dialog';
 import { ProfileSettingsDialog } from '@/components/profile/profile-settings-dialog';
-import { NavigationTab, ConversationSummary, StoryGroup } from '@/types/chat.types';
+import {
+  NavigationTab,
+  ConversationSummary,
+  StoryGroup,
+  StoryItem,
+} from '@/types/chat.types';
 import type { UserProfile } from '@/types/database.types';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { useAuth } from '@/hooks/use-auth';
@@ -34,7 +39,10 @@ import {
   leaveGroupConversation,
 } from '@/lib/services/conversation-service';
 import { sendMessage as sendFirestoreMessage } from '@/lib/services/message-service';
-import { subscribeActiveStories } from '@/lib/services/story-service';
+import {
+  subscribeActiveStories,
+  buildEphemeralStoryReactionContent,
+} from '@/lib/services/story-service';
 import {
   subscribeToIncomingCalls,
   updateCallSessionStatus,
@@ -72,7 +80,7 @@ import {
   Sparkles,
   ShieldCheck,
 } from 'lucide-react';
-import { motion } from 'motion/react';
+import { motion, AnimatePresence } from 'motion/react';
 
 export function AppShell() {
   const { user, profile, isLoading, isProfileIncomplete, needsEmailVerification, signOut } = useAuth();
@@ -558,6 +566,176 @@ export function AppShell() {
     [user]
   );
 
+  const handleReactToStory = React.useCallback(
+    async (story: StoryItem, emoji: string) => {
+      if (!user || !emoji.trim() || story.author_id === user.id) return;
+      const convRes = await createOrGetDirectConversation(story.author_id, user.id);
+      if (convRes.error || !convRes.conversationId) {
+        toast.error(convRes.error || 'Could not send story reaction.');
+        return;
+      }
+      const participants = getSortedParticipants(user.id, story.author_id);
+      const ephemeralContent = buildEphemeralStoryReactionContent({
+        emoji: emoji.trim(),
+        storyId: story.id,
+        storyAuthorId: story.author_id,
+        mediaType: story.media_type,
+        storyExcerpt:
+          story.text_content?.trim().slice(0, 120) ||
+          (story.media_type === 'video'
+            ? 'Video Story'
+            : story.media_type === 'image'
+            ? 'Photo Story'
+            : 'Story'),
+        expiresAt: story.expires_at,
+      });
+      const sendRes = await sendFirestoreMessage({
+        conversationId: convRes.conversationId,
+        senderId: user.id,
+        participants,
+        content: ephemeralContent,
+        messageType: 'text',
+      });
+      if (sendRes.error) {
+        toast.error(sendRes.error);
+        return;
+      }
+      toast.success(`Sent ${emoji} reaction to ${story.author_name.split(' ')[0]}'s story`);
+    },
+    [user]
+  );
+
+  // Step-by-Step Mobile Browser Back Button Navigation (Prevents accidental Chrome/Google exit)
+  const navStackStateRef = React.useRef({
+    isMobileNavOpen,
+    viewerStoryGroupIndex,
+    isAddStoryOpen,
+    isCreateGroupOpen,
+    isSearchDialogOpen,
+    isProfileSettingsOpen,
+    selectedConversationId,
+    activeTab,
+  });
+
+  const prevHistoryDepthRef = React.useRef(0);
+  const handlingPopStateRef = React.useRef(false);
+
+  React.useEffect(() => {
+    navStackStateRef.current = {
+      isMobileNavOpen,
+      viewerStoryGroupIndex,
+      isAddStoryOpen,
+      isCreateGroupOpen,
+      isSearchDialogOpen,
+      isProfileSettingsOpen,
+      selectedConversationId,
+      activeTab,
+    };
+
+    if (typeof window === 'undefined' || !user || needsEmailVerification) return;
+
+    const hasOverlay =
+      isMobileNavOpen ||
+      viewerStoryGroupIndex !== null ||
+      isAddStoryOpen ||
+      isCreateGroupOpen ||
+      isSearchDialogOpen ||
+      isProfileSettingsOpen;
+
+    const targetDepth =
+      (activeTab !== 'chats' ? 1 : 0) +
+      (selectedConversationId !== null ? 1 : 0) +
+      (hasOverlay ? 1 : 0);
+
+    if (handlingPopStateRef.current) {
+      handlingPopStateRef.current = false;
+      prevHistoryDepthRef.current = targetDepth;
+      return;
+    }
+
+    if (targetDepth > prevHistoryDepthRef.current) {
+      const stepsToAdd = targetDepth - prevHistoryDepthRef.current;
+      for (let i = 0; i < stepsToAdd; i++) {
+        window.history.pushState(
+          { silicaStep: prevHistoryDepthRef.current + i + 1 },
+          '',
+          window.location.href
+        );
+      }
+    }
+    prevHistoryDepthRef.current = targetDepth;
+  }, [
+    user,
+    needsEmailVerification,
+    isMobileNavOpen,
+    viewerStoryGroupIndex,
+    isAddStoryOpen,
+    isCreateGroupOpen,
+    isSearchDialogOpen,
+    isProfileSettingsOpen,
+    selectedConversationId,
+    activeTab,
+  ]);
+
+  React.useEffect(() => {
+    if (typeof window === 'undefined' || !user || needsEmailVerification) return;
+
+    // Seed an initial guard entry so mobile back gesture stays inside the app
+    if (!window.history.state || window.history.state.silicaRoot !== true) {
+      window.history.replaceState({ silicaRoot: true, silicaStep: 0 }, '', window.location.href);
+    }
+
+    const handlePopState = () => {
+      const current = navStackStateRef.current;
+      handlingPopStateRef.current = true;
+
+      // Step 1: Close any open modal or mobile drawer first
+      if (current.isMobileNavOpen) {
+        setIsMobileNavOpen(false);
+        return;
+      }
+      if (current.viewerStoryGroupIndex !== null) {
+        setViewerStoryGroupIndex(null);
+        return;
+      }
+      if (current.isAddStoryOpen) {
+        setIsAddStoryOpen(false);
+        return;
+      }
+      if (current.isCreateGroupOpen) {
+        setIsCreateGroupOpen(false);
+        return;
+      }
+      if (current.isSearchDialogOpen) {
+        setIsSearchDialogOpen(false);
+        return;
+      }
+      if (current.isProfileSettingsOpen) {
+        setIsProfileSettingsOpen(false);
+        return;
+      }
+
+      // Step 2: Step back from active chat to the conversation list
+      if (current.selectedConversationId !== null) {
+        setSelectedConversationId(null);
+        return;
+      }
+
+      // Step 3: Step back from Contacts / Archive / Settings tab to Chats root
+      if (current.activeTab !== 'chats') {
+        setActiveTab('chats');
+        return;
+      }
+
+      handlingPopStateRef.current = false;
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    return () => {
+      window.removeEventListener('popstate', handlePopState);
+    };
+  }, [user, needsEmailVerification]);
+
   const selectedConversation = React.useMemo(() => {
     return conversations.find((c) => c.id === selectedConversationId) || null;
   }, [conversations, selectedConversationId]);
@@ -616,6 +794,7 @@ export function AppShell() {
         onClose={() => setViewerStoryGroupIndex(null)}
         onAddStory={() => setIsAddStoryOpen(true)}
         onReplyToStory={handleReplyToStory}
+        onReactToStory={handleReactToStory}
       />
 
       {/* Real-Time Incoming Audio / Video Call Banner */}
@@ -705,57 +884,69 @@ export function AppShell() {
             className="hidden md:flex"
           />
 
-          {/* Mobile Navigation Drawer */}
-          {isMobileNavOpen && (
-            <div
-              className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs md:hidden"
-              onClick={() => setIsMobileNavOpen(false)}
-            >
-              <div
-                className="relative h-full w-[15.625rem] bg-white shadow-2xl dark:bg-[#151520]"
-                onClick={(e) => e.stopPropagation()}
+          {/* Mobile Navigation Drawer with Smooth Framer Motion Spring Transition */}
+          <AnimatePresence>
+            {isMobileNavOpen && (
+              <motion.div
+                key="mobile-nav-backdrop"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.2 }}
+                className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs md:hidden"
+                onClick={() => setIsMobileNavOpen(false)}
               >
-                <SidebarNav
-                  activeTab={activeTab}
-                  onTabChange={(tab) => {
-                    setActiveTab(tab);
-                    setIsMobileNavOpen(false);
-                  }}
-                  conversations={activeConversations}
-                  selectedConversationId={selectedConversationId}
-                  searchQuery={globalChatSearch}
-                  onSearchQueryChange={(val) => {
-                    setGlobalChatSearch(val);
-                    if (val.trim() && activeTab !== 'chats') {
+                <motion.div
+                  key="mobile-nav-panel"
+                  initial={{ x: '-100%', opacity: 0.85 }}
+                  animate={{ x: 0, opacity: 1 }}
+                  exit={{ x: '-100%', opacity: 0.85 }}
+                  transition={{ type: 'spring', stiffness: 380, damping: 32 }}
+                  className="relative h-full w-[15.625rem] bg-white shadow-2xl dark:bg-[#151520]"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <SidebarNav
+                    activeTab={activeTab}
+                    onTabChange={(tab) => {
+                      setActiveTab(tab);
+                      setIsMobileNavOpen(false);
+                    }}
+                    conversations={activeConversations}
+                    selectedConversationId={selectedConversationId}
+                    searchQuery={globalChatSearch}
+                    onSearchQueryChange={(val) => {
+                      setGlobalChatSearch(val);
+                      if (val.trim() && activeTab !== 'chats') {
+                        setActiveTab('chats');
+                      }
+                    }}
+                    onSelectConversation={(id) => {
+                      setSelectedConversationId(id);
                       setActiveTab('chats');
-                    }
-                  }}
-                  onSelectConversation={(id) => {
-                    setSelectedConversationId(id);
-                    setActiveTab('chats');
-                    setIsMobileNavOpen(false);
-                  }}
-                  conversationsCount={activeConversations.length}
-                  archivedCount={archivedConversations.length}
-                  unreadCount={totalUnreadCount}
-                  ownStatus={ownStatus}
-                  onOpenProfileSettings={() => {
-                    setIsMobileNavOpen(false);
-                    setIsProfileSettingsOpen(true);
-                  }}
-                  onStartNewChat={() => {
-                    setIsMobileNavOpen(false);
-                    setIsSearchDialogOpen(true);
-                  }}
-                  onCreateGroup={() => {
-                    setIsMobileNavOpen(false);
-                    setIsCreateGroupOpen(true);
-                  }}
-                  className="w-full border-r-0"
-                />
-              </div>
-            </div>
-          )}
+                      setIsMobileNavOpen(false);
+                    }}
+                    conversationsCount={activeConversations.length}
+                    archivedCount={archivedConversations.length}
+                    unreadCount={totalUnreadCount}
+                    ownStatus={ownStatus}
+                    onOpenProfileSettings={() => {
+                      setIsMobileNavOpen(false);
+                      setIsProfileSettingsOpen(true);
+                    }}
+                    onStartNewChat={() => {
+                      setIsMobileNavOpen(false);
+                      setIsSearchDialogOpen(true);
+                    }}
+                    onCreateGroup={() => {
+                      setIsMobileNavOpen(false);
+                      setIsCreateGroupOpen(true);
+                    }}
+                    className="w-full border-r-0"
+                  />
+                </motion.div>
+              </motion.div>
+            )}
+          </AnimatePresence>
 
           {/* Column 2: Dynamic Middle-Left Panel */}
           <section

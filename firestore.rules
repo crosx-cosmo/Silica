@@ -544,6 +544,7 @@ service cloud.firestore {
           'viewerId',
           'viewerName',
           'viewerAvatarUrl',
+          'reactionEmoji',
           'viewedAt'
         ])
         && isValidId(data.storyId)
@@ -557,6 +558,10 @@ service cloud.firestore {
         && data.viewerName.size() <= 80
         && data.viewerAvatarUrl is string
         && data.viewerAvatarUrl.size() <= 150000
+        && (
+          !('reactionEmoji' in data)
+          || (data.reactionEmoji is string && data.reactionEmoji.size() <= 32)
+        )
         && data.viewedAt is timestamp;
     }
 
@@ -1036,6 +1041,13 @@ service cloud.firestore {
           && incoming().viewedAt == request.time
           && exists(/databases/$(database)/documents/stories/$(storyId))
           && incoming().storyAuthorId == get(/databases/$(database)/documents/stories/$(storyId)).data.authorId;
+        allow update: if isVerifiedUser()
+          && isValidId(storyId)
+          && isValidId(viewerId)
+          && viewerId == request.auth.uid
+          && isValidStoryView(incoming(), storyId, viewerId)
+          && incoming().storyAuthorId == existing().storyAuthorId
+          && incoming().viewedAt == request.time;
       }
     }
 

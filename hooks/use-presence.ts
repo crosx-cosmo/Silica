@@ -136,55 +136,79 @@ export function useOwnPresence(userId: string | null, emailVerified: boolean) {
 
 /**
  * Subscribes in real time to Firestore presence documents for a list of partner user IDs
- * and periodically re-evaluates heartbeat freshness so disconnected users flip offline cleanly.
+ * and periodically re-evaluates heartbeat freshness so disconnected users flip offline cleanly
+ * without triggering unnecessary re-renders when no user's online/offline status changed.
  */
 export function useUsersPresence(partnerIds: string[]) {
   const idsKey = React.useMemo(() => {
     return Array.from(new Set(partnerIds.filter(Boolean))).sort().join(',');
   }, [partnerIds]);
 
-  const [rawState, setRawState] = React.useState<{
+  const [presenceState, setPresenceState] = React.useState<{
     key: string;
-    records: Record<string, UserPresenceRecord | null>;
-  }>({ key: '', records: {} });
+    map: Record<string, ResolvedPresence>;
+  }>({ key: '', map: {} });
 
-  const [tickNowMs, setTickNowMs] = React.useState<number>(() => Date.now());
+  const latestRecordsRef = React.useRef<Record<string, UserPresenceRecord | null>>({});
 
-  // Subscribe to real-time Firestore presence snapshots for all active chat partners
   React.useEffect(() => {
     if (!idsKey) return;
     const ids = idsKey.split(',').filter(Boolean);
 
+    const recomputePresence = (
+      records: Record<string, UserPresenceRecord | null>,
+      nowMs: number
+    ) => {
+      setPresenceState((prev) => {
+        const prevMap = prev.key === idsKey ? prev.map : {};
+        const nextMap: Record<string, ResolvedPresence> = {};
+        const recordEntries = Object.entries(records);
+        let hasChanged =
+          prev.key !== idsKey ||
+          Object.keys(prevMap).length !== recordEntries.length;
+
+        for (const [uid, record] of recordEntries) {
+          const nextVal = resolvePresence(record, nowMs);
+          const prevVal = prevMap[uid];
+          if (
+            prevVal &&
+            prevVal.isOnline === nextVal.isOnline &&
+            prevVal.status === nextVal.status &&
+            prevVal.lastSeenAtIso === nextVal.lastSeenAtIso
+          ) {
+            nextMap[uid] = prevVal;
+          } else {
+            nextMap[uid] = nextVal;
+            hasChanged = true;
+          }
+        }
+
+        if (!hasChanged) {
+          return prev;
+        }
+        return { key: idsKey, map: nextMap };
+      });
+    };
+
     const unsubscribe = subscribeToUsersPresence(ids, (records) => {
-      setRawState({ key: idsKey, records });
-      setTickNowMs(Date.now());
+      latestRecordsRef.current = records;
+      recomputePresence(records, Date.now());
     });
+
+    const interval = window.setInterval(() => {
+      recomputePresence(latestRecordsRef.current, Date.now());
+    }, 20_000);
 
     return () => {
       unsubscribe();
-    };
-  }, [idsKey]);
-
-  // Periodically re-check heartbeat staleness without issuing any extra Firestore reads
-  React.useEffect(() => {
-    if (!idsKey) return;
-    const interval = window.setInterval(() => {
-      setTickNowMs(Date.now());
-    }, 15_000);
-
-    return () => {
       window.clearInterval(interval);
     };
   }, [idsKey]);
 
   const presenceMap = React.useMemo<Record<string, ResolvedPresence>>(() => {
-    if (!idsKey || rawState.key !== idsKey) return {};
-    const resolved: Record<string, ResolvedPresence> = {};
-    for (const [uid, record] of Object.entries(rawState.records)) {
-      resolved[uid] = resolvePresence(record, tickNowMs);
-    }
-    return resolved;
-  }, [idsKey, rawState, tickNowMs]);
+    if (!idsKey || presenceState.key !== idsKey) return {};
+    return presenceState.map;
+  }, [idsKey, presenceState]);
 
   const onlineCount = React.useMemo(() => {
     return Object.values(presenceMap).filter((p) => p.isOnline).length;
@@ -195,3 +219,4 @@ export function useUsersPresence(partnerIds: string[]) {
     onlineCount,
   };
 }
+

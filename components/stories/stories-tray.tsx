@@ -85,6 +85,14 @@ export function StoriesTray({
             >
               <Plus className="h-3 w-3" strokeWidth={3} />
             </button>
+            {ownGroup && typeof ownGroup.total_views === 'number' && (
+              <span
+                className="pointer-events-none absolute -top-1 -left-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#242136] px-1 text-[0.5625rem] font-bold font-mono text-[#D9F99D] ring-1 ring-white/40 dark:bg-[#7A68F0] dark:text-white"
+                title={`${ownGroup.total_views} total story views`}
+              >
+                👁 {ownGroup.total_views}
+              </span>
+            )}
           </div>
 
           <span className="w-full truncate text-center text-[10.5px] font-semibold text-[#3C3854] dark:text-[#D7D3EC]">
