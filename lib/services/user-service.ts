@@ -57,7 +57,60 @@ export function toIsoString(val: unknown): string {
   return new Date().toISOString();
 }
 
+const READ_RECEIPTS_LOCAL_KEY = 'silica_read_receipts_pref_v1';
+const readReceiptsListeners = new Set<() => void>();
+
+export function getLocalReadReceiptsPreference(uid?: string | null): boolean {
+  if (typeof window === 'undefined') return true;
+  try {
+    const key = uid ? `${READ_RECEIPTS_LOCAL_KEY}_${uid}` : READ_RECEIPTS_LOCAL_KEY;
+    const raw = window.localStorage.getItem(key);
+    if (raw === 'false') return false;
+    if (raw === 'true') return true;
+    const globalRaw = window.localStorage.getItem(READ_RECEIPTS_LOCAL_KEY);
+    if (globalRaw === 'false') return false;
+    return true;
+  } catch {
+    return true;
+  }
+}
+
+export function setLocalReadReceiptsPreference(enabled: boolean, uid?: string | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(READ_RECEIPTS_LOCAL_KEY, enabled ? 'true' : 'false');
+    if (uid) {
+      window.localStorage.setItem(
+        `${READ_RECEIPTS_LOCAL_KEY}_${uid}`,
+        enabled ? 'true' : 'false'
+      );
+      const cached = sharedProfileCache.get(uid);
+      if (cached) {
+        sharedProfileCache.set(uid, {
+          ...cached,
+          profile: {
+            ...cached.profile,
+            read_receipts_enabled: enabled,
+          },
+        });
+      }
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  readReceiptsListeners.forEach((listener) => listener());
+}
+
+export function subscribeReadReceiptsPreference(callback: () => void): () => void {
+  readReceiptsListeners.add(callback);
+  return () => {
+    readReceiptsListeners.delete(callback);
+  };
+}
+
 export function mapPublicProfileDoc(id: string, data: Record<string, unknown>): UserProfile {
+  const readReceiptsEnabled =
+    typeof data.readReceiptsEnabled === 'boolean' ? data.readReceiptsEnabled : true;
   const profile: UserProfile = {
     id,
     username: String(data.username || `user_${id.slice(0, 8)}`),
@@ -65,6 +118,7 @@ export function mapPublicProfileDoc(id: string, data: Record<string, unknown>): 
     avatar_url: typeof data.avatarUrl === 'string' && data.avatarUrl ? data.avatarUrl : null,
     bio: typeof data.bio === 'string' && data.bio ? data.bio : null,
     status: (data.status as UserProfile['status']) || 'online',
+    read_receipts_enabled: readReceiptsEnabled,
     created_at: toIsoString(data.createdAt),
     updated_at: toIsoString(data.updatedAt),
   };
@@ -73,35 +127,52 @@ export function mapPublicProfileDoc(id: string, data: Record<string, unknown>): 
 }
 
 /**
- * Searches discoverable users by username or display name.
+ * Searches discoverable users by User ID (UID), @username, or display name.
  * Always filters by isDiscoverable == true to comply with Firestore list rules.
  */
 export async function searchUsers(
   searchQuery: string,
-  currentUserId?: string
+  currentUserId?: string,
+  maxResults = 20
 ): Promise<SearchUsersResult> {
-  const clean = searchQuery.trim().toLowerCase().replace(/^@/, '');
+  const rawTrimmed = searchQuery.trim().replace(/^@/, '');
+  const clean = rawTrimmed.toLowerCase();
   if (!clean || clean.length < 2) {
     return { users: [] };
   }
 
   try {
+    const matched: UserProfile[] = [];
+    const seenIds = new Set<string>();
+
+    // 1. Direct User ID (UID) lookup if query looks like an exact UID
+    if (/^[a-zA-Z0-9_-]{6,128}$/.test(rawTrimmed) && rawTrimmed !== currentUserId) {
+      const directProfileRes = await getUserProfileById(rawTrimmed);
+      if (directProfileRes.profile) {
+        matched.push(directProfileRes.profile);
+        seenIds.add(directProfileRes.profile.id);
+      }
+    }
+
+    // 2. Discoverable profiles directory search by User ID prefix, @username, or display name
     const profilesRef = collection(db, 'publicProfiles');
-    const q = query(profilesRef, where('isDiscoverable', '==', true), limit(50));
+    const q = query(profilesRef, where('isDiscoverable', '==', true), limit(60));
     const snapshot = await getDocs(q);
 
-    const matched: UserProfile[] = [];
     snapshot.forEach((docSnap) => {
       if (currentUserId && docSnap.id === currentUserId) return;
+      if (seenIds.has(docSnap.id)) return;
       const data = docSnap.data() as Record<string, unknown>;
+      const uidLower = docSnap.id.toLowerCase();
       const uname = String(data.usernameLower || data.username || '').toLowerCase();
       const dname = String(data.displayNameLower || data.displayName || '').toLowerCase();
-      if (uname.includes(clean) || dname.includes(clean)) {
+      if (uidLower.includes(clean) || uname.includes(clean) || dname.includes(clean)) {
         matched.push(mapPublicProfileDoc(docSnap.id, data));
+        seenIds.add(docSnap.id);
       }
     });
 
-    return { users: matched.slice(0, 20) };
+    return { users: matched.slice(0, maxResults) };
   } catch (err: unknown) {
     try {
       handleFirestoreError(err, OperationType.LIST, 'publicProfiles');
@@ -110,6 +181,40 @@ export async function searchUsers(
       return { users: [], error: msg };
     }
   }
+}
+
+export async function searchUsersByQuery(
+  searchQuery: string,
+  currentUserId?: string,
+  maxResults = 20
+): Promise<{ data: UserProfile[]; error: string | null }> {
+  const res = await searchUsers(searchQuery, currentUserId, maxResults);
+  return {
+    data: res.users,
+    error: res.error || null,
+  };
+}
+
+/**
+ * Batch-fetches multiple user profiles by UID with shared TTL cache.
+ */
+export async function fetchUserProfilesByIds(
+  uids: string[]
+): Promise<Record<string, UserProfile>> {
+  const uniqueIds = Array.from(new Set(uids.filter(Boolean)));
+  const resultMap: Record<string, UserProfile> = {};
+  if (uniqueIds.length === 0) return resultMap;
+
+  await Promise.all(
+    uniqueIds.map(async (uid) => {
+      const { profile } = await getUserProfileById(uid);
+      if (profile) {
+        resultMap[uid] = profile;
+      }
+    })
+  );
+
+  return resultMap;
 }
 
 /**

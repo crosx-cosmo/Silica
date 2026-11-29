@@ -2,11 +2,12 @@
 
 import * as React from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Users, Search, X, Check, Loader2, Sparkles, Lock } from 'lucide-react';
+import { Users, Search, X, Check, Loader2, Sparkles, Lock, Camera, Trash2 } from 'lucide-react';
 import { Avatar } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
 import { fetchDiscoverableUsers, searchUsers } from '@/lib/services/user-service';
 import { createGroupConversation } from '@/lib/services/conversation-service';
+import { compressAvatarImageFile } from '@/lib/utils/image-compressor';
 import type { UserProfile } from '@/types/database.types';
 import { toast } from 'sonner';
 
@@ -27,18 +28,38 @@ export function CreateGroupDialog({
 }: CreateGroupDialogProps) {
   const [groupTitle, setGroupTitle] = React.useState('');
   const [groupDescription, setGroupDescription] = React.useState('');
+  const [groupAvatarUrl, setGroupAvatarUrl] = React.useState<string>('');
+  const [isCompressingDp, setIsCompressingDp] = React.useState(false);
   const [searchQuery, setSearchQuery] = React.useState('');
   const [contacts, setContacts] = React.useState<UserProfile[]>([]);
   const [selectedUsers, setSelectedUsers] = React.useState<UserProfile[]>([]);
   const [isLoadingContacts, setIsLoadingContacts] = React.useState(false);
   const [isCreating, setIsCreating] = React.useState(false);
+  const dpInputRef = React.useRef<HTMLInputElement>(null);
 
   const resetForm = React.useCallback(() => {
     setGroupTitle('');
     setGroupDescription('');
+    setGroupAvatarUrl('');
     setSearchQuery('');
     setSelectedUsers([]);
   }, []);
+
+  const handleGroupDpSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setIsCompressingDp(true);
+    try {
+      const compressedDataUrl = await compressAvatarImageFile(file);
+      setGroupAvatarUrl(compressedDataUrl);
+      toast.success('Group display picture ready');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Could not process group image');
+    } finally {
+      setIsCompressingDp(false);
+    }
+  };
 
   const handleClose = React.useCallback(() => {
     if (isCreating) return;
@@ -130,6 +151,7 @@ export function CreateGroupDialog({
     const res = await createGroupConversation({
       title: groupTitle,
       description: groupDescription,
+      avatarUrl: groupAvatarUrl || undefined,
       memberIds: selectedUsers.map((u) => u.id),
       currentUserId,
       creatorName: currentUserName,
@@ -194,21 +216,73 @@ export function CreateGroupDialog({
             </div>
 
             <form onSubmit={handleSubmit} className="flex flex-1 min-h-0 flex-col">
-              {/* Group Name & Description */}
+              {/* Group DP Upload + Group Name & Description */}
               <div className="space-y-3 px-5 pt-4 pb-3 border-b border-[#F0EEF8] dark:border-[#242236]">
-                <div>
-                  <label className="mb-1 block text-[11px] font-semibold uppercase tracking-wider text-[#7A7594] dark:text-[#9E99B8]">
-                    Group Name
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    maxLength={80}
-                    value={groupTitle}
-                    onChange={(e) => setGroupTitle(e.target.value)}
-                    placeholder="e.g. Design Squad, Weekend Trip"
-                    className="h-10 w-full rounded-xl border border-[#E4E0F5] bg-[#F8F7FD] px-3.5 text-sm text-[#1D1B2B] placeholder:text-[#9C97B2] focus:border-[#7B68EE] focus:bg-white focus:outline-none transition-all dark:border-[#2E2A45] dark:bg-[#1E1D2D] dark:text-white dark:focus:border-[#8C71F5]"
-                  />
+                <input
+                  ref={dpInputRef}
+                  type="file"
+                  accept="image/*"
+                  onChange={(e) => void handleGroupDpSelect(e)}
+                  className="hidden"
+                />
+
+                <div className="flex items-center gap-3.5">
+                  <div className="relative shrink-0">
+                    <button
+                      type="button"
+                      disabled={isCompressingDp}
+                      onClick={() => dpInputRef.current?.click()}
+                      className="group relative flex h-14 w-14 items-center justify-center overflow-hidden rounded-full border-2 border-dashed border-[#C7BEFA] bg-[#F5F2FF] text-[#6D5CE7] transition-all hover:border-[#6D5CE7] dark:border-[#3D3760] dark:bg-[#232038] dark:text-[#D5CEFF] cursor-pointer"
+                      title="Upload Group Display Picture (DP)"
+                    >
+                      {groupAvatarUrl ? (
+                        /* eslint-disable-next-line @next/next/no-img-element */
+                        <img
+                          src={groupAvatarUrl}
+                          alt="Group DP Preview"
+                          className="h-full w-full object-cover"
+                        />
+                      ) : isCompressingDp ? (
+                        <Loader2 className="h-5 w-5 animate-spin" />
+                      ) : (
+                        <Camera className="h-5 w-5 transition-transform group-hover:scale-110" />
+                      )}
+                    </button>
+                    {groupAvatarUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setGroupAvatarUrl('')}
+                        className="absolute -right-1 -top-1 flex h-5 w-5 items-center justify-center rounded-full bg-red-500 text-white shadow-xs hover:bg-red-600 cursor-pointer"
+                        title="Remove Group DP"
+                      >
+                        <Trash2 className="h-2.5 w-2.5" />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#7A7594] dark:text-[#9E99B8]">
+                        Group Name & DP
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => dpInputRef.current?.click()}
+                        className="text-[10.5px] font-semibold text-[#6D5CE7] hover:underline dark:text-[#D9F99D] cursor-pointer"
+                      >
+                        {groupAvatarUrl ? 'Change Group DP' : 'Upload Group DP'}
+                      </button>
+                    </div>
+                    <input
+                      type="text"
+                      required
+                      maxLength={80}
+                      value={groupTitle}
+                      onChange={(e) => setGroupTitle(e.target.value)}
+                      placeholder="e.g. Design Squad, Weekend Trip"
+                      className="h-10 w-full rounded-xl border border-[#E4E0F5] bg-[#F8F7FD] px-3.5 text-sm text-[#1D1B2B] placeholder:text-[#9C97B2] focus:border-[#7B68EE] focus:bg-white focus:outline-none transition-all dark:border-[#2E2A45] dark:bg-[#1E1D2D] dark:text-white dark:focus:border-[#8C71F5]"
+                    />
+                  </div>
                 </div>
 
                 <div>

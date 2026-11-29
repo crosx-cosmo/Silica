@@ -1,9 +1,10 @@
 'use client';
 
 import * as React from 'react';
-import { Shield, Lock, MessageSquarePlus, UserCheck, KeyRound, Sparkles } from 'lucide-react';
+import { Lock, MessageSquarePlus, UserCheck, KeyRound, Sparkles } from 'lucide-react';
 import { motion } from 'motion/react';
 import { Button } from '@/components/ui/button';
+import { SilicaLogo } from '@/components/ui/silica-logo';
 
 interface EmptyChatStateProps {
   onStartNewChat?: () => void;
@@ -16,12 +17,7 @@ export function EmptyChatState({ onStartNewChat, onOpenContacts }: EmptyChatStat
       {/* Pastel Lavender-Orchid Top Accent Bar matching Active Chat Header */}
       <div className="flex h-[4rem] items-center justify-between bg-gradient-to-r from-[#FAF9FF] via-[#F2EAFF] to-[#E2C0FA] px-[1.25rem] shrink-0 border-b border-[#EDE6FA] dark:from-[#1B1A2B] dark:via-[#241F3B] dark:to-[#32214A] dark:border-white/8">
         <div className="flex items-center gap-[0.75rem]">
-          <motion.div
-            whileHover={{ scale: 1.07, rotate: -4 }}
-            className="flex h-[2.5rem] w-[2.5rem] items-center justify-center rounded-full bg-[#242235] text-white shadow-xs"
-          >
-            <Shield className="h-[1.125rem] w-[1.125rem]" strokeWidth={2.2} />
-          </motion.div>
+          <SilicaLogo size="md" />
           <div className="text-left">
             <p className="text-[0.875rem] font-bold tracking-tight text-[#1D1B2B] dark:text-white">
               Silica Workspace
@@ -43,16 +39,15 @@ export function EmptyChatState({ onStartNewChat, onOpenContacts }: EmptyChatStat
           transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
           className="mx-auto flex max-w-[28rem] flex-col items-center"
         >
-          <motion.div
-            whileHover={{ scale: 1.06, y: -2 }}
-            transition={{ type: 'spring', stiffness: 360, damping: 20 }}
-            className="relative mb-[1.25rem] flex h-[4rem] w-[4rem] items-center justify-center rounded-[1rem] bg-gradient-to-br from-[#EFEAFF] to-[#DFD3FF] text-[#4C3EA8] ring-4 ring-white shadow-sm dark:from-[#26223D] dark:to-[#1E1B31] dark:text-[#C5BAFF] dark:ring-[#13131D]"
-          >
-            <Shield className="h-[2rem] w-[2rem]" strokeWidth={1.9} />
-            <div className="absolute -bottom-[0.375rem] -right-[0.375rem] flex h-[1.5rem] w-[1.5rem] items-center justify-center rounded-full bg-[#242235] text-[#D9F99D] shadow-xs">
+          <div className="relative mb-[1.25rem] inline-flex items-center justify-center">
+            <SilicaLogo
+              size="hero"
+              className="ring-4 ring-white shadow-md dark:ring-[#13131D]"
+            />
+            <div className="absolute -bottom-[0.375rem] -right-[0.375rem] z-20 flex h-[1.5rem] w-[1.5rem] items-center justify-center rounded-full bg-[#242235] text-[#D9F99D] shadow-xs ring-2 ring-white dark:ring-[#13131D]">
               <Lock className="h-[0.75rem] w-[0.75rem]" strokeWidth={2.3} />
             </div>
-          </motion.div>
+          </div>
 
           <h2 className="text-[1.25rem] font-bold tracking-tight text-[#1D1B2B] dark:text-white">
             Silica Private &amp; Encrypted Messaging

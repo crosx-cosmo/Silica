@@ -3,7 +3,11 @@
 import * as React from 'react';
 import { Avatar } from '@/components/ui/avatar';
 import { formatTimestamp } from '@/lib/services/conversation-service';
-import { MAX_MESSAGE_LENGTH } from '@/lib/services/message-service';
+import {
+  MAX_MESSAGE_LENGTH,
+  EDIT_MESSAGE_WINDOW_MS,
+  DELETE_EVERYONE_AFTER_SEEN_WINDOW_MS,
+} from '@/lib/services/message-service';
 import type {
   ExtendedMessage,
   MessageAttachment,
@@ -18,6 +22,7 @@ import {
   CheckCheck,
   RotateCcw,
   Reply,
+  Forward,
   Pencil,
   Trash2,
   Smile,
@@ -28,6 +33,8 @@ import {
   Users,
   Lock,
   Sparkles,
+  Ban,
+  Timer,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { toast } from 'sonner';
@@ -202,13 +209,16 @@ export interface MessageBubbleProps {
   senderProfile?: UserProfile | null;
   otherParticipantLastReadAt?: string | null;
   isLatestReadMessage?: boolean;
+  readReceiptsEnabled?: boolean;
   isEditing?: boolean;
   onRetry?: (clientId: string) => void;
   onReply?: (message: ExtendedMessage) => void;
+  onForward?: (message: ExtendedMessage) => void;
   onStartEdit?: (messageId: string) => void;
   onCancelEdit?: () => void;
   onSaveEdit?: (messageId: string, newContent: string) => Promise<boolean>;
   onDelete?: (messageId: string) => Promise<boolean>;
+  onDeleteForMe?: (messageId: string) => Promise<boolean>;
   onToggleReaction?: (messageId: string, emoji: string) => void;
   onJumpToMessage?: (messageId: string) => void;
   searchHighlight?: string;
@@ -270,8 +280,10 @@ export function areAttachmentsEqual(
 function computeIsMessageSeen(
   message: ExtendedMessage,
   isCurrentUser: boolean,
-  otherParticipantLastReadAt?: string | null
+  otherParticipantLastReadAt?: string | null,
+  readReceiptsEnabled = true
 ): boolean {
+  if (!readReceiptsEnabled) return false;
   const isSending = message.status === 'sending';
   const isError = message.status === 'error';
   if (!isCurrentUser || isSending || isError) return false;
@@ -281,6 +293,30 @@ function computeIsMessageSeen(
     new Date(otherParticipantLastReadAt).getTime() >=
     new Date(message.created_at).getTime()
   );
+}
+
+function formatRemainingWindow(remainingMs: number): string {
+  if (remainingMs <= 0) return '0s';
+  const totalSec = Math.ceil(remainingMs / 1000);
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return mins > 0 ? `${mins}m ${secs}s` : `${secs}s`;
+}
+
+function formatAutoDeleteCountdown(expiresAtIso: string, nowMs: number): string {
+  const expiresMs = new Date(expiresAtIso).getTime();
+  if (Number.isNaN(expiresMs)) return '';
+  const remainingMs = Math.max(0, expiresMs - nowMs);
+  if (remainingMs <= 0) return 'Expiring';
+  const totalSec = Math.ceil(remainingMs / 1000);
+  const days = Math.floor(totalSec / 86400);
+  const hours = Math.floor((totalSec % 86400) / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  if (days > 0) return hours > 0 ? `${days}d ${hours}h` : `${days}d`;
+  if (hours > 0) return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
+  if (mins > 0) return totalSec < 600 ? `${mins}m ${secs}s` : `${mins}m`;
+  return `${secs}s`;
 }
 
 /**
@@ -296,6 +332,7 @@ export function areMessageBubblePropsEqual(
     prev.isCurrentUser !== next.isCurrentUser ||
     prev.currentUserId !== next.currentUserId ||
     prev.isLatestReadMessage !== next.isLatestReadMessage ||
+    prev.readReceiptsEnabled !== next.readReceiptsEnabled ||
     prev.isEditing !== next.isEditing ||
     prev.isActiveSearchMatch !== next.isActiveSearchMatch ||
     prev.searchHighlight !== next.searchHighlight ||
@@ -318,11 +355,14 @@ export function areMessageBubblePropsEqual(
     mA.created_at !== mB.created_at ||
     mA.edited_at !== mB.edited_at ||
     mA.deleted_at !== mB.deleted_at ||
+    mA.expires_at !== mB.expires_at ||
+    mA.ttl_seconds !== mB.ttl_seconds ||
     mA.read_at !== mB.read_at ||
     mA.read_by !== mB.read_by ||
     mA.reply_to_message_id !== mB.reply_to_message_id ||
     mA.is_encrypted !== mB.is_encrypted ||
-    mA.e2ee_verified !== mB.e2ee_verified
+    mA.e2ee_verified !== mB.e2ee_verified ||
+    mA.is_forwarded !== mB.is_forwarded
   ) {
     return false;
   }
@@ -331,12 +371,14 @@ export function areMessageBubblePropsEqual(
   const prevSeen = computeIsMessageSeen(
     mA,
     prev.isCurrentUser,
-    prev.otherParticipantLastReadAt
+    prev.otherParticipantLastReadAt,
+    prev.readReceiptsEnabled !== false
   );
   const nextSeen = computeIsMessageSeen(
     mB,
     next.isCurrentUser,
-    next.otherParticipantLastReadAt
+    next.otherParticipantLastReadAt,
+    next.readReceiptsEnabled !== false
   );
   if (prevSeen !== nextSeen) {
     return false;
@@ -382,10 +424,12 @@ export function areMessageBubblePropsEqual(
   if (
     prev.onRetry !== next.onRetry ||
     prev.onReply !== next.onReply ||
+    prev.onForward !== next.onForward ||
     prev.onStartEdit !== next.onStartEdit ||
     prev.onCancelEdit !== next.onCancelEdit ||
     prev.onSaveEdit !== next.onSaveEdit ||
     prev.onDelete !== next.onDelete ||
+    prev.onDeleteForMe !== next.onDeleteForMe ||
     prev.onToggleReaction !== next.onToggleReaction ||
     prev.onJumpToMessage !== next.onJumpToMessage
   ) {
@@ -403,13 +447,16 @@ function MessageBubbleComponent({
   senderProfile,
   otherParticipantLastReadAt,
   isLatestReadMessage = false,
+  readReceiptsEnabled = true,
   isEditing = false,
   onRetry,
   onReply,
+  onForward,
   onStartEdit,
   onCancelEdit,
   onSaveEdit,
   onDelete,
+  onDeleteForMe,
   onToggleReaction,
   onJumpToMessage,
   searchHighlight,
@@ -418,15 +465,259 @@ function MessageBubbleComponent({
 }: MessageBubbleProps) {
   const [copied, setCopied] = React.useState(false);
   const [showReactionPicker, setShowReactionPicker] = React.useState(false);
+  const [showHoldMenu, setShowHoldMenu] = React.useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = React.useState(false);
   const [isDeleting, setIsDeleting] = React.useState(false);
+  const [isDeletingForMe, setIsDeletingForMe] = React.useState(false);
   const [isSavingEdit, setIsSavingEdit] = React.useState(false);
+  const [nowTick, setNowTick] = React.useState(() => Date.now());
+
+  // Right-Swipe to Reply state & Long-Press (Hold) gesture refs
+  const [swipeOffsetX, setSwipeOffsetX] = React.useState(0);
+  const holdTimerRef = React.useRef<number | null>(null);
+  const gestureStartRef = React.useRef<{ x: number; y: number; active: boolean }>({
+    x: 0,
+    y: 0,
+    active: false,
+  });
+  const bubbleContainerRef = React.useRef<HTMLDivElement>(null);
+
+  const isSending = message.status === 'sending';
+  const isError = message.status === 'error';
+  const isDeleted = Boolean(message.deleted_at);
+
+  const isSeen = computeIsMessageSeen(
+    message,
+    isCurrentUser,
+    otherParticipantLastReadAt,
+    readReceiptsEnabled
+  );
+
+  // Determine 5-minute Edit timeline & 5-minute after Seen Delete-From-Everyone timeline
+  const createdAtMs = React.useMemo(
+    () => new Date(message.created_at).getTime(),
+    [message.created_at]
+  );
+
+  const seenAtIso = message.read_at || (isSeen ? otherParticipantLastReadAt : null);
+  const seenAtMs = React.useMemo(
+    () => (seenAtIso ? new Date(seenAtIso).getTime() : null),
+    [seenAtIso]
+  );
+
+  const editRemainingMs = Math.max(0, createdAtMs + EDIT_MESSAGE_WINDOW_MS - nowTick);
+  const canEditWithin5Min = Boolean(
+    isCurrentUser &&
+      !isDeleted &&
+      !isSending &&
+      !isError &&
+      message.message_type === 'text' &&
+      editRemainingMs > 0
+  );
+
+  const deleteEveryoneRemainingMs =
+    seenAtMs && !Number.isNaN(seenAtMs)
+      ? Math.max(0, seenAtMs + DELETE_EVERYONE_AFTER_SEEN_WINDOW_MS - nowTick)
+      : DELETE_EVERYONE_AFTER_SEEN_WINDOW_MS;
+
+  const canDeleteForEveryone = Boolean(
+    isCurrentUser &&
+      !isDeleted &&
+      !isSending &&
+      !isError &&
+      (!seenAtMs || Number.isNaN(seenAtMs) || deleteEveryoneRemainingMs > 0)
+  );
+
+  // Refresh countdown clock while message is inside an active 5-minute Edit, Delete-after-seen, or Disappearing timer window
+  React.useEffect(() => {
+    const withinEditWindow =
+      isCurrentUser &&
+      !isDeleted &&
+      Date.now() - createdAtMs <= EDIT_MESSAGE_WINDOW_MS + 5000;
+    const withinSeenDeleteWindow =
+      isCurrentUser &&
+      !isDeleted &&
+      seenAtMs !== null &&
+      Date.now() - seenAtMs <= DELETE_EVERYONE_AFTER_SEEN_WINDOW_MS + 5000;
+    const hasAutoDeleteExpiry = Boolean(!isDeleted && message.expires_at);
+
+    if (
+      !withinEditWindow &&
+      !withinSeenDeleteWindow &&
+      !hasAutoDeleteExpiry &&
+      !showHoldMenu &&
+      !showDeleteConfirm
+    ) {
+      return;
+    }
+
+    const expiresRemainingMs = message.expires_at
+      ? Math.max(0, new Date(message.expires_at).getTime() - Date.now())
+      : Infinity;
+    const intervalMs =
+      showHoldMenu || showDeleteConfirm || expiresRemainingMs <= 600_000 ? 1000 : 15000;
+    const timer = window.setInterval(() => {
+      setNowTick(Date.now());
+    }, intervalMs);
+
+    return () => window.clearInterval(timer);
+  }, [
+    isCurrentUser,
+    isDeleted,
+    createdAtMs,
+    seenAtMs,
+    message.expires_at,
+    showHoldMenu,
+    showDeleteConfirm,
+  ]);
+
+  // Close hold menu on outside click
+  React.useEffect(() => {
+    if (!showHoldMenu) return;
+    const onPointerDownOutside = (e: MouseEvent | TouchEvent) => {
+      if (
+        bubbleContainerRef.current &&
+        !bubbleContainerRef.current.contains(e.target as Node)
+      ) {
+        setShowHoldMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDownOutside);
+    document.addEventListener('touchstart', onPointerDownOutside);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDownOutside);
+      document.removeEventListener('touchstart', onPointerDownOutside);
+    };
+  }, [showHoldMenu]);
+
+  const clearHoldTimer = React.useCallback(() => {
+    if (holdTimerRef.current !== null) {
+      window.clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+  }, []);
+
+  React.useEffect(() => {
+    return () => clearHoldTimer();
+  }, [clearHoldTimer]);
+
+  const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (isEditing || isSending) return;
+    const touch = e.touches[0];
+    if (!touch) return;
+    gestureStartRef.current = { x: touch.clientX, y: touch.clientY, active: true };
+    clearHoldTimer();
+    holdTimerRef.current = window.setTimeout(() => {
+      setNowTick(Date.now());
+      setShowHoldMenu(true);
+      setSwipeOffsetX(0);
+      gestureStartRef.current.active = false;
+      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        try {
+          navigator.vibrate(18);
+        } catch {
+          // Ignore vibration permission
+        }
+      }
+    }, 420);
+  };
+
+  const handleTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (!gestureStartRef.current.active) return;
+    const touch = e.touches[0];
+    if (!touch) return;
+    const dx = touch.clientX - gestureStartRef.current.x;
+    const dy = touch.clientY - gestureStartRef.current.y;
+
+    // Cancel long-press hold timer if finger moves more than 10px
+    if (Math.abs(dx) > 10 || Math.abs(dy) > 10) {
+      clearHoldTimer();
+    }
+
+    // If vertical scroll dominates, abort swipe-to-reply
+    if (Math.abs(dy) > 28 && Math.abs(dy) > Math.abs(dx)) {
+      gestureStartRef.current.active = false;
+      setSwipeOffsetX(0);
+      return;
+    }
+
+    // Right-swipe to reply (dx > 0)
+    if (dx > 6 && !isDeleted && onReply) {
+      const clamped = Math.min(68, Math.round(dx * 0.82));
+      setSwipeOffsetX(clamped);
+    } else if (dx <= 0 && swipeOffsetX !== 0) {
+      setSwipeOffsetX(0);
+    }
+  };
+
+  const handleTouchEnd = () => {
+    clearHoldTimer();
+    if (swipeOffsetX >= 50 && !isDeleted && onReply) {
+      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        try {
+          navigator.vibrate(12);
+        } catch {
+          // Ignore
+        }
+      }
+      onReply(message);
+    }
+    gestureStartRef.current.active = false;
+    setSwipeOffsetX(0);
+  };
+
+  // Mouse pointer right-drag to reply & hold support on desktop/Hybrid touchscreens
+  const handleMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || isEditing || isSending) return;
+    const targetTag = (e.target as HTMLElement)?.tagName?.toLowerCase();
+    if (targetTag === 'button' || targetTag === 'textarea' || targetTag === 'input' || targetTag === 'a') {
+      return;
+    }
+    gestureStartRef.current = { x: e.clientX, y: e.clientY, active: true };
+    clearHoldTimer();
+    holdTimerRef.current = window.setTimeout(() => {
+      setNowTick(Date.now());
+      setShowHoldMenu(true);
+      setSwipeOffsetX(0);
+      gestureStartRef.current.active = false;
+    }, 450);
+  };
+
+  const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!gestureStartRef.current.active) return;
+    const dx = e.clientX - gestureStartRef.current.x;
+    const dy = e.clientY - gestureStartRef.current.y;
+    if (Math.abs(dx) > 10 || Math.abs(dy) > 10) {
+      clearHoldTimer();
+    }
+    if (dx > 10 && Math.abs(dy) < 28 && !isDeleted && onReply) {
+      setSwipeOffsetX(Math.min(68, Math.round(dx * 0.78)));
+    }
+  };
+
+  const handleMouseUp = () => {
+    clearHoldTimer();
+    if (swipeOffsetX >= 50 && !isDeleted && onReply) {
+      onReply(message);
+    }
+    gestureStartRef.current.active = false;
+    setSwipeOffsetX(0);
+  };
+
+  const handleContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (isEditing || isSending) return;
+    e.preventDefault();
+    clearHoldTimer();
+    setNowTick(Date.now());
+    setShowHoldMenu(true);
+  };
 
   const handleCopy = async () => {
     if (!message.content) return;
     try {
       await navigator.clipboard.writeText(message.content);
       setCopied(true);
+      setShowHoldMenu(false);
       toast.success('Message copied');
       setTimeout(() => setCopied(false), 2000);
     } catch {
@@ -452,33 +743,39 @@ function MessageBubbleComponent({
     }
   };
 
-  const handleDeleteConfirmed = async () => {
+  const handleDeleteForEveryoneConfirmed = async () => {
     if (!onDelete) return;
     setIsDeleting(true);
     try {
       const success = await onDelete(message.id);
       if (success) {
-        toast.success('Message deleted');
+        toast.success("Deleted From Everyone's");
       }
     } finally {
       setIsDeleting(false);
       setShowDeleteConfirm(false);
+      setShowHoldMenu(false);
+    }
+  };
+
+  const handleDeleteForMeConfirmed = async () => {
+    if (!onDeleteForMe) return;
+    setIsDeletingForMe(true);
+    try {
+      const success = await onDeleteForMe(message.id);
+      if (success) {
+        toast.success('Message deleted for you');
+      }
+    } finally {
+      setIsDeletingForMe(false);
+      setShowDeleteConfirm(false);
+      setShowHoldMenu(false);
     }
   };
 
   const displayName =
     senderProfile?.display_name || message.sender_profile?.display_name || 'Encrypted User';
   const avatarUrl = senderProfile?.avatar_url || message.sender_profile?.avatar_url;
-
-  const isSending = message.status === 'sending';
-  const isError = message.status === 'error';
-  const isDeleted = Boolean(message.deleted_at);
-
-  const isSeen = computeIsMessageSeen(
-    message,
-    isCurrentUser,
-    otherParticipantLastReadAt
-  );
 
   const formattedTimestamp = React.useMemo(
     () => formatTimestamp(message.created_at),
@@ -489,6 +786,8 @@ function MessageBubbleComponent({
     ? 'Failed to send'
     : isSending
     ? 'Sending...'
+    : !readReceiptsEnabled
+    ? 'Sent • Read receipts disabled'
     : isSeen
     ? message.read_at
       ? `Read • ${formatTimestamp(message.read_at)}`
@@ -523,12 +822,48 @@ function MessageBubbleComponent({
   return (
     <div
       id={`msg-${message.id}`}
+      ref={bubbleContainerRef}
       data-message-id={message.id}
       data-unread-incoming={isUnreadIncoming ? 'true' : undefined}
-      className={`group relative flex w-full gap-3 px-4 py-1.5 transition-colors ${
+      onTouchStart={handleTouchStart}
+      onTouchMove={handleTouchMove}
+      onTouchEnd={handleTouchEnd}
+      onTouchCancel={handleTouchEnd}
+      onMouseDown={handleMouseDown}
+      onMouseMove={handleMouseMove}
+      onMouseUp={handleMouseUp}
+      onMouseLeave={() => {
+        if (gestureStartRef.current.active) {
+          clearHoldTimer();
+          gestureStartRef.current.active = false;
+          setSwipeOffsetX(0);
+        }
+      }}
+      onContextMenu={handleContextMenu}
+      className={`group relative flex w-full gap-3 px-4 py-1.5 transition-colors select-none sm:select-text ${
         isCurrentUser ? 'justify-end' : 'justify-start'
       }`}
     >
+      {/* Right-Swipe to Reply Visual Indicator Circle */}
+      {swipeOffsetX > 8 && (
+        <div
+          style={{
+            opacity: Math.min(1, swipeOffsetX / 48),
+            transform: `translateX(${Math.min(28, swipeOffsetX * 0.45)}px) scale(${
+              swipeOffsetX >= 50 ? 1.12 : 0.92
+            })`,
+          }}
+          className={`pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 z-30 flex h-8 w-8 items-center justify-center rounded-full shadow-md transition-transform ${
+            swipeOffsetX >= 50
+              ? 'bg-[#6D5CE7] text-white ring-2 ring-[#D9F99D]'
+              : 'bg-white/90 text-[#4E3EC8] dark:bg-[#252238] dark:text-[#D9F99D]'
+          }`}
+          aria-hidden="true"
+        >
+          <Reply className="h-4 w-4" />
+        </div>
+      )}
+
       {/* Incoming Message Avatar aligned near top */}
       {!isCurrentUser && showAvatar && (
         <div className="shrink-0 pt-0.5">
@@ -541,9 +876,17 @@ function MessageBubbleComponent({
         </div>
       )}
 
-      {/* Bubble Column */}
+      {/* Bubble Column with Right-Swipe Translation */}
       <div
-        className={`relative flex max-w-[85%] sm:max-w-[75%] md:max-w-[68%] flex-col ${
+        style={
+          swipeOffsetX > 0
+            ? {
+                transform: `translate3d(${swipeOffsetX}px, 0, 0)`,
+                transition: 'none',
+              }
+            : undefined
+        }
+        className={`relative flex max-w-[85%] sm:max-w-[75%] md:max-w-[68%] flex-col transition-transform duration-150 ${
           isCurrentUser ? 'items-end' : 'items-start'
         }`}
       >
@@ -610,6 +953,19 @@ function MessageBubbleComponent({
             </span>
           )}
 
+          {!isDeleted && message.expires_at && (
+            <span
+              className="inline-flex items-center gap-1 rounded-md border border-[#E2DCFB] bg-[#F5F2FF] px-1.5 py-0.5 font-mono text-[0.58rem] font-semibold tracking-tight text-[#5E4AE3] dark:border-[#352F52] dark:bg-[#231F38] dark:text-[#D9F99D]"
+              title={`Disappearing message • Auto-deletes in ${formatAutoDeleteCountdown(
+                message.expires_at,
+                nowTick
+              )}`}
+            >
+              <Timer className="h-2.5 w-2.5 shrink-0" />
+              <span>{formatAutoDeleteCountdown(message.expires_at, nowTick)}</span>
+            </span>
+          )}
+
           {message.edited_at && !isDeleted && (
             <span className="text-[10px] italic text-[#9B96B0] dark:text-[#7E7998]">
               (edited)
@@ -617,29 +973,210 @@ function MessageBubbleComponent({
           )}
         </div>
 
-        {/* Delete Confirmation Card */}
+        {/* WhatsApp-Style Long-Press (Hold) Context Action Sheet */}
+        <AnimatePresence>
+          {showHoldMenu && !isEditing && (
+            <motion.div
+              initial={{ opacity: 0, scale: 0.92, y: 6 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.92, y: 6 }}
+              transition={{ duration: 0.15 }}
+              onClick={(e) => e.stopPropagation()}
+              className="mb-2 z-30 w-64 rounded-2xl border border-[#E5E1F6] bg-white/98 p-2 shadow-2xl backdrop-blur-md dark:border-[#2F2B46] dark:bg-[#1B192B]/98"
+            >
+              {/* Quick Emoji Bar inside Hold Menu */}
+              {!isDeleted && onToggleReaction && (
+                <div className="mb-1.5 flex items-center justify-between gap-1 rounded-xl bg-[#F6F4FF] px-2 py-1.5 dark:bg-[#25223A]">
+                  {QUICK_REACTION_EMOJIS.slice(0, 6).map((emoji) => {
+                    const isReacted = userReactedEmojis.includes(emoji);
+                    return (
+                      <button
+                        key={emoji}
+                        type="button"
+                        onClick={() => {
+                          onToggleReaction(message.id, emoji);
+                          setShowHoldMenu(false);
+                        }}
+                        className={`flex h-7 w-7 items-center justify-center rounded-full text-base transition-transform hover:scale-125 active:scale-90 cursor-pointer ${
+                          isReacted
+                            ? 'bg-[#E5DCFF] ring-1 ring-[#6D5CE7] dark:bg-[#352E5E] dark:ring-[#D9F99D]'
+                            : ''
+                        }`}
+                      >
+                        {emoji}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div className="space-y-0.5 text-xs">
+                {!isDeleted && onReply && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowHoldMenu(false);
+                      onReply(message);
+                    }}
+                    className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 font-medium text-[#1D1B2B] hover:bg-[#F3F0FF] dark:text-[#F4F3FA] dark:hover:bg-[#28253E] cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2">
+                      <Reply className="h-3.5 w-3.5 text-[#6D5CE7] dark:text-[#C5BAFF]" />
+                      <span>Reply</span>
+                    </span>
+                    <span className="text-[10px] text-[#8E89A6]">Swipe right</span>
+                  </button>
+                )}
+
+                {!isDeleted && onForward && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowHoldMenu(false);
+                      onForward(message);
+                    }}
+                    className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 font-medium text-[#1D1B2B] hover:bg-[#F3F0FF] dark:text-[#F4F3FA] dark:hover:bg-[#28253E] cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2">
+                      <Forward className="h-3.5 w-3.5 text-[#6D5CE7] dark:text-[#D9F99D]" />
+                      <span>Forward Message</span>
+                    </span>
+                  </button>
+                )}
+
+                {isCurrentUser && !isDeleted && message.message_type === 'text' && onStartEdit && (
+                  <button
+                    type="button"
+                    disabled={!canEditWithin5Min}
+                    onClick={() => {
+                      if (!canEditWithin5Min) return;
+                      setShowHoldMenu(false);
+                      onStartEdit(message.id);
+                    }}
+                    className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 font-medium text-[#1D1B2B] hover:bg-[#F3F0FF] disabled:opacity-45 dark:text-[#F4F3FA] dark:hover:bg-[#28253E] cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2">
+                      <Pencil className="h-3.5 w-3.5 text-[#6D5CE7] dark:text-[#C5BAFF]" />
+                      <span>Edit Message</span>
+                    </span>
+                    <span className="font-mono text-[10px] text-[#7D7896] dark:text-[#A8A3C2]">
+                      {canEditWithin5Min
+                        ? `${formatRemainingWindow(editRemainingMs)} left`
+                        : '5m expired'}
+                    </span>
+                  </button>
+                )}
+
+                {!isDeleted && message.content && (
+                  <button
+                    type="button"
+                    onClick={() => void handleCopy()}
+                    className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 font-medium text-[#1D1B2B] hover:bg-[#F3F0FF] dark:text-[#F4F3FA] dark:hover:bg-[#28253E] cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2">
+                      <Copy className="h-3.5 w-3.5 text-[#6D5CE7] dark:text-[#C5BAFF]" />
+                      <span>Copy Text</span>
+                    </span>
+                  </button>
+                )}
+
+                {(onDeleteForMe || (isCurrentUser && onDelete)) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowHoldMenu(false);
+                      setNowTick(Date.now());
+                      setShowDeleteConfirm(true);
+                    }}
+                    className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 font-semibold text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/50 cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2">
+                      <Trash2 className="h-3.5 w-3.5" />
+                      <span>Delete Options...</span>
+                    </span>
+                  </button>
+                )}
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* Dual Delete Options Modal Card ("Delete From Me" & "Delete From Everyone's") */}
         {showDeleteConfirm && (
-          <div className="mb-2 w-full rounded-2xl border border-red-200 bg-red-50 p-3 shadow-md dark:border-red-900/60 dark:bg-red-950/90 text-xs">
-            <p className="font-semibold text-red-900 dark:text-red-200 mb-2">
-              Delete this message for everyone?
-            </p>
-            <div className="flex items-center justify-end gap-2">
+          <div className="mb-2 w-full min-w-[245px] sm:min-w-[275px] rounded-2xl border border-red-200 bg-white p-3.5 shadow-xl dark:border-red-900/60 dark:bg-[#1B1929] text-xs z-30">
+            <div className="flex items-center justify-between mb-1.5">
+              <p className="font-bold text-[#1D1B2B] dark:text-white">
+                Delete message?
+              </p>
               <button
                 type="button"
                 onClick={() => setShowDeleteConfirm(false)}
-                disabled={isDeleting}
-                className="rounded-lg px-2.5 py-1 text-[11px] font-medium text-[#5A5673] hover:bg-black/5 dark:text-[#D1CDE4] dark:hover:bg-white/10"
+                className="rounded-full p-0.5 text-[#8D89A6] hover:bg-black/5 dark:hover:bg-white/10"
               >
-                Cancel
+                <X className="h-3.5 w-3.5" />
               </button>
+            </div>
+            <p className="text-[11px] text-[#7D7896] dark:text-[#A49FC0] mb-3 leading-relaxed">
+              {isCurrentUser
+                ? seenAtMs
+                  ? canDeleteForEveryone
+                    ? `Seen by recipient • Delete From Everyone's available for ${formatRemainingWindow(
+                        deleteEveryoneRemainingMs
+                      )}`
+                    : "5-minute window after recipient seen has expired for Delete From Everyone's."
+                  : "Not seen yet • You can delete for everyone or just for yourself."
+                : 'Remove this message from your view on this device & account.'}
+            </p>
+
+            <div className="flex flex-col gap-1.5">
+              {isCurrentUser && onDelete && !isDeleted && (
+                <button
+                  type="button"
+                  onClick={() => void handleDeleteForEveryoneConfirmed()}
+                  disabled={isDeleting || isDeletingForMe || !canDeleteForEveryone}
+                  className="flex w-full items-center justify-between rounded-xl bg-red-600 px-3 py-2 text-[11.5px] font-semibold text-white hover:bg-red-700 disabled:opacity-40 transition-colors cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    {isDeleting ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Trash2 className="h-3.5 w-3.5" />
+                    )}
+                    <span>Delete From Everyone&apos;s</span>
+                  </span>
+                  {seenAtMs && canDeleteForEveryone && (
+                    <span className="font-mono text-[10px] opacity-90">
+                      {formatRemainingWindow(deleteEveryoneRemainingMs)}
+                    </span>
+                  )}
+                </button>
+              )}
+
+              {onDeleteForMe && (
+                <button
+                  type="button"
+                  onClick={() => void handleDeleteForMeConfirmed()}
+                  disabled={isDeleting || isDeletingForMe}
+                  className="flex w-full items-center justify-between rounded-xl border border-[#E4E0F5] bg-[#F8F7FD] px-3 py-2 text-[11.5px] font-semibold text-[#1D1B2B] hover:bg-[#EFEAFF] dark:border-[#322E4B] dark:bg-[#252238] dark:text-white dark:hover:bg-[#2F2B47] transition-colors cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    {isDeletingForMe ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Trash2 className="h-3.5 w-3.5 text-[#6D5CE7] dark:text-[#D9F99D]" />
+                    )}
+                    <span>Delete From Me</span>
+                  </span>
+                </button>
+              )}
+
               <button
                 type="button"
-                onClick={handleDeleteConfirmed}
-                disabled={isDeleting}
-                className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+                onClick={() => setShowDeleteConfirm(false)}
+                disabled={isDeleting || isDeletingForMe}
+                className="mt-0.5 rounded-xl py-1.5 text-center text-[11px] font-medium text-[#6C6786] hover:bg-black/5 dark:text-[#B8B3D1] dark:hover:bg-white/8 cursor-pointer"
               >
-                {isDeleting && <Loader2 className="h-3 w-3 animate-spin" />}
-                <span>Delete</span>
+                Cancel
               </button>
             </div>
           </div>
@@ -661,6 +1198,14 @@ function MessageBubbleComponent({
               : ''
           }`}
         >
+          {/* WhatsApp-Style Forwarded Message Indicator */}
+          {message.is_forwarded && !isDeleted && (
+            <div className="mb-1 flex items-center gap-1 text-[10.5px] italic text-[#CFCAE6] dark:text-[#D9F99D]/90 select-none">
+              <Forward className="h-3 w-3 shrink-0" />
+              <span>Forwarded</span>
+            </div>
+          )}
+
           {/* Quoted Message Preview inside bubble */}
           {message.reply_to && !isDeleted && (
             <div
@@ -682,7 +1227,7 @@ function MessageBubbleComponent({
               </div>
               <p className="line-clamp-2 mt-0.5 text-[#C8C3DC]">
                 {message.reply_to.deleted_at
-                  ? 'This message was deleted.'
+                  ? "Deleted From Everyone's"
                   : message.reply_to.content || '[Encrypted attachment]'}
               </p>
             </div>
@@ -697,7 +1242,10 @@ function MessageBubbleComponent({
               isSaving={isSavingEdit}
             />
           ) : isDeleted ? (
-            <span className="italic">This message was deleted.</span>
+            <span className="inline-flex items-center gap-1.5 italic">
+              <Ban className="h-3.5 w-3.5 shrink-0 opacity-75" />
+              <span>Deleted From Everyone&apos;s</span>
+            </span>
           ) : (
             <div className="flex flex-col">
               {hasAttachments && message.attachments && (
@@ -749,27 +1297,22 @@ function MessageBubbleComponent({
                   {isSending ? (
                     <Clock className="h-3 w-3 animate-pulse text-white/70" />
                   ) : isSeen ? (
-                    <motion.span
+                    <span
                       key="seen-double-check"
-                      initial={{ scale: 0.7, opacity: 0.5 }}
-                      animate={{ scale: 1, opacity: 1 }}
-                      transition={{ type: 'spring', stiffness: 500, damping: 22 }}
-                      className="inline-flex items-center gap-0.5 text-[#38BDF8] dark:text-[#D9F99D] drop-shadow-[0_0_6px_rgba(56,189,248,0.55)]"
+                      className="inline-flex items-center gap-0.5 text-[#38BDF8] dark:text-[#D9F99D] transition-transform duration-150 ease-out"
                     >
                       <CheckCheck className="h-3.5 w-3.5 stroke-[2.5]" />
                       {isLatestReadMessage && (
                         <span className="font-semibold tracking-tight">Seen</span>
                       )}
-                    </motion.span>
+                    </span>
                   ) : (
-                    <motion.span
+                    <span
                       key="sent-single-check"
-                      initial={{ scale: 0.8, opacity: 0.5 }}
-                      animate={{ scale: 1, opacity: 1 }}
                       className="inline-flex items-center text-white/75"
                     >
                       <Check className="h-3.5 w-3.5 stroke-[2.3]" />
-                    </motion.span>
+                    </span>
                   )}
                 </div>
               )}
@@ -777,53 +1320,41 @@ function MessageBubbleComponent({
           )}
         </div>
 
-        {/* Reaction Badges Row with Real-Time Framer Motion Pop & Quick Add Chip */}
+        {/* Reaction Badges Row with GPU-Accelerated Transitions & Quick Add Chip */}
         {message.reactions && message.reactions.length > 0 && !isDeleted && (
           <div
             className={`mt-1.5 flex flex-wrap items-center gap-1 ${
               isCurrentUser ? 'justify-end' : 'justify-start'
             }`}
           >
-            <AnimatePresence initial={false}>
-              {message.reactions.map((group) => (
-                <motion.button
-                  key={group.emoji}
-                  type="button"
-                  layout
-                  initial={{ scale: 0.72, opacity: 0 }}
-                  animate={{ scale: 1, opacity: 1 }}
-                  exit={{ scale: 0.65, opacity: 0 }}
-                  whileHover={{ scale: 1.08, y: -1 }}
-                  whileTap={{ scale: 0.88 }}
-                  transition={{ type: 'spring', stiffness: 480, damping: 24 }}
-                  onClick={() => onToggleReaction?.(message.id, group.emoji)}
-                  className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11.5px] transition-colors cursor-pointer ${
-                    group.hasReacted
-                      ? 'border border-[#B7A6FF] bg-[#F1EEFF] text-[#3E3285] font-semibold dark:border-[#7B68EE] dark:bg-[#2E2754] dark:text-[#E2DCFF] shadow-2xs'
-                      : 'border border-[#E7E5F4] bg-white text-[#403C59] hover:bg-[#F7F6FC] dark:border-[#2C2A3F] dark:bg-[#1E1C2E] dark:text-[#D4D0E8] dark:hover:bg-[#27243A]'
-                  }`}
-                  title={formatReactorTooltip(group.emoji, group.userIds)}
-                  aria-label={formatReactorTooltip(group.emoji, group.userIds)}
-                >
-                  <span className="leading-none">{group.emoji}</span>
-                  <span className="text-[10px] font-mono tabular-nums">{group.count}</span>
-                </motion.button>
-              ))}
-            </AnimatePresence>
+            {message.reactions.map((group) => (
+              <button
+                key={group.emoji}
+                type="button"
+                onClick={() => onToggleReaction?.(message.id, group.emoji)}
+                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11.5px] transition-[transform,background-color] duration-150 ease-out hover:scale-105 active:scale-92 cursor-pointer ${
+                  group.hasReacted
+                    ? 'border border-[#B7A6FF] bg-[#F1EEFF] text-[#3E3285] font-semibold dark:border-[#7B68EE] dark:bg-[#2E2754] dark:text-[#E2DCFF] shadow-2xs'
+                    : 'border border-[#E7E5F4] bg-white text-[#403C59] hover:bg-[#F7F6FC] dark:border-[#2C2A3F] dark:bg-[#1E1C2E] dark:text-[#D4D0E8] dark:hover:bg-[#27243A]'
+                }`}
+                title={formatReactorTooltip(group.emoji, group.userIds)}
+                aria-label={formatReactorTooltip(group.emoji, group.userIds)}
+              >
+                <span className="leading-none">{group.emoji}</span>
+                <span className="text-[10px] font-mono tabular-nums">{group.count}</span>
+              </button>
+            ))}
 
             {!isSending && !isError && onToggleReaction && (
-              <motion.button
+              <button
                 type="button"
-                whileHover={{ scale: 1.12, rotate: 90 }}
-                whileTap={{ scale: 0.88 }}
-                transition={{ type: 'spring', stiffness: 460, damping: 22 }}
                 onClick={() => setShowReactionPicker((prev) => !prev)}
-                className="inline-flex h-6 w-6 items-center justify-center rounded-full border border-dashed border-[#D8D4EB] bg-white/80 text-[#7D7896] hover:border-[#9E8DF5] hover:bg-[#F3F0FF] hover:text-[#4E3EC8] dark:border-[#34304B] dark:bg-[#1B192B] dark:text-[#9D98B5] dark:hover:border-[#6E5CE6] dark:hover:text-[#D9F99D] transition-colors cursor-pointer"
+                className="inline-flex h-6 w-6 items-center justify-center rounded-full border border-dashed border-[#D8D4EB] bg-white/80 text-[#7D7896] hover:border-[#9E8DF5] hover:bg-[#F3F0FF] hover:text-[#4E3EC8] dark:border-[#34304B] dark:bg-[#1B192B] dark:text-[#9D98B5] dark:hover:border-[#6E5CE6] dark:hover:text-[#D9F99D] transition-[transform,colors] duration-150 ease-out hover:scale-110 active:scale-90 cursor-pointer"
                 title="Add another reaction"
                 aria-label="Add another reaction"
               >
                 <Plus className="h-3 w-3" />
-              </motion.button>
+              </button>
             )}
           </div>
         )}
@@ -833,16 +1364,14 @@ function MessageBubbleComponent({
           <div className="mt-1 flex items-center gap-2 text-[11px] text-red-600 dark:text-red-400">
             <span>{message.error_message || 'Could not deliver.'}</span>
             {onRetry && (
-              <motion.button
+              <button
                 type="button"
-                whileHover={{ scale: 1.05 }}
-                whileTap={{ scale: 0.94 }}
                 onClick={() => onRetry(message.client_id!)}
-                className="inline-flex items-center gap-1 font-semibold underline hover:text-red-700 dark:hover:text-red-300 cursor-pointer"
+                className="inline-flex items-center gap-1 font-semibold underline hover:text-red-700 dark:hover:text-red-300 transition-transform duration-150 active:scale-95 cursor-pointer"
               >
                 <RotateCcw className="h-2.5 w-2.5" />
                 <span>Retry</span>
-              </motion.button>
+              </button>
             )}
           </div>
         )}
@@ -860,14 +1389,11 @@ function MessageBubbleComponent({
                 {QUICK_REACTION_EMOJIS.slice(0, 6).map((emoji) => {
                   const isReacted = userReactedEmojis.includes(emoji);
                   return (
-                    <motion.button
+                    <button
                       key={emoji}
                       type="button"
-                      whileHover={{ scale: 1.28, y: -2 }}
-                      whileTap={{ scale: 0.84 }}
-                      transition={{ type: 'spring', stiffness: 520, damping: 20 }}
                       onClick={() => onToggleReaction(message.id, emoji)}
-                      className={`flex h-6 w-6 items-center justify-center rounded-full text-[13.5px] leading-none transition-colors cursor-pointer ${
+                      className={`flex h-6 w-6 items-center justify-center rounded-full text-[13.5px] leading-none transition-[transform,background-color] duration-150 ease-out hover:scale-125 active:scale-90 cursor-pointer ${
                         isReacted
                           ? 'bg-[#EFEAFF] ring-1 ring-[#7A68F0] dark:bg-[#2F2952] dark:ring-[#D9F99D]'
                           : 'hover:bg-[#F4F1FF] dark:hover:bg-[#292640]'
@@ -876,7 +1402,7 @@ function MessageBubbleComponent({
                       aria-label={`React with ${emoji}`}
                     >
                       {emoji}
-                    </motion.button>
+                    </button>
                   );
                 })}
               </div>
@@ -884,12 +1410,10 @@ function MessageBubbleComponent({
 
             {/* Full All-Emoji Reaction Picker Trigger */}
             <div className="relative">
-              <motion.button
+              <button
                 type="button"
-                whileHover={{ scale: 1.12 }}
-                whileTap={{ scale: 0.9 }}
                 onClick={() => setShowReactionPicker((prev) => !prev)}
-                className={`rounded-full p-1.5 transition-colors cursor-pointer ${
+                className={`rounded-full p-1.5 transition-[transform,background-color,color] duration-150 ease-out hover:scale-110 active:scale-90 cursor-pointer ${
                   showReactionPicker
                     ? 'bg-[#F3F0FF] text-[#4E3EC8] dark:bg-[#2C2845] dark:text-[#D9F99D]'
                     : 'text-[#7D7896] hover:bg-[#F3F0FF] hover:text-[#232133] dark:hover:bg-[#2C2845] dark:hover:text-white'
@@ -898,7 +1422,7 @@ function MessageBubbleComponent({
                 aria-label="More emoji reactions"
               >
                 <Smile className="h-3.5 w-3.5" />
-              </motion.button>
+              </button>
 
               <QuickReactionPicker
                 open={showReactionPicker}
@@ -911,41 +1435,51 @@ function MessageBubbleComponent({
 
             {/* Reply Button */}
             {onReply && (
-              <motion.button
+              <button
                 type="button"
-                whileHover={{ scale: 1.12 }}
-                whileTap={{ scale: 0.9 }}
                 onClick={() => onReply(message)}
-                className="rounded-full p-1.5 text-[#7D7896] hover:bg-[#F3F0FF] hover:text-[#232133] dark:hover:bg-[#2C2845] dark:hover:text-white transition-colors cursor-pointer"
-                title="Reply"
+                className="rounded-full p-1.5 text-[#7D7896] hover:bg-[#F3F0FF] hover:text-[#232133] dark:hover:bg-[#2C2845] dark:hover:text-white transition-[transform,background-color,color] duration-150 ease-out hover:scale-110 active:scale-90 cursor-pointer"
+                title="Reply (or swipe right)"
                 aria-label="Reply to message"
               >
                 <Reply className="h-3.5 w-3.5" />
-              </motion.button>
+              </button>
             )}
 
-            {/* Edit Button (Own text messages only) */}
-            {isCurrentUser && message.message_type === 'text' && onStartEdit && (
-              <motion.button
+            {/* Forward Button */}
+            {onForward && (
+              <button
                 type="button"
-                whileHover={{ scale: 1.12 }}
-                whileTap={{ scale: 0.9 }}
-                onClick={() => onStartEdit(message.id)}
-                className="rounded-full p-1.5 text-[#7D7896] hover:bg-[#F3F0FF] hover:text-[#232133] dark:hover:bg-[#2C2845] dark:hover:text-white transition-colors cursor-pointer"
-                title="Edit message"
-                aria-label="Edit message"
+                onClick={() => onForward(message)}
+                className="rounded-full p-1.5 text-[#7D7896] hover:bg-[#F3F0FF] hover:text-[#232133] dark:hover:bg-[#2C2845] dark:hover:text-white transition-[transform,background-color,color] duration-150 ease-out hover:scale-110 active:scale-90 cursor-pointer"
+                title="Forward message"
+                aria-label="Forward message"
               >
-                <Pencil className="h-3.5 w-3.5" />
-              </motion.button>
+                <Forward className="h-3.5 w-3.5" />
+              </button>
             )}
+
+            {/* Edit Button (Own text messages within 5 minutes of sending) */}
+            {isCurrentUser &&
+              message.message_type === 'text' &&
+              onStartEdit &&
+              canEditWithin5Min && (
+                <button
+                  type="button"
+                  onClick={() => onStartEdit(message.id)}
+                  className="rounded-full p-1.5 text-[#7D7896] hover:bg-[#F3F0FF] hover:text-[#232133] dark:hover:bg-[#2C2845] dark:hover:text-white transition-[transform,background-color,color] duration-150 ease-out hover:scale-110 active:scale-90 cursor-pointer"
+                  title={`Edit message (${formatRemainingWindow(editRemainingMs)} left)`}
+                  aria-label="Edit message"
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                </button>
+              )}
 
             {/* Copy Button */}
-            <motion.button
+            <button
               type="button"
-              whileHover={{ scale: 1.12 }}
-              whileTap={{ scale: 0.9 }}
               onClick={handleCopy}
-              className="rounded-full p-1.5 text-[#7D7896] hover:bg-[#F3F0FF] hover:text-[#232133] dark:hover:bg-[#2C2845] dark:hover:text-white transition-colors cursor-pointer"
+              className="rounded-full p-1.5 text-[#7D7896] hover:bg-[#F3F0FF] hover:text-[#232133] dark:hover:bg-[#2C2845] dark:hover:text-white transition-[transform,background-color,color] duration-150 ease-out hover:scale-110 active:scale-90 cursor-pointer"
               title="Copy message"
               aria-label="Copy message"
             >
@@ -954,21 +1488,22 @@ function MessageBubbleComponent({
               ) : (
                 <Copy className="h-3.5 w-3.5" />
               )}
-            </motion.button>
+            </button>
 
-            {/* Delete Button (Own messages only) */}
-            {isCurrentUser && onDelete && (
-              <motion.button
+            {/* Delete Button (Opens Delete From Me / Delete From Everyone's options) */}
+            {(onDeleteForMe || (isCurrentUser && onDelete)) && (
+              <button
                 type="button"
-                whileHover={{ scale: 1.12 }}
-                whileTap={{ scale: 0.9 }}
-                onClick={() => setShowDeleteConfirm(true)}
-                className="rounded-full p-1.5 text-[#7D7896] hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/60 dark:hover:text-red-400 transition-colors cursor-pointer"
-                title="Delete message"
-                aria-label="Delete message"
+                onClick={() => {
+                  setNowTick(Date.now());
+                  setShowDeleteConfirm(true);
+                }}
+                className="rounded-full p-1.5 text-[#7D7896] hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/60 dark:hover:text-red-400 transition-[transform,background-color,color] duration-150 ease-out hover:scale-110 active:scale-90 cursor-pointer"
+                title="Delete message options"
+                aria-label="Delete message options"
               >
                 <Trash2 className="h-3.5 w-3.5" />
-              </motion.button>
+              </button>
             )}
           </div>
         )}

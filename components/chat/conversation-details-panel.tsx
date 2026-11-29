@@ -3,9 +3,14 @@
 import * as React from 'react';
 import { Avatar } from '@/components/ui/avatar';
 import { formatLastSeen } from '@/lib/services/presence-service';
+import {
+  DISAPPEARING_TIMER_OPTIONS,
+  formatDisappearingTimerLabel,
+  normalizeDisappearingTimerSeconds,
+} from '@/lib/services/conversation-service';
 import { fetchDiscoverableUsers } from '@/lib/services/user-service';
 import type { ConversationSummary, ExtendedMessage } from '@/types/chat.types';
-import type { UserProfile } from '@/types/database.types';
+import type { DisappearingTimerSeconds, UserProfile } from '@/types/database.types';
 import {
   Shield,
   Link2,
@@ -30,8 +35,11 @@ import {
   ShieldCheck,
   Fingerprint,
   Download,
+  Camera,
+  Timer,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { compressAvatarImageFile } from '@/lib/utils/image-compressor';
 import {
   generateConversationSafetyFingerprint,
   getConversationPassphrase,
@@ -45,9 +53,13 @@ interface ConversationDetailsPanelProps {
   messages?: ExtendedMessage[];
   onOpenExportArchive?: () => void;
   onStartNewChat?: () => void;
+  onUpdateDisappearingTimer?: (
+    conversationId: string,
+    timerSeconds: DisappearingTimerSeconds
+  ) => Promise<boolean>;
   onUpdateGroup?: (
     conversationId: string,
-    updates: { title?: string; description?: string }
+    updates: { title?: string; description?: string; avatarUrl?: string }
   ) => Promise<boolean>;
   onAddGroupMembers?: (
     conversationId: string,
@@ -68,6 +80,7 @@ export function ConversationDetailsPanel({
   messages = [],
   onOpenExportArchive,
   onStartNewChat,
+  onUpdateDisappearingTimer,
   onUpdateGroup,
   onAddGroupMembers,
   onRemoveGroupMember,
@@ -77,12 +90,15 @@ export function ConversationDetailsPanel({
 }: ConversationDetailsPanelProps) {
   const [isBioExpanded, setIsBioExpanded] = React.useState(false);
   const [copiedHandle, setCopiedHandle] = React.useState(false);
+  const [isUpdatingTimer, setIsUpdatingTimer] = React.useState(false);
 
   // Group management states
   const [isEditingGroup, setIsEditingGroup] = React.useState(false);
   const [draftTitle, setDraftTitle] = React.useState('');
   const [draftDescription, setDraftDescription] = React.useState('');
   const [isSavingGroup, setIsSavingGroup] = React.useState(false);
+  const [isUploadingGroupDp, setIsUploadingGroupDp] = React.useState(false);
+  const groupDpInputRef = React.useRef<HTMLInputElement>(null);
 
   const [isAddMemberOpen, setIsAddMemberOpen] = React.useState(false);
   const [availableUsers, setAvailableUsers] = React.useState<UserProfile[]>([]);
@@ -237,6 +253,26 @@ export function ConversationDetailsPanel({
     setIsEditingGroup(true);
   };
 
+  const handleGroupDpUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !conversation || !onUpdateGroup) return;
+    setIsUploadingGroupDp(true);
+    try {
+      const compressedDataUrl = await compressAvatarImageFile(file);
+      const ok = await onUpdateGroup(conversation.id, {
+        avatarUrl: compressedDataUrl,
+      });
+      if (ok) {
+        toast.success('Group display picture updated');
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to upload group DP');
+    } finally {
+      setIsUploadingGroupDp(false);
+    }
+  };
+
   const handleSaveGroup = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!conversation || !onUpdateGroup) return;
@@ -309,24 +345,53 @@ export function ConversationDetailsPanel({
           </button>
         )}
 
-        {/* Centered Avatar / Emblem */}
+        {/* Centered Avatar / Emblem with Group DP Upload for Group Admins */}
         <div className="flex flex-col items-center text-center pt-1">
+          {isGroup && isAdmin && onUpdateGroup && (
+            <input
+              ref={groupDpInputRef}
+              type="file"
+              accept="image/*"
+              onChange={(e) => void handleGroupDpUpload(e)}
+              className="hidden"
+            />
+          )}
+
           {conversation ? (
-            isGroup && !avatarUrl ? (
-              <div className="mb-3 flex h-14 w-14 items-center justify-center rounded-full bg-gradient-to-br from-[#6D5CE7] to-[#A78BFA] text-white ring-2 ring-white/15 shadow-sm">
-                <Users className="h-6 w-6" />
-              </div>
-            ) : (
-              <div className="mb-3 rounded-full p-1 bg-white/8 ring-1 ring-white/15">
-                <Avatar
-                  src={avatarUrl}
-                  fallbackText={displayName}
-                  size="lg"
-                  status={otherUser?.status || 'offline'}
-                  showStatus={!isGroup}
-                />
-              </div>
-            )
+            <div className="relative mb-3">
+              {isGroup && !avatarUrl ? (
+                <div className="flex h-14 w-14 items-center justify-center rounded-full bg-gradient-to-br from-[#6D5CE7] to-[#A78BFA] text-white ring-2 ring-white/15 shadow-sm">
+                  <Users className="h-6 w-6" />
+                </div>
+              ) : (
+                <div className="rounded-full p-1 bg-white/8 ring-1 ring-white/15">
+                  <Avatar
+                    src={avatarUrl}
+                    fallbackText={displayName}
+                    size="lg"
+                    status={otherUser?.status || 'offline'}
+                    showStatus={!isGroup}
+                  />
+                </div>
+              )}
+
+              {isGroup && isAdmin && onUpdateGroup && (
+                <button
+                  type="button"
+                  disabled={isUploadingGroupDp}
+                  onClick={() => groupDpInputRef.current?.click()}
+                  className="absolute -bottom-1 -right-1 flex h-7 w-7 items-center justify-center rounded-full bg-[#D9F99D] text-[#1A2E05] shadow-md ring-2 ring-[#262433] hover:bg-[#CCF582] transition-transform hover:scale-105 cursor-pointer disabled:opacity-60"
+                  title="Upload Group DP"
+                  aria-label="Upload Group DP"
+                >
+                  {isUploadingGroupDp ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Camera className="h-3.5 w-3.5" />
+                  )}
+                </button>
+              )}
+            </div>
           ) : (
             <div className="mb-3 flex h-14 w-14 items-center justify-center rounded-full bg-white/10 ring-1 ring-white/15 text-[#D8CEFF]">
               <Shield className="h-6 w-6" strokeWidth={2} />
@@ -747,6 +812,60 @@ export function ConversationDetailsPanel({
                 </div>
               </form>
             )}
+
+            {/* Disappearing Messages (Auto-Delete Timer) Control */}
+            <div className="mt-2.5 rounded-xl border border-white/10 bg-[#181623]/90 p-2.5">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-[0.64rem] font-semibold uppercase tracking-wider text-[#D5D1E8]">
+                  <Timer className="h-3.5 w-3.5 text-[#D9F99D]" />
+                  <span>Disappearing Timer</span>
+                </span>
+                <span className="rounded-md bg-[#D9F99D]/15 px-1.5 py-0.5 font-mono text-[0.6rem] font-bold text-[#D9F99D]">
+                  {formatDisappearingTimerLabel(conversation.disappearing_timer_seconds)}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-3 gap-1">
+                {DISAPPEARING_TIMER_OPTIONS.map((opt) => {
+                  const activeTimer = normalizeDisappearingTimerSeconds(
+                    conversation.disappearing_timer_seconds
+                  );
+                  const isSelected = activeTimer === opt.seconds;
+                  return (
+                    <button
+                      key={opt.seconds}
+                      type="button"
+                      disabled={isUpdatingTimer || !onUpdateDisappearingTimer}
+                      onClick={async () => {
+                        if (!onUpdateDisappearingTimer || isSelected) return;
+                        setIsUpdatingTimer(true);
+                        try {
+                          await onUpdateDisappearingTimer(conversation.id, opt.seconds);
+                        } finally {
+                          setIsUpdatingTimer(false);
+                        }
+                      }}
+                      className={`rounded-lg py-1.5 px-1.5 text-center text-[0.65rem] font-semibold transition-all cursor-pointer disabled:opacity-60 ${
+                        isSelected
+                          ? 'bg-[#D9F99D] text-[#1A2E05] shadow-xs font-bold'
+                          : 'bg-white/6 text-[#C4C0D8] hover:bg-white/12 hover:text-white'
+                      }`}
+                      title={`Auto-delete messages: ${opt.description}`}
+                    >
+                      {opt.shortLabel}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <p className="mt-1.5 text-[0.6rem] leading-snug text-[#948FAD]">
+                {normalizeDisappearingTimerSeconds(conversation.disappearing_timer_seconds) > 0
+                  ? `New messages automatically self-destruct after ${formatDisappearingTimerLabel(
+                      conversation.disappearing_timer_seconds
+                    )}.`
+                  : 'Turn on a timer to automatically purge new messages after a set duration.'}
+              </p>
+            </div>
           </div>
         )}
       </div>

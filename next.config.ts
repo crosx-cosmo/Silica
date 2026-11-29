@@ -3,7 +3,13 @@ import type { NextConfig } from 'next';
 const nextConfig: NextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
+  compress: true,
   productionBrowserSourceMaps: false,
+  experimental: {
+    optimizePackageImports: ['lucide-react', 'motion', 'gsap'],
+    workerThreads: false,
+    cpus: 1,
+  },
   eslint: {
     ignoreDuringBuilds: true,
   },

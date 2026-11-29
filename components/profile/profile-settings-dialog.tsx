@@ -15,6 +15,7 @@ import {
   LogOut,
   Loader2,
   Check,
+  CheckCheck,
   AlertCircle,
   Shield,
   Camera,
@@ -24,6 +25,7 @@ import {
 import { toast } from 'sonner';
 import { isValidUsername, sanitizeUsername, isValidPassword } from '@/lib/validation';
 import { compressAvatarImageFile } from '@/lib/utils/image-compressor';
+import { PremiumSwitch } from '@/components/ui/theme-toggle';
 
 interface ProfileSettingsDialogProps {
   open: boolean;
@@ -36,7 +38,7 @@ export function ProfileSettingsDialog({ open, onOpenChange }: ProfileSettingsDia
       open={open}
       onOpenChange={onOpenChange}
       title="Profile & Privacy Settings"
-      description="Manage your Silica handle, Display Picture (DP), and account security."
+      description="Manage your Silica handle, Display Picture (DP), read receipts, and account security."
     >
       {open && <ProfileSettingsForm onClose={() => onOpenChange(false)} />}
     </Dialog>
@@ -49,6 +51,7 @@ function ProfileSettingsForm({ onClose }: { onClose: () => void }) {
     profile,
     hasPasswordProvider,
     updateProfile,
+    setReadReceiptsEnabled,
     updateUserPassword,
     signOut,
     checkUsernameAvailability,
@@ -59,6 +62,9 @@ function ProfileSettingsForm({ onClose }: { onClose: () => void }) {
   const [username, setUsername] = useState(profile?.username || '');
   const [bio, setBio] = useState(profile?.bio || '');
   const [avatarUrl, setAvatarUrl] = useState(profile?.avatar_url || gmailPhotoUrl);
+  const [readReceiptsOn, setReadReceiptsOn] = useState(
+    profile?.read_receipts_enabled !== false
+  );
   const [isProcessingAvatar, setIsProcessingAvatar] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -169,6 +175,7 @@ function ProfileSettingsForm({ onClose }: { onClose: () => void }) {
       username: cleanUsername,
       bio: bio.trim() || null,
       avatar_url: effectiveAvatar,
+      read_receipts_enabled: readReceiptsOn,
     });
 
     if (result.success && hasPasswordProvider && isChangingPassword && newPassword) {
@@ -400,6 +407,58 @@ function ProfileSettingsForm({ onClose }: { onClose: () => void }) {
             <Shield className="h-3 w-3" /> Verified
           </span>
         </div>
+      </div>
+
+      {/* Read Receipts (Double-Checkmark Status) Privacy Setting */}
+      <div
+        onClick={() => {
+          const nextVal = !readReceiptsOn;
+          setReadReceiptsOn(nextVal);
+          void setReadReceiptsEnabled(nextVal);
+        }}
+        role="button"
+        tabIndex={0}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            const nextVal = !readReceiptsOn;
+            setReadReceiptsOn(nextVal);
+            void setReadReceiptsEnabled(nextVal);
+          }
+        }}
+        className="flex items-center justify-between gap-3 rounded-xl border border-zinc-200/80 bg-zinc-50/50 p-3 text-left transition-colors hover:border-[#A855F7]/45 dark:border-zinc-800/80 dark:bg-zinc-900/40 cursor-pointer"
+      >
+        <div className="flex items-start gap-2.5 min-w-0">
+          <span
+            className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors ${
+              readReceiptsOn
+                ? 'bg-[#EFF6FF] text-[#2563EB] dark:bg-[#1A2E44] dark:text-[#38BDF8]'
+                : 'bg-zinc-200/70 text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400'
+            }`}
+          >
+            {readReceiptsOn ? (
+              <CheckCheck className="h-4 w-4 stroke-[2.5]" />
+            ) : (
+              <Check className="h-4 w-4 stroke-[2.3]" />
+            )}
+          </span>
+          <div className="min-w-0">
+            <p className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+              Read Receipts (Double-Checkmark Status)
+            </p>
+            <p className="text-[0.6875rem] text-zinc-500 dark:text-zinc-400 leading-relaxed">
+              {readReceiptsOn
+                ? 'Contacts see double-checkmarks when you read messages, and you see when they read yours.'
+                : 'Read receipts are turned off. You will not send or see double-checkmark read statuses.'}
+            </p>
+          </div>
+        </div>
+        <PremiumSwitch
+          checked={readReceiptsOn}
+          accent="sky"
+          size="md"
+          ariaLabel="Enable or disable read receipts"
+        />
       </div>
 
       {/* Password Update (Only shown for Email & Password accounts) */}

@@ -228,3 +228,71 @@ html.reading ::-webkit-scrollbar-thumb:hover {
   background: rgba(146, 118, 82, 0.5);
 }
 
+/* Smooth Zero-Lag Theme Switch Transition Choreography (Scoped to layout surfaces for 60fps on low-end devices) */
+html.theme-transitioning,
+html.theme-transitioning body,
+html.theme-transitioning main,
+html.theme-transitioning section,
+html.theme-transitioning aside,
+html.theme-transitioning header,
+html.theme-transitioning nav,
+html.theme-transitioning footer {
+  transition-property: background-color, border-color, color !important;
+  transition-duration: 200ms !important;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1) !important;
+}
+
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 200ms;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Flowing Side-to-Side Neon RGB Edge Glow along the transparent R2 logo silhouette (Zero Border & 100% GPU-Composited) */
+@keyframes silicaRgbFlowSideToSide {
+  0% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: 0% 50%;
+  }
+}
+
+.silica-rgb-edge-mask {
+  background: linear-gradient(
+    90deg,
+    #ff0055 0%,
+    #ffbe0b 20%,
+    #00ff88 40%,
+    #00f0ff 60%,
+    #7b2cbf 80%,
+    #ff0055 100%
+  );
+  background-size: 260% 100%;
+  animation: silicaRgbFlowSideToSide 3s linear infinite;
+  -webkit-mask-image: url('/assets/silica-logo.png?v=r2-logo-transparent');
+  mask-image: url('/assets/silica-logo.png?v=r2-logo-transparent');
+  -webkit-mask-size: contain;
+  mask-size: contain;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  mask-position: center;
+  will-change: background-position;
+  transform: translate3d(0, 0, 0);
+  backface-visibility: hidden;
+  contain: layout paint;
+}
+
+.silica-rgb-edge-img {
+  filter: drop-shadow(-1.5px 0px 2.5px rgba(255, 0, 102, 0.65))
+          drop-shadow(1.5px 0px 2.5px rgba(0, 240, 255, 0.65));
+  transform: translate3d(0, 0, 0);
+  backface-visibility: hidden;
+}
+
+
+

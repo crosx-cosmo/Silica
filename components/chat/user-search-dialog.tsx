@@ -1,21 +1,39 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import * as React from 'react';
+import {
+  Search,
+  UserPlus,
+  UserCheck,
+  Clock,
+  MessageSquare,
+  Loader2,
+  AtSign,
+  AlertCircle,
+  Copy,
+  Check,
+  Lock,
+  Sparkles,
+} from 'lucide-react';
 import { Dialog } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
-import { Button } from '@/components/ui/button';
 import { Avatar } from '@/components/ui/avatar';
-import { ContactSearchSkeleton } from '@/components/ui/chat-skeletons';
-import { Search, Loader2, MessageSquarePlus, UserX, AlertCircle, Shield } from 'lucide-react';
-import { searchUsers } from '@/lib/services/user-service';
+import { Button } from '@/components/ui/button';
+import { searchUsersByQuery } from '@/lib/services/user-service';
 import { useAuth } from '@/hooks/use-auth';
+import { useUsersPresence } from '@/hooks/use-presence';
 import type { UserProfile } from '@/types/database.types';
+import type { FriendshipRelationState } from '@/lib/services/friend-service';
+import { toast } from 'sonner';
 
 interface UserSearchDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onSelectUser: (user: UserProfile) => void;
   isStartingConversation?: boolean;
+  relationByUserId?: Record<string, FriendshipRelationState>;
+  onSendFriendRequest?: (targetUser: UserProfile) => Promise<void>;
+  onConfirmFriendRequest?: (targetUser: UserProfile) => Promise<void>;
 }
 
 export function UserSearchDialog({
@@ -23,177 +41,343 @@ export function UserSearchDialog({
   onOpenChange,
   onSelectUser,
   isStartingConversation = false,
+  relationByUserId = {},
+  onSendFriendRequest,
+  onConfirmFriendRequest,
 }: UserSearchDialogProps) {
-  const { user: currentUser } = useAuth();
-  const [searchQuery, setSearchQuery] = useState('');
-  const [results, setResults] = useState<UserProfile[]>([]);
-  const [isSearching, setIsSearching] = useState(false);
-  const [hasSearched, setHasSearched] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { user: currentUser, profile: currentProfile } = useAuth();
+  const [searchQuery, setSearchQuery] = React.useState('');
+  const [results, setResults] = React.useState<UserProfile[]>([]);
+  const [isSearching, setIsSearching] = React.useState(false);
+  const [error, setError] = React.useState<string | null>(null);
+  const [selectedUserId, setSelectedUserId] = React.useState<string | null>(null);
+  const [actionUserId, setActionUserId] = React.useState<string | null>(null);
+  const [copiedId, setCopiedId] = React.useState(false);
 
-  // Debounced search
-  useEffect(() => {
-    const clean = searchQuery.trim().toLowerCase().replace(/^@/, '');
-    if (clean.length < 2) {
-      return;
+  // Only query live presence for users who are confirmed friends!
+  const confirmedFriendResultIds = React.useMemo(
+    () =>
+      results
+        .map((u) => u.id)
+        .filter((uid) => relationByUserId[uid] === 'friends'),
+    [results, relationByUserId]
+  );
+  const { presenceMap } = useUsersPresence(confirmedFriendResultIds);
+
+  const handleDialogOpenChange = React.useCallback(
+    (nextOpen: boolean) => {
+      if (!nextOpen) {
+        setSearchQuery('');
+        setResults([]);
+        setError(null);
+        setSelectedUserId(null);
+        setActionUserId(null);
+        setIsSearching(false);
+      }
+      onOpenChange(nextOpen);
+    },
+    [onOpenChange]
+  );
+
+  React.useEffect(() => {
+    let cancelled = false;
+    const trimmed = searchQuery.trim();
+    const cleaned = trimmed.replace(/^@/, '');
+
+    if (!cleaned || cleaned.length < 2) {
+      const clearTimer = window.setTimeout(() => {
+        if (cancelled) return;
+        setResults([]);
+        setIsSearching(false);
+        setError(null);
+      }, 0);
+      return () => {
+        cancelled = true;
+        window.clearTimeout(clearTimer);
+      };
     }
 
-    let isCancelled = false;
-
-    const timeout = setTimeout(async () => {
+    const timer = window.setTimeout(async () => {
+      if (cancelled) return;
       setIsSearching(true);
       setError(null);
-      const res = await searchUsers(clean, currentUser?.id);
-      if (!isCancelled) {
-        setIsSearching(false);
-        setHasSearched(true);
-        if (res.error) {
-          setError(res.error);
-        } else {
-          setResults(res.users);
-        }
+
+      const response = await searchUsersByQuery(
+        trimmed,
+        currentUser?.id,
+        15
+      );
+      if (cancelled) return;
+
+      setIsSearching(false);
+
+      if (response.error) {
+        setError(response.error);
+        setResults([]);
+      } else {
+        setResults(response.data);
       }
-    }, 350);
+    }, 200);
 
     return () => {
-      isCancelled = true;
-      clearTimeout(timeout);
+      cancelled = true;
+      window.clearTimeout(timer);
     };
   }, [searchQuery, currentUser?.id]);
 
-  const handleOpenChange = (newOpen: boolean) => {
-    if (!newOpen) {
-      setSearchQuery('');
-      setResults([]);
-      setIsSearching(false);
-      setHasSearched(false);
-      setError(null);
-    }
-    onOpenChange(newOpen);
-  };
-
-  const handleQueryChange = (val: string) => {
-    setSearchQuery(val);
-    const clean = val.trim().toLowerCase().replace(/^@/, '');
-    if (clean.length < 2) {
-      setResults([]);
-      setIsSearching(false);
-      setHasSearched(false);
-      setError(null);
+  const handleCopyMyUserId = async () => {
+    const idToCopy = currentProfile?.username
+      ? `@${currentProfile.username}`
+      : currentUser?.id || '';
+    if (!idToCopy) return;
+    try {
+      await navigator.clipboard.writeText(idToCopy);
+      setCopiedId(true);
+      toast.success(`Copied your User ID (${idToCopy})`);
+      window.setTimeout(() => setCopiedId(false), 1800);
+    } catch {
+      toast.error('Could not copy User ID');
     }
   };
 
-  const handleSelect = (selected: UserProfile) => {
-    onSelectUser(selected);
+  const handleAction = async (targetUser: UserProfile) => {
+    const relation: FriendshipRelationState =
+      relationByUserId[targetUser.id] || 'none';
+
+    if (relation === 'friends') {
+      setSelectedUserId(targetUser.id);
+      onSelectUser(targetUser);
+      return;
+    }
+
+    if (relation === 'pending_incoming' && onConfirmFriendRequest) {
+      setActionUserId(targetUser.id);
+      await onConfirmFriendRequest(targetUser);
+      setActionUserId(null);
+      return;
+    }
+
+    if (relation === 'none' && onSendFriendRequest) {
+      setActionUserId(targetUser.id);
+      await onSendFriendRequest(targetUser);
+      setActionUserId(null);
+    }
   };
 
   return (
     <Dialog
       open={open}
-      onOpenChange={handleOpenChange}
-      title="Discover & Message Users"
-      description="Search verified users by handle or name to start an encrypted private conversation."
+      onOpenChange={handleDialogOpenChange}
+      title="Find & Add Friend by User ID"
+      description="1. Search User ID or @handle → 2. Add Friend → 3. Friend Confirms → Both can Converse & view Status/Story."
     >
-      <div className="space-y-4">
+
+      <div className="space-y-3.5">
+        {/* Current User's Shareable User ID Pill */}
+        {currentUser && (
+          <div className="flex items-center justify-between gap-2 rounded-xl border border-[#E5E0FA] bg-[#F7F5FF] px-3 py-2 text-xs dark:border-[#2C2846] dark:bg-[#1B182E]">
+            <div className="min-w-0">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-[#6D5CE7] dark:text-[#D9F99D]">
+                Your Shareable User ID
+              </span>
+              <p className="truncate font-mono text-xs font-semibold text-[#1D1B2B] dark:text-white">
+                @{currentProfile?.username || 'user'}{' '}
+                <span className="text-[10.5px] font-normal text-[#7E7999] dark:text-[#9D98B5]">
+                  ({currentUser.id.slice(0, 12)}…)
+                </span>
+              </p>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={handleCopyMyUserId}
+              className="h-7 shrink-0 gap-1 rounded-lg px-2.5 text-[11px] cursor-pointer"
+            >
+              {copiedId ? (
+                <>
+                  <Check className="h-3 w-3 text-emerald-500" />
+                  <span>Copied</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3 w-3 text-[#6D5CE7]" />
+                  <span>Copy ID</span>
+                </>
+              )}
+            </Button>
+          </div>
+        )}
+
         {/* Search Input */}
         <div className="relative">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#7E7999]" />
           <Input
-            placeholder="Search by name or @username..."
+            placeholder="Search exact User ID, @username, or display name..."
             value={searchQuery}
-            onChange={(e) => handleQueryChange(e.target.value)}
-            startIcon={<Search className="h-4 w-4" />}
-            endIcon={
-              isSearching ? <Loader2 className="h-4 w-4 animate-spin text-zinc-400" /> : undefined
-            }
+            onChange={(e) => setSearchQuery(e.target.value)}
+            className="pl-9 pr-9"
             autoFocus
-            className="text-xs h-9"
           />
+          {isSearching && (
+            <Loader2 className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-[#6D5CE7]" />
+          )}
         </div>
 
+        {/* Error Display */}
         {error && (
-          <div className="rounded-lg border border-red-200 bg-red-50/80 p-2.5 text-xs text-red-700 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-300 flex items-center gap-2">
+          <div className="flex items-center gap-2 rounded-xl border border-red-500/20 bg-red-500/10 p-3 text-xs text-red-600 dark:text-red-400">
             <AlertCircle className="h-4 w-4 shrink-0" />
             <span>{error}</span>
           </div>
         )}
 
-        {/* Results Viewport */}
-        <div className="min-h-[220px] max-h-[320px] overflow-y-auto divide-y divide-zinc-100 rounded-xl border border-zinc-200/80 bg-zinc-50/30 dark:divide-zinc-900 dark:border-zinc-800/80 dark:bg-zinc-950/30">
-          {searchQuery.trim().length < 2 && (
-            <div className="flex h-[220px] flex-col items-center justify-center p-6 text-center text-zinc-400 dark:text-zinc-500">
-              <Search className="h-8 w-8 mb-2 stroke-1 opacity-50" />
-              <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400">
-                Type at least 2 characters to search
-              </p>
-              <p className="mt-0.5 text-2xs">Discover users on the Whisper private network</p>
-            </div>
-          )}
-
-          {searchQuery.trim().length >= 2 && isSearching && results.length === 0 && (
-            <ContactSearchSkeleton count={3} />
-          )}
-
-          {searchQuery.trim().length >= 2 && !isSearching && hasSearched && results.length === 0 && (
-            <div className="flex h-[220px] flex-col items-center justify-center p-6 text-center text-zinc-400 dark:text-zinc-500">
-              <UserX className="h-8 w-8 mb-2 stroke-1 opacity-50" />
-              <p className="text-xs font-medium text-zinc-600 dark:text-zinc-400">No users found</p>
-              <p className="mt-0.5 text-2xs">Check the username spelling or search by display name</p>
-            </div>
-          )}
-
-          {results.map((targetUser) => (
-            <div
-              key={targetUser.id}
-              className="flex items-center justify-between gap-3 p-3 hover:bg-zinc-100/60 transition-colors dark:hover:bg-zinc-900/60"
-            >
-              <div className="flex items-center gap-3 min-w-0">
-                <Avatar
-                  src={targetUser.avatar_url}
-                  fallbackText={targetUser.display_name}
-                  size="md"
-                  status="online"
-                  showStatus
-                  className="ring-1 ring-zinc-300 dark:ring-zinc-700 shrink-0"
-                />
-                <div className="min-w-0 text-left">
-                  <p className="text-sm font-medium text-zinc-900 dark:text-zinc-100 truncate">
-                    {targetUser.display_name}
-                  </p>
-                  <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
-                    @{targetUser.username}
-                  </p>
-                  {targetUser.bio && (
-                    <p className="text-2xs text-zinc-400 dark:text-zinc-500 truncate mt-0.5 max-w-xs">
-                      {targetUser.bio}
-                    </p>
-                  )}
-                </div>
+        {/* Results Container */}
+        <div className="max-h-72 overflow-y-auto divide-y divide-[#ECEAF7] rounded-xl border border-[#ECEAF7] bg-[#FAF9FF] dark:divide-[#26243A] dark:border-[#26243A] dark:bg-[#151422]">
+          {searchQuery.trim().replace(/^@/, '').length < 2 ? (
+            <div className="flex flex-col items-center justify-center py-9 px-4 text-center">
+              <div className="mb-2.5 flex h-10 w-10 items-center justify-center rounded-full bg-[#EFEAFF] text-[#6D5CE7] dark:bg-[#25213D] dark:text-[#D9F99D]">
+                <AtSign className="h-5 w-5" />
               </div>
-
-              <Button
-                size="sm"
-                variant="default"
-                disabled={isStartingConversation}
-                onClick={() => handleSelect(targetUser)}
-                className="gap-1.5 shrink-0 text-xs h-8"
-              >
-                {isStartingConversation ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <MessageSquarePlus className="h-3.5 w-3.5" />
-                )}
-                <span>Message</span>
-              </Button>
+              <p className="text-xs font-semibold text-[#1D1B2B] dark:text-white">
+                Search by User ID or @username
+              </p>
+              <p className="mt-1 text-[11px] text-[#7E7999] dark:text-[#9D98B5]">
+                Status, Stories, and Conversations are private to confirmed friends only.
+              </p>
             </div>
-          ))}
-        </div>
+          ) : !isSearching && results.length === 0 && !error ? (
+            <div className="flex flex-col items-center justify-center py-9 px-4 text-center">
+              <p className="text-xs font-semibold text-[#1D1B2B] dark:text-white">
+                No user found matching &ldquo;{searchQuery}&rdquo;
+              </p>
+              <p className="mt-1 text-[11px] text-[#7E7999] dark:text-[#9D98B5]">
+                Double-check the User ID or @username handle.
+              </p>
+            </div>
+          ) : (
+            results.map((profile) => {
+              const relation: FriendshipRelationState =
+                relationByUserId[profile.id] || 'none';
+              const isConfirmedFriend = relation === 'friends';
+              const isSelectingThis =
+                (isStartingConversation && selectedUserId === profile.id) ||
+                actionUserId === profile.id;
+              const liveStatus = isConfirmedFriend
+                ? presenceMap[profile.id]?.status || 'offline'
+                : 'offline';
 
-        {/* Security Notice */}
-        <div className="flex items-center gap-2 rounded-lg bg-zinc-100/70 px-3 py-2 text-2xs text-zinc-500 dark:bg-zinc-900/60 dark:text-zinc-400">
-          <Shield className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
-          <span>
-            Only verified public profiles and handles are discoverable. Emails and private credentials remain strictly protected.
-          </span>
+              return (
+                <div
+                  key={profile.id}
+                  className="flex w-full items-center justify-between gap-3 p-3 text-left transition-colors hover:bg-white dark:hover:bg-[#1C1A2E]"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <Avatar
+                      src={profile.avatar_url}
+                      fallbackText={profile.display_name || profile.username}
+                      size="md"
+                      status={liveStatus}
+                    />
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <p className="truncate text-sm font-bold text-[#1D1B2B] dark:text-white">
+                          {profile.display_name}
+                        </p>
+                        {isConfirmedFriend && (
+                          <span className="inline-flex items-center gap-0.5 rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[9.5px] font-bold text-emerald-700 dark:text-emerald-300">
+                            <UserCheck className="h-2.5 w-2.5" />
+                            <span>Friend</span>
+                          </span>
+                        )}
+                      </div>
+                      <p className="truncate text-xs font-medium text-[#6D5CE7] dark:text-[#C5BAFF]">
+                        @{profile.username}
+                      </p>
+                      <p className="mt-0.5 flex items-center gap-1 truncate text-[10.5px] text-[#7E7999] dark:text-[#9D98B5]">
+                        {isConfirmedFriend ? (
+                          <>
+                            <Sparkles className="h-2.5 w-2.5 text-[#6D5CE7]" />
+                            <span>
+                              {liveStatus === 'online'
+                                ? 'Online now • Confirmed Friend'
+                                : 'Confirmed Friend'}
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            <Lock className="h-2.5 w-2.5 shrink-0 text-[#8D89A3]" />
+                            <span>Status & Story hidden until friends</span>
+                          </>
+                        )}
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Step-by-Step Friend Flow Action Button */}
+                  <div className="shrink-0">
+                    {relation === 'none' && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={isSelectingThis}
+                        onClick={() => void handleAction(profile)}
+                        className="h-8 gap-1.5 rounded-xl bg-[#6D5CE7] px-3 text-xs font-bold text-white hover:bg-[#5B4AD1] cursor-pointer"
+                      >
+                        {isSelectingThis ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <UserPlus className="h-3.5 w-3.5" />
+                        )}
+                        <span>Add Friend</span>
+                      </Button>
+                    )}
+
+                    {relation === 'pending_outgoing' && (
+                      <span className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] font-bold text-amber-700 dark:text-amber-300">
+                        <Clock className="h-3.5 w-3.5" />
+                        <span>Request Sent</span>
+                      </span>
+                    )}
+
+                    {relation === 'pending_incoming' && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={isSelectingThis}
+                        onClick={() => void handleAction(profile)}
+                        className="h-8 gap-1.5 rounded-xl bg-emerald-600 px-3 text-xs font-bold text-white hover:bg-emerald-500 cursor-pointer"
+                      >
+                        {isSelectingThis ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <UserCheck className="h-3.5 w-3.5" />
+                        )}
+                        <span>Confirm Friend</span>
+                      </Button>
+                    )}
+
+                    {relation === 'friends' && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={isSelectingThis}
+                        onClick={() => void handleAction(profile)}
+                        className="h-8 gap-1.5 rounded-xl bg-[#1D1B2B] px-3 text-xs font-bold text-white hover:bg-[#2F2B46] dark:bg-[#D9F99D] dark:text-[#14141F] cursor-pointer"
+                      >
+                        {isSelectingThis ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <MessageSquare className="h-3.5 w-3.5" />
+                        )}
+                        <span>Message</span>
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              );
+            })
+          )}
         </div>
       </div>
     </Dialog>

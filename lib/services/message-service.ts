@@ -5,12 +5,14 @@
  */
 
 import {
+  arrayUnion,
   collection,
   deleteDoc,
   doc,
   getDoc,
   serverTimestamp,
   setDoc,
+  Timestamp,
   updateDoc,
   writeBatch,
 } from 'firebase/firestore';
@@ -43,6 +45,8 @@ import { parseEphemeralStoryReactionContent } from '@/lib/services/story-service
 
 export { firestoreTimestampToIso };
 export const MAX_MESSAGE_LENGTH = 2800;
+export const EDIT_MESSAGE_WINDOW_MS = 5 * 60 * 1000;
+export const DELETE_EVERYONE_AFTER_SEEN_WINDOW_MS = 5 * 60 * 1000;
 
 export function cacheUserProfile(profile: UserProfile): void {
   setCachedUserProfile(profile);
@@ -62,6 +66,8 @@ export interface SendFirestoreMessageParams {
   replySenderName?: string;
   replyExcerpt?: string;
   attachments?: NewAttachmentPayload[];
+  isForwarded?: boolean;
+  ttlSeconds?: number;
 }
 
 function encodeEmojiHex(emoji: string): string {
@@ -157,6 +163,10 @@ export function mapFirestoreMessageDoc(
     : null;
 
   const senderId = String(data.senderId || '');
+  const isForwarded = Boolean(data.isForwarded);
+  const hiddenBy = Array.isArray(data.hiddenBy)
+    ? (data.hiddenBy as unknown[]).map(String).filter(Boolean)
+    : [];
 
   return {
     id,
@@ -169,8 +179,13 @@ export function mapFirestoreMessageDoc(
     attachments: mappedAttachments,
     edited_at: isEdited && data.editedAt ? firestoreTimestampToIso(data.editedAt) : null,
     deleted_at: isDeleted && data.deletedAt ? firestoreTimestampToIso(data.deletedAt) : null,
+    expires_at: data.expiresAt ? firestoreTimestampToIso(data.expiresAt) : null,
+    ttl_seconds:
+      typeof data.ttlSeconds === 'number' && data.ttlSeconds > 0 ? data.ttlSeconds : null,
     read_by: typeof data.readBy === 'string' && data.readBy ? data.readBy : null,
     read_at: data.readAt ? firestoreTimestampToIso(data.readAt) : null,
+    is_forwarded: isForwarded,
+    hidden_by: hiddenBy,
     created_at: createdAt,
     updated_at: updatedAt,
     reactions: reactionsMap.get(id) || [],
@@ -249,6 +264,8 @@ export async function sendMessage(
     replySenderName = '',
     replyExcerpt = '',
     attachments = [],
+    isForwarded = false,
+    ttlSeconds = 0,
   } = params;
 
   if (!conversationId || !senderId) {
@@ -339,7 +356,17 @@ export async function sendMessage(
           : replyExcerpt.slice(0, 240)
         : '';
 
-    await setDoc(newMsgRef, {
+    const validTtlSet = new Set([300, 3600, 86400, 604800, 2592000]);
+    const effectiveTtlSeconds =
+      resolvedType !== 'system' && validTtlSet.has(Number(ttlSeconds))
+        ? Number(ttlSeconds)
+        : 0;
+    const expiresAtDate =
+      effectiveTtlSeconds > 0
+        ? new Date(Date.now() + effectiveTtlSeconds * 1000)
+        : null;
+
+    const docPayload: Record<string, unknown> = {
       conversationId,
       senderId,
       participants,
@@ -353,11 +380,20 @@ export async function sendMessage(
       editedAt: null,
       isDeleted: false,
       deletedAt: null,
+      isForwarded: Boolean(isForwarded),
+      hiddenBy: [],
       readBy: '',
       readAt: null,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
-    });
+    };
+
+    if (expiresAtDate && effectiveTtlSeconds > 0) {
+      docPayload.expiresAt = Timestamp.fromDate(expiresAtDate);
+      docPayload.ttlSeconds = effectiveTtlSeconds;
+    }
+
+    await setDoc(newMsgRef, docPayload);
 
     const parsedStoryReaction = parseEphemeralStoryReactionContent(trimmed);
     const rawPreviewText = parsedStoryReaction
@@ -411,8 +447,12 @@ export async function sendMessage(
         attachments: hydratedAttachments,
         edited_at: null,
         deleted_at: null,
+        expires_at: expiresAtDate ? expiresAtDate.toISOString() : null,
+        ttl_seconds: effectiveTtlSeconds > 0 ? effectiveTtlSeconds : null,
         read_by: null,
         read_at: null,
+        is_forwarded: Boolean(isForwarded),
+        hidden_by: [],
         created_at: nowIso,
         updated_at: nowIso,
         reactions: [],
@@ -503,6 +543,87 @@ export async function deleteMessage(
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : 'Failed to delete message.';
     return { success: false, error: msg };
+  }
+}
+
+/**
+ * Permanently deletes an expired auto-delete message document from Firestore and purges its R2 attachments.
+ */
+export async function purgeExpiredMessage(
+  conversationId: string,
+  messageId: string,
+  attachmentPaths: string[] = []
+): Promise<void> {
+  if (!conversationId || !messageId) return;
+  try {
+    await deleteDoc(doc(db, 'conversations', conversationId, 'messages', messageId));
+    if (attachmentPaths.length > 0) {
+      await Promise.allSettled(
+        attachmentPaths.map((path) => cleanupOrphanedStorageFile(path))
+      );
+    }
+  } catch {
+    // Non-fatal if already deleted by another participant or clock skew
+  }
+}
+
+/**
+ * Hides a message solely for the current user ("Delete From Me") by appending userId to hiddenBy
+ * in Firestore (plus a local storage mirror for instant offline resilience).
+ */
+const LOCAL_HIDDEN_MESSAGES_KEY = 'silica_hidden_messages_v1';
+
+export function getLocallyHiddenMessageIds(userId: string): Set<string> {
+  if (typeof window === 'undefined' || !userId) return new Set();
+  try {
+    const raw = window.localStorage.getItem(`${LOCAL_HIDDEN_MESSAGES_KEY}_${userId}`);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    return new Set(Array.isArray(parsed) ? parsed.map(String) : []);
+  } catch {
+    return new Set();
+  }
+}
+
+export function addLocallyHiddenMessageId(userId: string, messageId: string): void {
+  if (typeof window === 'undefined' || !userId || !messageId) return;
+  try {
+    const existing = getLocallyHiddenMessageIds(userId);
+    existing.add(messageId);
+    window.localStorage.setItem(
+      `${LOCAL_HIDDEN_MESSAGES_KEY}_${userId}`,
+      JSON.stringify(Array.from(existing).slice(-500))
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export async function deleteMessageForMe(
+  conversationId: string,
+  messageId: string,
+  userId: string
+): Promise<{ success: boolean; error?: string }> {
+  if (!conversationId || !messageId || !userId) {
+    return { success: false, error: 'Missing required parameters.' };
+  }
+
+  addLocallyHiddenMessageId(userId, messageId);
+
+  if (messageId.startsWith('temp_')) {
+    return { success: true };
+  }
+
+  try {
+    const msgRef = doc(db, 'conversations', conversationId, 'messages', messageId);
+    await updateDoc(msgRef, {
+      hiddenBy: arrayUnion(userId),
+      updatedAt: serverTimestamp(),
+    });
+    return { success: true };
+  } catch {
+    // Even if Firestore update fails (e.g. legacy doc schema), local hide succeeds immediately
+    return { success: true };
   }
 }
 

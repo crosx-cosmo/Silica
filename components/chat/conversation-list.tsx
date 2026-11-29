@@ -19,7 +19,6 @@ import {
   CheckCheck,
   X,
 } from 'lucide-react';
-import { motion } from 'motion/react';
 import { Avatar } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -75,7 +74,7 @@ interface ConversationListProps {
   onRetry?: () => void;
 }
 
-export function ConversationList({
+export const ConversationList = React.memo(function ConversationList({
   mode = 'active',
   conversations = [],
   archivedCount = 0,
@@ -98,8 +97,9 @@ export function ConversationList({
   error = null,
   onRetry,
 }: ConversationListProps) {
-  const { user } = useAuth();
+  const { user, profile } = useAuth();
   const currentUserId = user?.id || null;
+  const myReadReceiptsEnabled = profile?.read_receipts_enabled !== false;
   const [internalSearchQuery, setInternalSearchQuery] = React.useState('');
   const searchQuery =
     externalSearchQuery !== undefined ? externalSearchQuery : internalSearchQuery;
@@ -459,15 +459,19 @@ export function ConversationList({
                 chat.last_message?.sender_id &&
                 chat.last_message.sender_id === currentUserId
             );
-            const isOutgoingSeen = Boolean(chat.last_message?.is_read);
+            const partnerReadReceiptsEnabled =
+              isGroup || chat.other_participant?.read_receipts_enabled !== false;
+            const isOutgoingSeen = Boolean(
+              myReadReceiptsEnabled &&
+                partnerReadReceiptsEnabled &&
+                chat.last_message?.is_read
+            );
 
             return (
-              <motion.div
+              <div
                 key={chat.id}
                 role="button"
                 tabIndex={0}
-                whileHover={{ x: 2 }}
-                whileTap={{ scale: 0.99 }}
                 onClick={() => onSelectConversation?.(chat.id)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' || e.key === ' ') {
@@ -476,7 +480,7 @@ export function ConversationList({
                   }
                 }}
                 className={cn(
-                  'group w-full flex items-center gap-3 rounded-2xl px-3 py-3 text-left transition-colors relative cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#B5A8FF]',
+                  'group w-full flex items-center gap-3 rounded-2xl px-3 py-3 text-left transition-[background-color,transform] duration-150 ease-out active:scale-[0.99] relative cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#B5A8FF]',
                   isSelected
                     ? 'bg-[#E9F9EA] dark:bg-[#192F23]'
                     : 'hover:bg-[#F7F6FC] dark:hover:bg-[#1D1C2B]'
@@ -698,10 +702,10 @@ export function ConversationList({
                     )}
                   </div>
                 )}
-              </motion.div>
+              </div>
             );
           })}
       </div>
     </div>
   );
-}
+});

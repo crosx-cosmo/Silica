@@ -80,6 +80,10 @@
         "isDiscoverable": {
           "type": "boolean"
         },
+        "readReceiptsEnabled": {
+          "type": "boolean",
+          "description": "User-configurable privacy preference to enable or disable double-checkmark message read receipts."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -190,6 +194,11 @@
           "type": "string",
           "format": "date-time"
         },
+        "disappearingTimerSeconds": {
+          "type": "number",
+          "enum": [0, 300, 3600, 86400, 604800, 2592000],
+          "description": "Auto-delete timer in seconds for new messages in this conversation (0 = Off, 300 = 5m, 3600 = 1h, 86400 = 24h, 604800 = 7d, 2592000 = 30d)."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -276,7 +285,7 @@
     },
     "Message": {
       "title": "Message",
-      "description": "Encrypted chat message supporting replies, edits, soft deletion, and Cloudflare R2 attachment metadata.",
+      "description": "Encrypted chat message supporting replies, edits, soft deletion, auto-delete expiration timer, and Cloudflare R2 attachment metadata.",
       "type": "object",
       "properties": {
         "conversationId": {
@@ -332,6 +341,14 @@
           "type": "string",
           "format": "date-time"
         },
+        "isForwarded": {
+          "type": "boolean",
+          "description": "Whether this message was forwarded from another conversation or message."
+        },
+        "hiddenBy": {
+          "type": "array",
+          "description": "Bounded array of participant UIDs who chose 'Delete From Me' on this message."
+        },
         "readBy": {
           "type": "string",
           "maxLength": 128,
@@ -341,6 +358,16 @@
           "type": "string",
           "format": "date-time",
           "description": "Server timestamp when the recipient viewed this individual message."
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Optional auto-delete expiration timestamp after which the message automatically deletes itself."
+        },
+        "ttlSeconds": {
+          "type": "number",
+          "enum": [0, 300, 3600, 86400, 604800, 2592000],
+          "description": "Optional auto-delete duration in seconds applied when the message was sent."
         },
         "createdAt": {
           "type": "string",
@@ -688,6 +715,64 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "Friendship": {
+      "title": "Friendship",
+      "description": "Friend request and confirmed friendship relationship between two users.",
+      "type": "object",
+      "properties": {
+        "participantA": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Lexicographically first user UID."
+        },
+        "participantB": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Lexicographically second user UID."
+        },
+        "participants": {
+          "type": "array",
+          "description": "Array of two user UIDs [participantA, participantB]."
+        },
+        "requesterId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "UID of the 1st person who searched User ID and clicked Add Friend."
+        },
+        "receiverId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "UID of the 2nd person who must confirm the friend request."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "accepted"],
+          "description": "Current status of the friend request."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "participantA",
+        "participantB",
+        "participants",
+        "requesterId",
+        "receiverId",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -738,6 +823,10 @@
     "/calls/{callId}": {
       "schema": { "$ref": "#/entities/CallSession" },
       "description": "Real-time WebRTC audio and video call signaling session between conversation participants."
+    },
+    "/friendships/{friendshipId}": {
+      "schema": { "$ref": "#/entities/Friendship" },
+      "description": "Friend requests and confirmed friendships between two users."
     }
   }
 }

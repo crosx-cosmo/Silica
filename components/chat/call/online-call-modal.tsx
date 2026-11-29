@@ -17,18 +17,36 @@ import {
   ShieldCheck,
   Radio,
   Activity,
+  Wifi,
+  WifiOff,
+   AlertTriangle,
+  Expand,
+  Shrink,
+  Sparkles,
+  X,
 } from 'lucide-react';
+import { motion, AnimatePresence } from 'motion/react';
+import gsap from 'gsap';
 import { Avatar } from '@/components/ui/avatar';
 import { WebRtcDiagnosticsOverlay } from '@/components/chat/call/webrtc-diagnostics-overlay';
 import { generateConversationSafetyFingerprint } from '@/lib/crypto/e2ee-service';
+import {
+  VIDEO_FACE_FILTERS,
+  SmoothFaceTracker,
+  renderFaceFilterOverlay,
+  type VideoFaceFilterId,
+} from '@/lib/services/video-face-filter-engine';
 import {
   RTC_ICE_SERVERS,
   addCallIceCandidate,
   answerIncomingCallSession,
   buildCallDocId,
+  enhanceSdpForSmoothMedia,
   fetchCallSession,
+  getCallAudioMasterOutputNode,
   getSharedCallAudioContext,
   initiateOutgoingCallSession,
+  preRingOutgoingCallSession,
   pushCallAudioRelayChunk,
   pushCallVideoRelayFrame,
   subscribeToCallSession,
@@ -96,14 +114,30 @@ export function OnlineCallModal({
   const [isSpeakerOn, setIsSpeakerOn] = React.useState(true);
   const [isMinimized, setIsMinimized] = React.useState(false);
   const [hasRemoteVideo, setHasRemoteVideo] = React.useState(false);
-  const [relayRemoteVideoFrame, setRelayRemoteVideoFrame] = React.useState<string>('');
+  const [hasRelayVideo, setHasRelayVideo] = React.useState(false);
   const [isRelayActive, setIsRelayActive] = React.useState(false);
   const [hasLocalVideo, setHasLocalVideo] = React.useState(false);
   const [elapsedSeconds, setElapsedSeconds] = React.useState(0);
   const [safetyEmojis, setSafetyEmojis] = React.useState<string[]>(['🔒', '⚡', '🛡️', '✨']);
-  const [micLevel, setMicLevel] = React.useState(18);
   const [streamRevision, setStreamRevision] = React.useState(0);
   const [showDiagnostics, setShowDiagnostics] = React.useState(false);
+  const [networkQuality, setNetworkQuality] = React.useState<'excellent' | 'good' | 'low'>('excellent');
+  const [networkRttMs, setNetworkRttMs] = React.useState<number | null>(null);
+  const [packetLossPct, setPacketLossPct] = React.useState<number>(0);
+  const [isBrowserFullscreen, setIsBrowserFullscreen] = React.useState(false);
+  const [activeFaceFilter, setActiveFaceFilter] = React.useState<VideoFaceFilterId>('none');
+  const [showFilterTray, setShowFilterTray] = React.useState(false);
+
+  const callStageContainerRef = React.useRef<HTMLDivElement | null>(null);
+  const acousticPulseRingRef = React.useRef<HTMLDivElement | null>(null);
+  const remoteRelayCanvasRef = React.useRef<HTMLCanvasElement | null>(null);
+  const localFilterOverlayCanvasRef = React.useRef<HTMLCanvasElement | null>(null);
+  const faceTrackerRef = React.useRef<SmoothFaceTracker | null>(null);
+  const activeFaceFilterRef = React.useRef<VideoFaceFilterId>('none');
+  const hasRelayVideoRef = React.useRef<boolean>(false);
+  const networkQualityRef = React.useRef<'excellent' | 'good' | 'low'>('excellent');
+  const lastPacketsReceivedRef = React.useRef<number>(0);
+  const lastPacketsLostRef = React.useRef<number>(0);
 
   const localVideoRef = React.useRef<HTMLVideoElement | null>(null);
   const remoteVideoRef = React.useRef<HTMLVideoElement | null>(null);
@@ -159,6 +193,7 @@ export function OnlineCallModal({
 
   React.useEffect(() => {
     onCloseRef.current = onClose;
+    activeFaceFilterRef.current = activeFaceFilter;
     callMetaRef.current = {
       currentUserName,
       currentUserAvatar,
@@ -172,6 +207,7 @@ export function OnlineCallModal({
     };
   }, [
     onClose,
+    activeFaceFilter,
     currentUserName,
     currentUserAvatar,
     participantsKey,
@@ -182,6 +218,99 @@ export function OnlineCallModal({
     isVideoEnabled,
     isScreenSharing,
   ]);
+
+  const triggerDockButtonPulse = React.useCallback((el: HTMLElement | null) => {
+    if (!el) return;
+    gsap.fromTo(
+      el,
+      { scale: 0.9 },
+      { scale: 1, duration: 0.36, ease: 'elastic.out(1.25, 0.45)', overwrite: 'auto' }
+    );
+  }, []);
+
+  // 60fps Hardware-Accelerated Local AR Face Filter Overlay & WebRTC Track Compositor
+  React.useEffect(() => {
+    if (!open) return;
+    if (!faceTrackerRef.current) {
+      faceTrackerRef.current = new SmoothFaceTracker();
+    }
+    const tracker = faceTrackerRef.current;
+    let rafId: number | null = null;
+    let active = true;
+
+    const renderLoop = (nowMs: number) => {
+      if (!active) return;
+      const overlayCanvas = localFilterOverlayCanvasRef.current;
+      const videoEl = localVideoRef.current;
+      const currentFilter = activeFaceFilterRef.current;
+
+      if (
+        overlayCanvas &&
+        videoEl &&
+        currentFilter !== 'none' &&
+        !isScreenSharing &&
+        isVideoEnabled &&
+        videoEl.readyState >= 2 &&
+        videoEl.videoWidth > 0 &&
+        videoEl.videoHeight > 0
+      ) {
+        const rect = overlayCanvas.getBoundingClientRect();
+        const targetW = Math.max(240, Math.min(640, Math.round(rect.width * 1.25) || 360));
+        const targetH = Math.max(240, Math.min(640, Math.round(rect.height * 1.25) || 480));
+        if (overlayCanvas.width !== targetW || overlayCanvas.height !== targetH) {
+          overlayCanvas.width = targetW;
+          overlayCanvas.height = targetH;
+        }
+        const ctx = overlayCanvas.getContext('2d');
+        if (ctx) {
+          ctx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
+          const anchor = tracker.update(videoEl, nowMs);
+          // Mirror X coordinate because local preview video uses scale-x-[-1]
+          const mirroredAnchor = {
+            ...anchor,
+            cx: 1 - anchor.cx,
+            tilt: -anchor.tilt,
+          };
+          renderFaceFilterOverlay(
+            ctx,
+            overlayCanvas.width,
+            overlayCanvas.height,
+            currentFilter,
+            mirroredAnchor,
+            nowMs
+          );
+        }
+      } else if (overlayCanvas) {
+        const ctx = overlayCanvas.getContext('2d');
+        if (ctx) {
+          ctx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
+        }
+      }
+
+      if (currentFilter !== 'none' && isVideoEnabled && !isScreenSharing) {
+        rafId = window.requestAnimationFrame(renderLoop);
+      }
+    };
+
+    if (activeFaceFilter !== 'none' && isVideoEnabled && !isScreenSharing) {
+      rafId = window.requestAnimationFrame(renderLoop);
+    } else if (localFilterOverlayCanvasRef.current) {
+      const ctx = localFilterOverlayCanvasRef.current.getContext('2d');
+      ctx?.clearRect(
+        0,
+        0,
+        localFilterOverlayCanvasRef.current.width,
+        localFilterOverlayCanvasRef.current.height
+      );
+    }
+
+    return () => {
+      active = false;
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+      }
+    };
+  }, [open, activeFaceFilter, isVideoEnabled, isScreenSharing]);
 
   // Load E2EE verification emojis for call verification header
   React.useEffect(() => {
@@ -273,20 +402,40 @@ export function OnlineCallModal({
           const source = ctx.createBufferSource();
           source.buffer = audioBuffer;
           const gainNode = ctx.createGain();
-          gainNode.gain.value = 1.25;
-          source.connect(gainNode);
-          gainNode.connect(ctx.destination);
+
+          // Adaptive lookahead jitter buffer: 48ms on high network, 105ms on low/jittery network
+          const adaptiveLookahead =
+            networkQualityRef.current === 'low'
+              ? 0.105
+              : networkQualityRef.current === 'good'
+              ? 0.068
+              : 0.048;
 
           const now = ctx.currentTime;
-          // Maintain a smooth 45ms jitter buffer window; reset if clock drifted
           if (
             nextAudioPlayTimeRef.current < now ||
-            nextAudioPlayTimeRef.current > now + 2.4
+            nextAudioPlayTimeRef.current > now + 2.5
           ) {
-            nextAudioPlayTimeRef.current = now + 0.045;
+            nextAudioPlayTimeRef.current = now + adaptiveLookahead;
           }
-          source.start(nextAudioPlayTimeRef.current);
-          nextAudioPlayTimeRef.current += audioBuffer.duration;
+
+          const startAt = nextAudioPlayTimeRef.current;
+          const dur = audioBuffer.duration;
+          // Micro-envelope fade-in/out (8ms) + 8ms overlap crossfade eliminates boundary clicks, pops, and stutter
+          const fadeSec = Math.min(0.008, dur * 0.12);
+          gainNode.gain.setValueAtTime(0.01, startAt);
+          gainNode.gain.linearRampToValueAtTime(1.15, startAt + fadeSec);
+          if (dur > fadeSec * 2) {
+            gainNode.gain.setValueAtTime(1.15, startAt + dur - fadeSec);
+            gainNode.gain.linearRampToValueAtTime(0.01, startAt + dur);
+          }
+
+          const masterTarget = getCallAudioMasterOutputNode(ctx);
+          source.connect(gainNode);
+          gainNode.connect(masterTarget);
+          source.start(startAt);
+          // Overlap consecutive chunks by 8ms for continuous gapless voice stream
+          nextAudioPlayTimeRef.current = startAt + Math.max(0.02, dur - 0.008);
         })
         .catch(() => {
           fallbackDomPlay();
@@ -294,6 +443,41 @@ export function OnlineCallModal({
     },
     [ensurePlaybackAudioContext]
   );
+
+  const drawIncomingRelayFrameToCanvas = React.useCallback((frameDataUrl: string) => {
+    const img = new window.Image();
+    img.decoding = 'async';
+    const paintToCanvas = () => {
+      const canvasEl = remoteRelayCanvasRef.current;
+      if (!canvasEl || img.naturalWidth === 0 || img.naturalHeight === 0) return;
+      if (canvasEl.width !== img.naturalWidth || canvasEl.height !== img.naturalHeight) {
+        canvasEl.width = img.naturalWidth;
+        canvasEl.height = img.naturalHeight;
+      }
+      const ctx = canvasEl.getContext('2d', { alpha: false });
+      if (!ctx) return;
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      // Temporal cross-blend (0.86 alpha over previous frame) smooths frame transitions and removes judder
+      ctx.globalAlpha = hasRelayVideoRef.current ? 0.86 : 1.0;
+      ctx.drawImage(img, 0, 0, canvasEl.width, canvasEl.height);
+      ctx.globalAlpha = 1.0;
+
+      if (!hasRelayVideoRef.current) {
+        hasRelayVideoRef.current = true;
+        setHasRelayVideo(true);
+      }
+    };
+
+    img.onload = () => {
+      if (typeof img.decode === 'function') {
+        img.decode().then(paintToCanvas).catch(paintToCanvas);
+      } else {
+        paintToCanvas();
+      }
+    };
+    img.src = frameDataUrl;
+  }, []);
 
   const stopAllStreams = React.useCallback(() => {
     if (analyserFrameRef.current !== null) {
@@ -397,13 +581,22 @@ export function OnlineCallModal({
       audioCtxRef.current = ctx;
 
       const data = new Uint8Array(analyser.frequencyBinCount);
-      const tick = () => {
+      let lastPaintMs = 0;
+      const tick = (nowMs: number) => {
         if (!audioCtxRef.current) return;
-        analyser.getByteFrequencyData(data);
-        let sum = 0;
-        for (let i = 0; i < data.length; i++) sum += data[i];
-        const avg = sum / data.length;
-        setMicLevel(Math.max(12, Math.min(100, Math.round((avg / 140) * 100))));
+        // Throttle DOM transform update to ~20fps directly via ref (Zero React re-renders!)
+        if (nowMs - lastPaintMs >= 48) {
+          lastPaintMs = nowMs;
+          analyser.getByteFrequencyData(data);
+          let sum = 0;
+          for (let i = 0; i < data.length; i++) sum += data[i];
+          const avg = sum / data.length;
+          const level = Math.max(12, Math.min(100, Math.round((avg / 140) * 100)));
+          if (acousticPulseRingRef.current) {
+            const scale = !callMetaRef.current.isMicMuted ? 1 + level / 160 : 1.08;
+            acousticPulseRingRef.current.style.transform = `scale3d(${scale.toFixed(3)}, ${scale.toFixed(3)}, 1)`;
+          }
+        }
         analyserFrameRef.current = window.requestAnimationFrame(tick);
       };
       analyserFrameRef.current = window.requestAnimationFrame(tick);
@@ -445,12 +638,32 @@ export function OnlineCallModal({
       setIsVideoEnabled(mode === 'video');
       setIsScreenSharing(false);
       setHasRemoteVideo(false);
-      setRelayRemoteVideoFrame('');
+      hasRelayVideoRef.current = false;
+      setHasRelayVideo(false);
       setIsRelayActive(false);
       setHasLocalVideo(false);
       setElapsedSeconds(0);
 
-      // 1. Acquire local camera/microphone with graceful fallback
+      // 0. ZERO-DELAY PRE-RING: Immediately write /calls/{callId} with status='ringing'
+      // BEFORE getUserMedia and WebRTC SDP creation so the receiver gets the Glassmorphism
+      // incoming call notification and Chrome notification with 0ms delay!
+      const initialMeta = callMetaRef.current;
+      const initialParticipants = initialMeta.participantsKey
+        ? initialMeta.participantsKey.split(',').filter(Boolean)
+        : [];
+      if (role === 'caller' && currentUserId && initialParticipants.length >= 2) {
+        void preRingOutgoingCallSession({
+          conversationId,
+          callerId: currentUserId,
+          callerName: initialMeta.currentUserName || 'Silica User',
+          callerAvatar: initialMeta.currentUserAvatar,
+          conversationTitle: initialMeta.title,
+          participants: initialParticipants,
+          mode,
+        });
+      }
+
+      // 1. Acquire local camera/microphone with smooth 30fps mobile-optimized constraints
       let localStream: MediaStream | null = null;
       try {
         localStream = await navigator.mediaDevices.getUserMedia({
@@ -458,12 +671,15 @@ export function OnlineCallModal({
             echoCancellation: true,
             noiseSuppression: true,
             autoGainControl: true,
+            channelCount: 1,
+            sampleRate: 48000,
           },
           video:
             mode === 'video'
               ? {
-                  width: { ideal: 1280 },
-                  height: { ideal: 720 },
+                  width: { ideal: 960, max: 1280 },
+                  height: { ideal: 540, max: 720 },
+                  frameRate: { ideal: 24, max: 30 },
                   facingMode: 'user',
                 }
               : false,
@@ -504,6 +720,26 @@ export function OnlineCallModal({
       }
 
       if (localStream) {
+        // Apply WebRTC contentHints so Opus activates speech FEC/PLC and VP8/H264 prioritizes fluid motion framerate
+        localStream.getAudioTracks().forEach((track) => {
+          try {
+            if ('contentHint' in track) {
+              track.contentHint = 'speech';
+            }
+          } catch {
+            // Ignore
+          }
+        });
+        localStream.getVideoTracks().forEach((track) => {
+          try {
+            if ('contentHint' in track) {
+              track.contentHint = 'motion';
+            }
+          } catch {
+            // Ignore
+          }
+        });
+
         localStreamRef.current = localStream;
         const hasVid = localStream.getVideoTracks().length > 0;
         setHasLocalVideo(hasVid);
@@ -559,9 +795,10 @@ export function OnlineCallModal({
                 }
                 const srcNode = ctx.createMediaStreamSource(remoteAudioStreamRef.current);
                 const gainNode = ctx.createGain();
-                gainNode.gain.value = callMetaRef.current.isSpeakerOn ? 1.15 : 0;
+                gainNode.gain.value = callMetaRef.current.isSpeakerOn ? 1.12 : 0;
+                const masterOut = getCallAudioMasterOutputNode(ctx);
                 srcNode.connect(gainNode);
-                gainNode.connect(ctx.destination);
+                gainNode.connect(masterOut);
                 remoteWebAudioSourceRef.current = srcNode;
                 remoteWebAudioGainRef.current = gainNode;
               }
@@ -601,6 +838,19 @@ export function OnlineCallModal({
       };
 
       pc.ontrack = (event) => {
+        // Apply low-latency playout delay hint on incoming receiver for smooth, low-lag media playout
+        try {
+          const recv = event.receiver as RTCRtpReceiver & {
+            playoutDelayHint?: number;
+            jitterBufferTarget?: number;
+          };
+          if (recv && 'playoutDelayHint' in recv) {
+            recv.playoutDelayHint = 0.04;
+          }
+        } catch {
+          // Ignore if playoutDelayHint is unsupported
+        }
+
         const incomingTracks =
           event.streams && event.streams[0]
             ? event.streams[0].getTracks()
@@ -676,7 +926,22 @@ export function OnlineCallModal({
       const addedVideo =
         localStream &&
         localStream.getVideoTracks().length > 0 &&
-        localStream.getVideoTracks().map((track) => pc.addTrack(track, localStream!));
+        localStream.getVideoTracks().map((track) => {
+          const sender = pc.addTrack(track, localStream!);
+          try {
+            const params = sender.getParameters();
+            params.degradationPreference = 'maintain-framerate';
+            if (!params.encodings || params.encodings.length === 0) {
+              params.encodings = [{}];
+            }
+            params.encodings[0].maxBitrate = 750_000;
+            params.encodings[0].maxFramerate = 30;
+            void sender.setParameters(params).catch(() => {});
+          } catch {
+            // Ignore if browser delays setParameters until negotiation completes
+          }
+          return sender;
+        });
       if (mode === 'video' && (!addedVideo || addedVideo.length === 0)) {
         try {
           pc.addTransceiver('video', { direction: 'recvonly' });
@@ -741,10 +1006,14 @@ export function OnlineCallModal({
       if (role === 'caller') {
         try {
           const offer = await pc.createOffer();
-          await pc.setLocalDescription(offer);
+          const enhancedOffer: RTCSessionDescriptionInit = {
+            type: offer.type,
+            sdp: enhanceSdpForSmoothMedia(offer.sdp || ''),
+          };
+          await pc.setLocalDescription(enhancedOffer);
 
           if (cancelled) return;
-          const finalOffer = pc.localDescription || offer;
+          const finalOffer = pc.localDescription || enhancedOffer;
           const initialCandidates = [...localCandidatesBuffer];
           localCandidatesBuffer.length = 0;
 
@@ -781,10 +1050,14 @@ export function OnlineCallModal({
             await flushPendingIceCandidates();
 
             const answer = await pc.createAnswer();
-            await pc.setLocalDescription(answer);
+            const enhancedAnswer: RTCSessionDescriptionInit = {
+              type: answer.type,
+              sdp: enhanceSdpForSmoothMedia(answer.sdp || ''),
+            };
+            await pc.setLocalDescription(enhancedAnswer);
 
             if (cancelled) return;
-            const finalAnswer = pc.localDescription || answer;
+            const finalAnswer = pc.localDescription || enhancedAnswer;
             const initialCandidates = [...localCandidatesBuffer];
             localCandidatesBuffer.length = 0;
 
@@ -850,6 +1123,51 @@ export function OnlineCallModal({
             await flushPendingIceCandidates();
           }
         } else {
+          // If receiver answered an instant pre-ring before caller finished getUserMedia + createOffer,
+          // answer the WebRTC offer as soon as session.offerSdp arrives!
+          if (
+            session.offerSdp &&
+            !remoteDescSetRef.current &&
+            !settingRemoteDescRef.current &&
+            pc.signalingState !== 'closed'
+          ) {
+            settingRemoteDescRef.current = true;
+            try {
+              const offerDesc = JSON.parse(session.offerSdp) as RTCSessionDescriptionInit;
+              await pc.setRemoteDescription(new RTCSessionDescription(offerDesc));
+              remoteDescSetRef.current = true;
+              settingRemoteDescRef.current = false;
+
+              await applyRemoteCandidates(session.callerCandidates || []);
+              await flushPendingIceCandidates();
+
+              const answer = await pc.createAnswer();
+              const enhancedAnswer: RTCSessionDescriptionInit = {
+                type: answer.type,
+                sdp: enhanceSdpForSmoothMedia(answer.sdp || ''),
+              };
+              await pc.setLocalDescription(enhancedAnswer);
+
+              if (!cancelled) {
+                const finalAnswer = pc.localDescription || enhancedAnswer;
+                const initialCandidates = [...localCandidatesBuffer];
+                localCandidatesBuffer.length = 0;
+
+                await answerIncomingCallSession({
+                  callId,
+                  receiverId: currentUserId || 'receiver',
+                  answerSdp: JSON.stringify(finalAnswer),
+                  initialCandidates,
+                });
+                await flushBufferedLocalCandidates();
+                setCallState('connected');
+                syncRemoteTracksToDom();
+              }
+            } catch {
+              remoteDescSetRef.current = Boolean(pc.remoteDescription);
+              settingRemoteDescRef.current = false;
+            }
+          }
           if (session.callerCandidates?.length > 0) {
             await applyRemoteCandidates(session.callerCandidates);
             await flushPendingIceCandidates();
@@ -872,14 +1190,8 @@ export function OnlineCallModal({
           incomingVideoSeq > lastRenderedRemoteVideoSeqRef.current
         ) {
           lastRenderedRemoteVideoSeqRef.current = incomingVideoSeq;
-          // Double-buffer decode before swapping frame state to eliminate visual jitter/flicker
-          const img = new window.Image();
-          img.onload = () => {
-            if (!cancelled) {
-              setRelayRemoteVideoFrame(incomingVideoFrame);
-            }
-          };
-          img.src = incomingVideoFrame;
+          // Paint directly onto GPU canvas with temporal blending (Zero React re-renders per frame!)
+          drawIncomingRelayFrameToCanvas(incomingVideoFrame);
         }
 
         if (
@@ -918,6 +1230,7 @@ export function OnlineCallModal({
     bindAndPlayMedia,
     ensurePlaybackAudioContext,
     playRelayAudioChunk,
+    drawIncomingRelayFrameToCanvas,
   ]);
 
   // 6. Outgoing Hybrid Real-Time Media Relay Engine (Streams compressed camera frames & full-duplex voice audio chunks when connected)
@@ -1029,17 +1342,45 @@ export function OnlineCallModal({
       }
     }
 
-    // Verify real WebRTC inbound audio RTP bytes every 900ms via getStats()
+    // Verify real WebRTC inbound audio RTP bytes + monitor live Network Quality & Adaptive Bitrate every 900ms
     const statsCheckInterval = window.setInterval(async () => {
       if (!active) return;
       const pc = peerConnectionRef.current;
+
+      // Read browser Network Information API hint if available
+      const navConn =
+        typeof navigator !== 'undefined'
+          ? (
+              navigator as Navigator & {
+                connection?: { effectiveType?: string; rtt?: number; downlink?: number };
+              }
+            ).connection
+          : undefined;
+      const effectiveType = navConn?.effectiveType || '';
+      const navRtt = typeof navConn?.rtt === 'number' && navConn.rtt > 0 ? navConn.rtt : null;
+      const isSlowRadio =
+        effectiveType === 'slow-2g' ||
+        effectiveType === '2g' ||
+        effectiveType === '3g' ||
+        (typeof navConn?.downlink === 'number' && navConn.downlink > 0 && navConn.downlink < 1.1);
+
       if (!pc || (pc.iceConnectionState !== 'connected' && pc.iceConnectionState !== 'completed')) {
         webrtcInboundAudioActiveRef.current = false;
+        const fallbackQuality: 'excellent' | 'good' | 'low' =
+          isSlowRadio || (navRtt !== null && navRtt > 280) ? 'low' : 'good';
+        networkQualityRef.current = fallbackQuality;
+        setNetworkQuality(fallbackQuality);
+        if (navRtt !== null) setNetworkRttMs(navRtt);
         return;
       }
+
       try {
         const stats = await pc.getStats();
         let currentAudioBytes = 0;
+        let measuredRttMs: number | null = navRtt;
+        let totalPacketsReceived = 0;
+        let totalPacketsLost = 0;
+
         stats.forEach((report) => {
           if (
             report.type === 'inbound-rtp' &&
@@ -1048,7 +1389,23 @@ export function OnlineCallModal({
           ) {
             currentAudioBytes += report.bytesReceived;
           }
+          if (report.type === 'inbound-rtp') {
+            if (typeof report.packetsReceived === 'number') {
+              totalPacketsReceived += report.packetsReceived;
+            }
+            if (typeof report.packetsLost === 'number' && report.packetsLost > 0) {
+              totalPacketsLost += report.packetsLost;
+            }
+          }
+          if (
+            report.type === 'candidate-pair' &&
+            (report.state === 'succeeded' || report.nominated) &&
+            typeof report.currentRoundTripTime === 'number'
+          ) {
+            measuredRttMs = Math.round(report.currentRoundTripTime * 1000);
+          }
         });
+
         const delta = currentAudioBytes - lastInboundAudioBytesRef.current;
         lastInboundAudioBytesRef.current = currentAudioBytes;
         const domAudioPlaying = Boolean(
@@ -1057,12 +1414,70 @@ export function OnlineCallModal({
             remoteAudioRef.current.currentTime > 0
         );
         webrtcInboundAudioActiveRef.current = delta > 450 && domAudioPlaying;
+
+        // Compute interval packet loss percentage
+        const rxDelta = Math.max(0, totalPacketsReceived - lastPacketsReceivedRef.current);
+        const lostDelta = Math.max(0, totalPacketsLost - lastPacketsLostRef.current);
+        lastPacketsReceivedRef.current = totalPacketsReceived;
+        lastPacketsLostRef.current = totalPacketsLost;
+        const totalWindowPackets = rxDelta + lostDelta;
+        const lossPct =
+          totalWindowPackets > 5 ? Math.round((lostDelta / totalWindowPackets) * 100) : 0;
+
+        setPacketLossPct(lossPct);
+        setNetworkRttMs(measuredRttMs);
+
+        let nextQuality: 'excellent' | 'good' | 'low' = 'excellent';
+        if (
+          isSlowRadio ||
+          lossPct >= 5 ||
+          (measuredRttMs !== null && measuredRttMs > 260)
+        ) {
+          nextQuality = 'low';
+        } else if (
+          lossPct >= 2 ||
+          (measuredRttMs !== null && measuredRttMs > 140)
+        ) {
+          nextQuality = 'good';
+        }
+
+        if (networkQualityRef.current !== nextQuality) {
+          networkQualityRef.current = nextQuality;
+          setNetworkQuality(nextQuality);
+
+          // Dynamically tune WebRTC Video RTCRtpSender parameters to eliminate freeze/jitter on low bandwidth
+          const videoSender = pc.getSenders().find((s) => s.track?.kind === 'video');
+          if (videoSender && typeof videoSender.getParameters === 'function') {
+            try {
+              const params = videoSender.getParameters();
+              if (!params.encodings || params.encodings.length === 0) {
+                params.encodings = [{}];
+              }
+              if (nextQuality === 'low') {
+                params.encodings[0].maxBitrate = 180_000;
+                params.encodings[0].scaleResolutionDownBy = 2.0;
+                params.encodings[0].maxFramerate = 18;
+              } else if (nextQuality === 'good') {
+                params.encodings[0].maxBitrate = 480_000;
+                params.encodings[0].scaleResolutionDownBy = 1.25;
+                params.encodings[0].maxFramerate = 24;
+              } else {
+                params.encodings[0].maxBitrate = 950_000;
+                params.encodings[0].scaleResolutionDownBy = 1.0;
+                params.encodings[0].maxFramerate = 30;
+              }
+              void videoSender.setParameters(params).catch(() => {});
+            } catch {
+              // Ignore if browser restricts RTCRtpSendParameters mutation
+            }
+          }
+        }
       } catch {
         webrtcInboundAudioActiveRef.current = false;
       }
     }, 900);
 
-    // Backpressure-controlled video frame loop (never queues overlapping writes on slow 4G connections)
+    // Backpressure-controlled adaptive video frame loop (scales down resolution & quality on Low Network)
     const videoRelayInterval = window.setInterval(() => {
       if (!active || isVideoPushInFlightRef.current) return;
 
@@ -1086,8 +1501,32 @@ export function OnlineCallModal({
         vidEl.videoHeight > 0
       ) {
         try {
+          const isLowNet = networkQualityRef.current === 'low';
+          const targetW = isLowNet ? 160 : 228;
+          const targetH = isLowNet ? 210 : 300;
+          const jpegQuality = isLowNet ? 0.28 : 0.4;
+
+          if (canvas.width !== targetW || canvas.height !== targetH) {
+            canvas.width = targetW;
+            canvas.height = targetH;
+          }
+
           ctx.drawImage(vidEl, 0, 0, canvas.width, canvas.height);
-          const frameDataUrl = canvas.toDataURL('image/jpeg', 0.38);
+          // Composite active AR Face Filter onto outgoing video relay frames so the remote peer sees it live
+          const currentFilter = activeFaceFilterRef.current;
+          if (currentFilter !== 'none' && !meta.isScreenSharing && faceTrackerRef.current) {
+            const nowMs = performance.now();
+            const anchor = faceTrackerRef.current.update(vidEl, nowMs);
+            renderFaceFilterOverlay(
+              ctx,
+              canvas.width,
+              canvas.height,
+              currentFilter,
+              anchor,
+              nowMs
+            );
+          }
+          const frameDataUrl = canvas.toDataURL('image/jpeg', jpegQuality);
           if (frameDataUrl && frameDataUrl.startsWith('data:image/')) {
             isVideoPushInFlightRef.current = true;
             localVideoSeqRef.current += 1;
@@ -1104,7 +1543,7 @@ export function OnlineCallModal({
           isVideoPushInFlightRef.current = false;
         }
       }
-    }, 340);
+    }, 310);
 
     return () => {
       active = false;
@@ -1291,8 +1730,34 @@ export function OnlineCallModal({
     }
   };
 
+  React.useEffect(() => {
+    const onFullscreenChange = () => {
+      setIsBrowserFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    return () => document.removeEventListener('fullscreenchange', onFullscreenChange);
+  }, []);
+
+  const toggleBrowserFullscreen = async () => {
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+      } else {
+        const el = callStageContainerRef.current || document.documentElement;
+        if (el.requestFullscreen) {
+          await el.requestFullscreen();
+        }
+      }
+    } catch {
+      // Ignore fullscreen permission errors inside restricted iframes
+    }
+  };
+
   const handleEndCall = () => {
     setCallState('ending');
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {});
+    }
     if (activeCallIdRef.current) {
       void updateCallSessionStatus(activeCallIdRef.current, 'ended');
     }
@@ -1312,7 +1777,7 @@ export function OnlineCallModal({
   if (!open) return null;
 
   const showLocalVideoFeed = (isVideoEnabled && hasLocalVideo) || isScreenSharing;
-  const hasAnyRemoteVideo = hasRemoteVideo || Boolean(relayRemoteVideoFrame);
+  const hasAnyRemoteVideo = hasRemoteVideo || hasRelayVideo;
 
   // Compact Picture-in-Picture Floating Bar when minimized
   if (isMinimized) {
@@ -1344,7 +1809,7 @@ export function OnlineCallModal({
             type="button"
             onClick={() => setIsMinimized(false)}
             className="flex h-8 w-8 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20 transition-colors cursor-pointer"
-            title="Expand Call"
+            title="Return to Full Screen Call"
           >
             <Maximize2 className="h-3.5 w-3.5" />
           </button>
@@ -1363,6 +1828,7 @@ export function OnlineCallModal({
 
   return (
     <div
+      ref={callStageContainerRef}
       onPointerDown={() => {
         unlockCallAudioOutput();
         ensurePlaybackAudioContext();
@@ -1378,15 +1844,15 @@ export function OnlineCallModal({
           remoteVideoRef.current.play().catch(() => {});
         }
       }}
-      className="fixed inset-0 z-[95] flex items-center justify-center bg-black/75 p-2.5 sm:p-5 backdrop-blur-md animate-in fade-in duration-200"
+      className="fixed inset-0 z-[95] flex h-[100dvh] w-[100dvw] items-center justify-center bg-[#090812] animate-in fade-in duration-200"
     >
       <audio ref={remoteAudioRef} autoPlay playsInline />
-      <div className="relative flex h-[min(640px,92dvh)] w-full max-w-3xl flex-col justify-between overflow-hidden rounded-[2rem] border border-[#A855F7]/30 bg-gradient-to-b from-[#161328] via-[#100E1D] to-[#0A0913] p-4 sm:p-6 text-white shadow-[0_28px_90px_rgba(0,0,0,0.75)]">
+      <div className="relative flex h-full w-full flex-col justify-between overflow-hidden bg-gradient-to-b from-[#161328] via-[#100E1D] to-[#0A0913] px-4 py-4 sm:px-7 sm:py-6 text-white">
         {/* Ambient Neon Purple Glow Orbs */}
-        <div className="pointer-events-none absolute -top-24 left-1/2 h-64 w-64 -translate-x-1/2 rounded-full bg-[#A855F7]/20 blur-3xl" />
-        <div className="pointer-events-none absolute -bottom-24 right-10 h-56 w-56 rounded-full bg-[#6D5CE7]/15 blur-3xl" />
+        <div className="pointer-events-none absolute -top-24 left-1/2 h-72 w-72 -translate-x-1/2 rounded-full bg-[#A855F7]/20 blur-3xl" />
+        <div className="pointer-events-none absolute -bottom-24 right-10 h-64 w-64 rounded-full bg-[#6D5CE7]/15 blur-3xl" />
 
-        {/* Always-Mounted Remote Video Stage (Native WebRTC Video + Hybrid Media Relay Frame Stage) */}
+        {/* Always-Mounted Remote Video Stage (Hardware-Accelerated Native WebRTC Video + Zero-Re-Render Temporal Canvas Relay Stage) */}
         <div
           className={`absolute inset-0 z-0 bg-[#0B0A14] transition-opacity duration-300 ${
             hasAnyRemoteVideo ? 'opacity-100' : 'opacity-0 pointer-events-none'
@@ -1410,18 +1876,19 @@ export function OnlineCallModal({
                 setHasRemoteVideo(true);
               }
             }}
-            className={`h-full w-full object-cover ${
+            className={`h-full w-full object-cover transform-gpu will-change-transform ${
               hasRemoteVideo ? 'opacity-100' : 'opacity-0 absolute inset-0'
             }`}
           />
-          {!hasRemoteVideo && relayRemoteVideoFrame && (
-            /* eslint-disable-next-line @next/next/no-img-element */
-            <img
-              src={relayRemoteVideoFrame}
-              alt={`${title} live video`}
-              className="h-full w-full object-cover transition-opacity duration-150"
-            />
-          )}
+          <canvas
+            ref={remoteRelayCanvasRef}
+            aria-label={`${title} live video`}
+            className={`h-full w-full object-cover transform-gpu will-change-transform transition-opacity duration-150 ${
+              !hasRemoteVideo && hasRelayVideo
+                ? 'opacity-100'
+                : 'opacity-0 pointer-events-none absolute inset-0'
+            }`}
+          />
           <div className="absolute inset-0 bg-gradient-to-b from-black/65 via-transparent to-black/80" />
         </div>
 
@@ -1431,7 +1898,7 @@ export function OnlineCallModal({
             !showLocalVideoFeed
               ? 'opacity-0 pointer-events-none absolute h-1 w-1 overflow-hidden'
               : hasAnyRemoteVideo
-              ? 'absolute bottom-24 right-4 sm:right-5 z-20 h-32 w-24 sm:h-40 sm:w-28 overflow-hidden rounded-2xl border-2 border-[#A855F7]/70 bg-[#141222] shadow-2xl transition-all duration-300'
+              ? 'absolute bottom-24 right-4 sm:right-6 z-20 h-36 w-28 sm:h-44 sm:w-32 overflow-hidden rounded-2xl border-2 border-[#A855F7]/70 bg-[#141222] shadow-2xl transition-all duration-300 transform-gpu'
               : 'absolute inset-0 z-0 bg-[#0B0A14] transition-all duration-300'
           }
         >
@@ -1443,74 +1910,153 @@ export function OnlineCallModal({
             onLoadedMetadata={(e) => {
               e.currentTarget.play().catch(() => {});
             }}
-            className={`h-full w-full object-cover ${isScreenSharing ? '' : 'scale-x-[-1]'}`}
+            className={`h-full w-full object-cover transform-gpu will-change-transform ${
+              isScreenSharing ? '' : 'scale-x-[-1]'
+            }`}
           />
+          {/* 60fps Hardware-Accelerated AR Face Filter Canvas Overlay */}
+          <canvas
+            ref={localFilterOverlayCanvasRef}
+            aria-hidden="true"
+            className={`pointer-events-none absolute inset-0 h-full w-full object-cover transform-gpu transition-opacity duration-200 ${
+              activeFaceFilter !== 'none' && !isScreenSharing ? 'opacity-100' : 'opacity-0'
+            }`}
+          />
+          {activeFaceFilter !== 'none' && !isScreenSharing && hasAnyRemoteVideo && (
+            <span className="pointer-events-none absolute top-1.5 left-1.5 z-10 inline-flex items-center gap-1 rounded-full bg-black/65 px-2 py-0.5 text-[9.5px] font-bold text-[#D9F99D] backdrop-blur-xs">
+              <Sparkles className="h-2.5 w-2.5" />
+              <span>
+                {VIDEO_FACE_FILTERS.find((f) => f.id === activeFaceFilter)?.shortLabel || 'AR'}
+              </span>
+            </span>
+          )}
           {!hasAnyRemoteVideo && (
             <div className="absolute inset-0 bg-gradient-to-b from-black/65 via-transparent to-black/80" />
           )}
         </div>
 
-        {/* Top Bar: E2EE Verification Badge + Safety Emoji Strip + Minimize */}
-        <div className="relative z-10 flex items-center justify-between gap-1.5 sm:gap-2">
-          <div className="flex items-center gap-1.5 sm:gap-2 rounded-full border border-white/12 bg-black/40 px-2.5 sm:px-3 py-1.5 backdrop-blur-md shrink-0">
-            <Lock className="h-3.5 w-3.5 shrink-0 text-[#D9F99D]" />
-            <span className="text-[0.6875rem] font-semibold tracking-wide text-[#E5E0FF] whitespace-nowrap">
-              <span className="hidden sm:inline">SubtleCrypto </span>E2EE Call
-            </span>
-            <span className="hidden md:inline text-white/30">|</span>
-            <span
-              className="hidden md:inline-flex items-center gap-1 text-xs"
-              title="End-to-End Verification Key Emojis"
-            >
-              {safetyEmojis.map((em, i) => (
-                <span key={i}>{em}</span>
-              ))}
-            </span>
-          </div>
-
-          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
-            <div className="inline-flex items-center gap-1.5 rounded-full border border-[#A855F7]/40 bg-[#A855F7]/15 px-2.5 sm:px-3 py-1 text-[0.6875rem] font-semibold text-[#E9D5FF] backdrop-blur-md whitespace-nowrap truncate">
+        {/* Top Bar: E2EE Verification Badge + Network Quality Indicator + Fullscreen & PiP Controls */}
+        <div className="relative z-10 flex flex-col gap-2">
+          <div className="flex items-center justify-between gap-1.5 sm:gap-2">
+            <div className="flex items-center gap-1.5 sm:gap-2 rounded-full border border-white/12 bg-black/45 px-2.5 sm:px-3.5 py-1.5 backdrop-blur-md shrink-0">
+              <Lock className="h-3.5 w-3.5 shrink-0 text-[#D9F99D]" />
+              <span className="text-[0.6875rem] font-semibold tracking-wide text-[#E5E0FF] whitespace-nowrap">
+                <span className="hidden sm:inline">SubtleCrypto </span>E2EE Call
+              </span>
+              <span className="hidden md:inline text-white/30">|</span>
               <span
-                className={`h-2 w-2 shrink-0 rounded-full ${
-                  callState === 'connected'
-                    ? 'bg-[#D9F99D] shadow-[0_0_8px_2px_rgba(217,249,157,0.85)]'
-                    : 'bg-[#A855F7] shadow-[0_0_8px_2px_rgba(168,85,247,0.95)]'
-                } animate-pulse`}
-              />
-              <span className="truncate">
-                {callState === 'connected'
-                  ? isRelayActive || Boolean(relayRemoteVideoFrame)
-                    ? 'Connected · Relay'
-                    : 'Connected'
-                  : isRecipientOnline
-                  ? 'Peer Online'
-                  : 'Ringing'}
+                className="hidden md:inline-flex items-center gap-1 text-xs"
+                title="End-to-End Verification Key Emojis"
+              >
+                {safetyEmojis.map((em, i) => (
+                  <span key={i}>{em}</span>
+                ))}
               </span>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setShowDiagnostics((prev) => !prev)}
-              className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full border transition-colors backdrop-blur-md cursor-pointer ${
-                showDiagnostics
-                  ? 'border-[#D9F99D]/60 bg-[#D9F99D]/20 text-[#D9F99D]'
-                  : 'border-white/15 bg-black/40 text-white/80 hover:bg-white/15 hover:text-white'
-              }`}
-              title="Toggle WebRTC Connection & Track Diagnostics"
-              aria-label="Toggle WebRTC Diagnostics"
-            >
-              <Activity className="h-3.5 w-3.5" />
-            </button>
+            <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+              {/* Real-Time Network Quality & Low Network Indicator Badge */}
+              <div
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[0.6875rem] font-semibold backdrop-blur-md whitespace-nowrap ${
+                  networkQuality === 'low'
+                    ? 'border-amber-400/60 bg-amber-500/20 text-amber-200 shadow-[0_0_12px_rgba(245,158,11,0.35)]'
+                    : networkQuality === 'good'
+                    ? 'border-sky-400/40 bg-sky-500/15 text-sky-200'
+                    : 'border-emerald-400/40 bg-emerald-500/15 text-[#D9F99D]'
+                }`}
+                title={
+                  networkQuality === 'low'
+                    ? `Low Network (${networkRttMs ?? '--'}ms RTT • ${packetLossPct}% loss) • Adaptive Anti-Jitter Engine Active`
+                    : `Network Stable (${networkRttMs ?? '--'}ms RTT)`
+                }
+              >
+                {networkQuality === 'low' ? (
+                  <WifiOff className="h-3.5 w-3.5 shrink-0 text-amber-300 animate-pulse" />
+                ) : (
+                  <Wifi className="h-3.5 w-3.5 shrink-0" />
+                )}
+                <span>
+                  {networkQuality === 'low'
+                    ? 'Low Network'
+                    : networkQuality === 'good'
+                    ? 'Good Signal'
+                    : 'HD Signal'}
+                </span>
+                {networkRttMs !== null && (
+                  <span className="hidden sm:inline font-mono text-[10px] opacity-80">
+                    {networkRttMs}ms
+                  </span>
+                )}
+              </div>
 
-            <button
-              type="button"
-              onClick={() => setIsMinimized(true)}
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-white/15 bg-black/40 text-white/80 hover:bg-white/15 hover:text-white transition-colors backdrop-blur-md cursor-pointer"
-              title="Minimize to Picture-in-Picture"
-            >
-              <Minimize2 className="h-3.5 w-3.5" />
-            </button>
+              <div className="hidden sm:inline-flex items-center gap-1.5 rounded-full border border-[#A855F7]/40 bg-[#A855F7]/15 px-2.5 sm:px-3 py-1 text-[0.6875rem] font-semibold text-[#E9D5FF] backdrop-blur-md whitespace-nowrap truncate">
+                <span
+                  className={`h-2 w-2 shrink-0 rounded-full ${
+                    callState === 'connected'
+                      ? 'bg-[#D9F99D] shadow-[0_0_8px_2px_rgba(217,249,157,0.85)]'
+                      : 'bg-[#A855F7] shadow-[0_0_8px_2px_rgba(168,85,247,0.95)]'
+                  } animate-pulse`}
+                />
+                <span className="truncate">
+                  {callState === 'connected'
+                    ? isRelayActive || hasRelayVideo
+                      ? 'Connected · Hybrid'
+                      : 'Connected'
+                    : isRecipientOnline
+                    ? 'Peer Online'
+                    : 'Ringing'}
+                </span>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setShowDiagnostics((prev) => !prev)}
+                className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full border transition-colors backdrop-blur-md cursor-pointer ${
+                  showDiagnostics
+                    ? 'border-[#D9F99D]/60 bg-[#D9F99D]/20 text-[#D9F99D]'
+                    : 'border-white/15 bg-black/40 text-white/80 hover:bg-white/15 hover:text-white'
+                }`}
+                title="Toggle WebRTC Connection & Track Diagnostics"
+                aria-label="Toggle WebRTC Diagnostics"
+              >
+                <Activity className="h-3.5 w-3.5" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void toggleBrowserFullscreen()}
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-white/15 bg-black/40 text-white/80 hover:bg-white/15 hover:text-white transition-colors backdrop-blur-md cursor-pointer"
+                title={isBrowserFullscreen ? 'Exit Browser Full Screen' : 'Enter Full Screen'}
+                aria-label="Toggle Full Screen"
+              >
+                {isBrowserFullscreen ? (
+                  <Shrink className="h-3.5 w-3.5" />
+                ) : (
+                  <Expand className="h-3.5 w-3.5" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setIsMinimized(true)}
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-white/15 bg-black/40 text-white/80 hover:bg-white/15 hover:text-white transition-colors backdrop-blur-md cursor-pointer"
+                title="Minimize to Picture-in-Picture"
+                aria-label="Minimize to Picture-in-Picture"
+              >
+                <Minimize2 className="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
+
+          {/* Low Network Adaptive Optimization Alert Banner */}
+          {networkQuality === 'low' && callState === 'connected' && (
+            <div className="mx-auto flex items-center gap-2 rounded-full border border-amber-400/40 bg-amber-950/75 px-3.5 py-1 text-[11px] font-medium text-amber-200 shadow-lg backdrop-blur-md">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+              <span>
+                Weak network connection detected ({networkRttMs ? `${networkRttMs}ms` : 'High latency'}) • Adaptive Anti-Jitter Voice & Low-Bandwidth Video active
+              </span>
+            </div>
+          )}
         </div>
 
         {/* Real-Time WebRTC PeerConnection, ICE Gathering & Media Track Diagnostics Inspector */}
@@ -1546,14 +2092,13 @@ export function OnlineCallModal({
         <div className="relative z-10 my-auto flex flex-col items-center text-center">
           {!hasAnyRemoteVideo && !showLocalVideoFeed && (
             <div className="relative mb-5 flex items-center justify-center">
-              {/* Animated Acoustic / Ringing Ripples */}
+              {/* Zero-Re-Render GPU Composited Acoustic / Ringing Ripple */}
               <div
+                ref={acousticPulseRingRef}
                 style={{
-                  transform: `scale(${
-                    callState === 'connected' && !isMicMuted ? 1 + micLevel / 160 : 1.12
-                  })`,
+                  transform: 'scale3d(1.12, 1.12, 1)',
                 }}
-                className="absolute -inset-4 rounded-full bg-[#A855F7]/20 blur-md transition-transform duration-150"
+                className="absolute -inset-4 rounded-full bg-[#A855F7]/20 blur-md transition-transform duration-100 transform-gpu will-change-transform"
               />
               <div className="absolute -inset-2 rounded-full border border-[#A855F7]/40 animate-ping [animation-duration:2.5s]" />
 
@@ -1598,83 +2143,199 @@ export function OnlineCallModal({
           </div>
         </div>
 
-        {/* Bottom Control Dock */}
-        <div className="relative z-10 mx-auto flex w-full max-w-md items-center justify-center gap-3 sm:gap-4 rounded-3xl border border-white/12 bg-black/55 px-5 py-3.5 shadow-2xl backdrop-blur-xl">
-          {/* Mute / Unmute Mic */}
-          <button
-            type="button"
-            onClick={toggleMic}
-            className={`flex h-12 w-12 items-center justify-center rounded-full transition-all cursor-pointer ${
-              isMicMuted
-                ? 'bg-red-500/25 text-red-300 ring-1 ring-red-400/40'
-                : 'bg-white/12 text-white hover:bg-white/20'
-            }`}
-            title={isMicMuted ? 'Unmute Microphone' : 'Mute Microphone'}
-            aria-label={isMicMuted ? 'Unmute Microphone' : 'Mute Microphone'}
-          >
-            {isMicMuted ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" />}
-          </button>
+        {/* Bottom Section: AR Face Filters Carousel Tray + Call Control Dock */}
+        <div className="relative z-20 mx-auto flex w-full max-w-xl flex-col items-center gap-2.5">
+          {/* Interactive Real-Time AR Face Filter Carousel Dock */}
+          <AnimatePresence>
+            {showFilterTray && (
+              <motion.div
+                key="ar-face-filter-tray"
+                initial={{ opacity: 0, y: 14, scale: 0.95 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: 12, scale: 0.95 }}
+                transition={{ type: 'spring', stiffness: 420, damping: 28 }}
+                className="w-full overflow-hidden rounded-3xl border border-[#A855F7]/40 bg-[#120F22]/90 p-2.5 shadow-[0_16px_45px_rgba(0,0,0,0.65)] backdrop-blur-2xl"
+              >
+                <div className="mb-2 flex items-center justify-between px-2">
+                  <div className="flex items-center gap-1.5">
+                    <Sparkles className="h-3.5 w-3.5 text-[#D9F99D]" />
+                    <span className="text-[11px] font-extrabold uppercase tracking-wider text-white">
+                      Live AR Face Filters
+                    </span>
+                    <span className="rounded-full bg-[#A855F7]/25 px-2 py-0.5 text-[9.5px] font-bold text-[#E9D5FF]">
+                      60 FPS Zero-Lag
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowFilterTray(false)}
+                    className="flex h-6 w-6 items-center justify-center rounded-full bg-white/10 text-white/75 hover:bg-white/20 hover:text-white transition-colors cursor-pointer"
+                    title="Close Face Filters"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
 
-          {/* Toggle Camera Video */}
-          <button
-            type="button"
-            onClick={() => void toggleVideo()}
-            className={`flex h-12 w-12 items-center justify-center rounded-full transition-all cursor-pointer ${
-              isVideoEnabled
-                ? 'bg-[#A855F7] text-white shadow-[0_0_18px_rgba(168,85,247,0.65)]'
-                : 'bg-white/12 text-white hover:bg-white/20'
-            }`}
-            title={isVideoEnabled ? 'Turn Off Camera' : 'Turn On Camera'}
-            aria-label={isVideoEnabled ? 'Turn Off Camera' : 'Turn On Camera'}
-          >
-            {isVideoEnabled ? <Video className="h-5 w-5" /> : <VideoOff className="h-5 w-5" />}
-          </button>
-
-          {/* Toggle Screen Share */}
-          <button
-            type="button"
-            onClick={() => void toggleScreenShare()}
-            className={`hidden sm:flex h-12 w-12 items-center justify-center rounded-full transition-all cursor-pointer ${
-              isScreenSharing
-                ? 'bg-[#D9F99D] text-[#1A2E05] shadow-[0_0_16px_rgba(217,249,157,0.5)]'
-                : 'bg-white/12 text-white hover:bg-white/20'
-            }`}
-            title={isScreenSharing ? 'Stop Screen Share' : 'Share Screen'}
-            aria-label={isScreenSharing ? 'Stop Screen Share' : 'Share Screen'}
-          >
-            {isScreenSharing ? (
-              <MonitorOff className="h-5 w-5" />
-            ) : (
-              <Monitor className="h-5 w-5" />
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-1 pt-0.5 no-scrollbar">
+                  {VIDEO_FACE_FILTERS.map((filter) => {
+                    const isSelected = activeFaceFilter === filter.id;
+                    return (
+                      <motion.button
+                        key={filter.id}
+                        type="button"
+                        whileHover={{ y: -2, scale: 1.03 }}
+                        whileTap={{ scale: 0.94 }}
+                        onClick={(e) => {
+                          triggerDockButtonPulse(e.currentTarget);
+                          if (!isVideoEnabled && filter.id !== 'none') {
+                            void toggleVideo();
+                          }
+                          setActiveFaceFilter(filter.id);
+                          if (filter.id !== 'none') {
+                            toast.success(`${filter.emoji} ${filter.label} filter applied!`);
+                          }
+                        }}
+                        className={`relative flex shrink-0 flex-col items-center gap-1 rounded-2xl border px-3 py-2 text-center transition-all cursor-pointer min-w-[78px] ${
+                          isSelected
+                            ? 'border-[#D9F99D] bg-gradient-to-b from-[#6D5CE7]/45 to-[#A855F7]/35 text-white shadow-[0_0_18px_rgba(217,249,157,0.3)]'
+                            : 'border-white/10 bg-white/5 text-white/75 hover:border-white/25 hover:bg-white/10 hover:text-white'
+                        }`}
+                        title={`${filter.label} (${filter.badge})`}
+                      >
+                        <span className="text-lg leading-none">{filter.emoji}</span>
+                        <span className="text-[10.5px] font-bold tracking-tight whitespace-nowrap">
+                          {filter.shortLabel}
+                        </span>
+                        {isSelected && (
+                          <motion.span
+                            layoutId="active-face-filter-dot"
+                            className="h-1 w-4 rounded-full bg-[#D9F99D]"
+                          />
+                        )}
+                      </motion.button>
+                    );
+                  })}
+                </div>
+              </motion.div>
             )}
-          </button>
+          </AnimatePresence>
 
-          {/* Toggle Speaker */}
-          <button
-            type="button"
-            onClick={() => setIsSpeakerOn((prev) => !prev)}
-            className={`flex h-12 w-12 items-center justify-center rounded-full transition-all cursor-pointer ${
-              !isSpeakerOn
-                ? 'bg-amber-500/25 text-amber-300'
-                : 'bg-white/12 text-white hover:bg-white/20'
-            }`}
-            title={isSpeakerOn ? 'Mute Speaker Output' : 'Enable Speaker Output'}
-            aria-label="Toggle Speaker"
-          >
-            {isSpeakerOn ? <Volume2 className="h-5 w-5" /> : <VolumeX className="h-5 w-5" />}
-          </button>
+          {/* Bottom Control Dock */}
+          <div className="mx-auto flex w-full max-w-lg items-center justify-center gap-2.5 sm:gap-3.5 rounded-3xl border border-white/12 bg-black/55 px-4 sm:px-5 py-3.5 shadow-2xl backdrop-blur-xl">
+            {/* Mute / Unmute Mic */}
+            <button
+              type="button"
+              onClick={(e) => {
+                triggerDockButtonPulse(e.currentTarget);
+                toggleMic();
+              }}
+              className={`flex h-12 w-12 items-center justify-center rounded-full transition-all cursor-pointer ${
+                isMicMuted
+                  ? 'bg-red-500/25 text-red-300 ring-1 ring-red-400/40'
+                  : 'bg-white/12 text-white hover:bg-white/20'
+              }`}
+              title={isMicMuted ? 'Unmute Microphone' : 'Mute Microphone'}
+              aria-label={isMicMuted ? 'Unmute Microphone' : 'Mute Microphone'}
+            >
+              {isMicMuted ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" />}
+            </button>
 
-          {/* End Call */}
-          <button
-            type="button"
-            onClick={handleEndCall}
-            className="flex h-12 px-5 items-center justify-center gap-2 rounded-full bg-red-500 font-semibold text-xs text-white shadow-[0_6px_20px_rgba(239,68,68,0.55)] hover:bg-red-600 transition-all active:scale-95 cursor-pointer"
-            title="End Call"
-            aria-label="End Call"
-          >
-            <PhoneOff className="h-4 w-4" />
-            <span className="hidden sm:inline">End</span>
-          </button>
+            {/* Toggle Camera Video */}
+            <button
+              type="button"
+              onClick={(e) => {
+                triggerDockButtonPulse(e.currentTarget);
+                void toggleVideo();
+              }}
+              className={`flex h-12 w-12 items-center justify-center rounded-full transition-all cursor-pointer ${
+                isVideoEnabled
+                  ? 'bg-[#A855F7] text-white shadow-[0_0_18px_rgba(168,85,247,0.65)]'
+                  : 'bg-white/12 text-white hover:bg-white/20'
+              }`}
+              title={isVideoEnabled ? 'Turn Off Camera' : 'Turn On Camera'}
+              aria-label={isVideoEnabled ? 'Turn Off Camera' : 'Turn On Camera'}
+            >
+              {isVideoEnabled ? <Video className="h-5 w-5" /> : <VideoOff className="h-5 w-5" />}
+            </button>
+
+            {/* Toggle Live AR Face Filters Studio (Sunglasses, Pookie, Beard & Mustache, etc.) */}
+            <button
+              type="button"
+              onClick={(e) => {
+                triggerDockButtonPulse(e.currentTarget);
+                setShowFilterTray((prev) => !prev);
+              }}
+              className={`relative flex h-12 w-12 items-center justify-center rounded-full transition-all cursor-pointer ${
+                activeFaceFilter !== 'none' || showFilterTray
+                  ? 'bg-gradient-to-tr from-[#6D5CE7] via-[#A855F7] to-[#EC4899] text-white shadow-[0_0_20px_rgba(236,72,153,0.6)] ring-2 ring-[#D9F99D]/70'
+                  : 'bg-white/12 text-white hover:bg-white/20'
+              }`}
+              title="Live Video Call Face Filters (Sunglasses, Pookie, Beard & Mustache, Phoenix Crown)"
+              aria-label="Toggle Face Filters"
+            >
+              <Sparkles className="h-5 w-5" />
+              {activeFaceFilter !== 'none' && (
+                <span className="absolute -top-1 -right-1 flex h-4 w-4 items-center justify-center rounded-full bg-[#D9F99D] text-[10px] shadow-sm">
+                  {VIDEO_FACE_FILTERS.find((f) => f.id === activeFaceFilter)?.emoji || '✨'}
+                </span>
+              )}
+            </button>
+
+            {/* Toggle Screen Share */}
+            <button
+              type="button"
+              onClick={(e) => {
+                triggerDockButtonPulse(e.currentTarget);
+                void toggleScreenShare();
+              }}
+              className={`hidden sm:flex h-12 w-12 items-center justify-center rounded-full transition-all cursor-pointer ${
+                isScreenSharing
+                  ? 'bg-[#D9F99D] text-[#1A2E05] shadow-[0_0_16px_rgba(217,249,157,0.5)]'
+                  : 'bg-white/12 text-white hover:bg-white/20'
+              }`}
+              title={isScreenSharing ? 'Stop Screen Share' : 'Share Screen'}
+              aria-label={isScreenSharing ? 'Stop Screen Share' : 'Share Screen'}
+            >
+              {isScreenSharing ? (
+                <MonitorOff className="h-5 w-5" />
+              ) : (
+                <Monitor className="h-5 w-5" />
+              )}
+            </button>
+
+            {/* Toggle Speaker */}
+            <button
+              type="button"
+              onClick={(e) => {
+                triggerDockButtonPulse(e.currentTarget);
+                setIsSpeakerOn((prev) => !prev);
+              }}
+              className={`flex h-12 w-12 items-center justify-center rounded-full transition-all cursor-pointer ${
+                !isSpeakerOn
+                  ? 'bg-amber-500/25 text-amber-300'
+                  : 'bg-white/12 text-white hover:bg-white/20'
+              }`}
+              title={isSpeakerOn ? 'Mute Speaker Output' : 'Enable Speaker Output'}
+              aria-label="Toggle Speaker"
+            >
+              {isSpeakerOn ? <Volume2 className="h-5 w-5" /> : <VolumeX className="h-5 w-5" />}
+            </button>
+
+            {/* End Call */}
+            <button
+              type="button"
+              onClick={(e) => {
+                triggerDockButtonPulse(e.currentTarget);
+                handleEndCall();
+              }}
+              className="flex h-12 px-5 items-center justify-center gap-2 rounded-full bg-red-500 font-semibold text-xs text-white shadow-[0_6px_20px_rgba(239,68,68,0.55)] hover:bg-red-600 transition-all active:scale-95 cursor-pointer"
+              title="End Call"
+              aria-label="End Call"
+            >
+              <PhoneOff className="h-4 w-4" />
+              <span className="hidden sm:inline">End</span>
+            </button>
+          </div>
         </div>
       </div>
     </div>

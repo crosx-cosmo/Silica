@@ -17,6 +17,7 @@ import {
 import { Avatar } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
 import { ThemeToggle } from '@/components/ui/theme-toggle';
+import { SilicaLogo } from '@/components/ui/silica-logo';
 import {
   registerWebAuthnPasskey,
   verifyWebAuthnBiometricStep,
@@ -122,10 +123,11 @@ export function BiometricVaultGate({
       >
         {/* Top Ambient Lavender-Plum Security Header */}
         <div className="relative overflow-hidden bg-gradient-to-br from-[#F4EEFF] via-[#E8DCFF] to-[#D9C2FF] px-6 pt-7 pb-6 text-center dark:from-[#1E1A34] dark:via-[#281E47] dark:to-[#372059]">
-          <div className="mx-auto mb-3.5 flex h-16 w-16 items-center justify-center rounded-2xl bg-gradient-to-tr from-[#6D5CE7] via-[#A855F7] to-[#D9F99D] p-[2px] shadow-[0_12px_30px_rgba(109,92,231,0.35)]">
-            <div className="flex h-full w-full items-center justify-center rounded-[14px] bg-[#181528] text-white">
-              <Fingerprint className="h-8 w-8 text-[#D9F99D] animate-pulse" />
-            </div>
+          <div className="relative mx-auto mb-3.5 flex w-fit items-center justify-center">
+            <SilicaLogo size="xl" />
+            <span className="absolute -bottom-1 -right-1 flex h-7 w-7 items-center justify-center rounded-full border-2 border-white bg-[#181528] text-[#D9F99D] shadow-md dark:border-[#1E1A34]">
+              <Fingerprint className="h-4 w-4 animate-pulse" />
+            </span>
           </div>
 
           <span className="inline-flex items-center gap-1.5 rounded-full border border-[#6D5CE7]/25 bg-white/75 px-3 py-0.5 text-[10.5px] font-bold uppercase tracking-wider text-[#5B4AD1] backdrop-blur-xs dark:border-[#A855F7]/35 dark:bg-black/35 dark:text-[#D9F99D]">

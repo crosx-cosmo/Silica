@@ -17,13 +17,15 @@ import { AuthContainer } from '@/components/auth/auth-container';
 import { BiometricVaultGate } from '@/components/auth/biometric-vault-gate';
 import { ProfileSetupDialog } from '@/components/auth/profile-setup-dialog';
 import { ProfileSettingsDialog } from '@/components/profile/profile-settings-dialog';
+import { EmailSupportDialog } from '@/components/support/email-support-dialog';
+import { SilicaLogo } from '@/components/ui/silica-logo';
 import {
   NavigationTab,
   ConversationSummary,
   StoryGroup,
   StoryItem,
 } from '@/types/chat.types';
-import type { UserProfile } from '@/types/database.types';
+import type { DisappearingTimerSeconds, UserProfile } from '@/types/database.types';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { useAuth } from '@/hooks/use-auth';
 import { useOwnPresence, useUsersPresence } from '@/hooks/use-presence';
@@ -34,6 +36,8 @@ import {
   subscribeUserConversations,
   sortConversationSummaries,
   updateConversationPreferences,
+  updateConversationDisappearingTimer,
+  formatDisappearingTimerLabel,
   updateGroupDetails,
   addGroupMembers,
   removeGroupMember,
@@ -60,11 +64,20 @@ import {
   saveNotificationPreferences,
   playIncomingMessageChime,
   requestDesktopNotificationPermission,
+  initChromeRealtimeNotifications,
   notifyIncomingMessage,
+  notifyIncomingCall,
 } from '@/lib/services/notification-service';
+import {
+  sendFriendRequest,
+  confirmFriendRequest,
+  removeOrCancelFriendship,
+  subscribeUserFriendships,
+  type FriendshipsSnapshot,
+} from '@/lib/services/friend-service';
 import { Avatar } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
-import { ThemeStudioSelector } from '@/components/ui/theme-toggle';
+import { ThemeStudioSelector, PremiumSwitch } from '@/components/ui/theme-toggle';
 import { toast } from 'sonner';
 import { AppShellSkeleton } from '@/components/ui/chat-skeletons';
 import {
@@ -87,22 +100,34 @@ import {
   BellOff,
   Music2,
   Check,
+  CheckCheck,
   Play,
   Sparkles,
-  ShieldCheck,
   Fingerprint,
   Lock,
   KeyRound,
   Trash2,
+  Mail,
+  LifeBuoy,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 
 export function AppShell() {
-  const { user, profile, isLoading, isProfileIncomplete, needsEmailVerification, signOut } = useAuth();
+  const {
+    user,
+    profile,
+    isLoading,
+    isProfileIncomplete,
+    needsEmailVerification,
+    setReadReceiptsEnabled,
+    signOut,
+  } = useAuth();
+  const readReceiptsEnabled = profile?.read_receipts_enabled !== false;
   const [activeTab, setActiveTab] = React.useState<NavigationTab>('chats');
   const [selectedConversationId, setSelectedConversationId] = React.useState<string | null>(null);
   const [isMobileNavOpen, setIsMobileNavOpen] = React.useState(false);
   const [isProfileSettingsOpen, setIsProfileSettingsOpen] = React.useState(false);
+  const [isSupportDialogOpen, setIsSupportDialogOpen] = React.useState(false);
   const [isSearchDialogOpen, setIsSearchDialogOpen] = React.useState(false);
   const [isCreateGroupOpen, setIsCreateGroupOpen] = React.useState(false);
   const [isAddStoryOpen, setIsAddStoryOpen] = React.useState(false);
@@ -124,6 +149,14 @@ export function AppShell() {
   const [acceptedIncomingCall, setAcceptedIncomingCall] = React.useState<CallSessionDoc | null>(
     null
   );
+  const [friendshipsState, setFriendshipsState] = React.useState<FriendshipsSnapshot>({
+    records: [],
+    friendIds: new Set<string>(),
+    incomingRequests: [],
+    outgoingRequests: [],
+    relationByUserId: {},
+  });
+  const lastNotifiedCallIdRef = React.useRef<string | null>(null);
 
   // Reactive notification preferences (sound chime + desktop alerts)
   const notificationPrefs = React.useSyncExternalStore(
@@ -170,28 +203,58 @@ export function AppShell() {
     Boolean(user)
   );
 
+  // Initialize Chrome Browser Service Worker & real-time notification listener on mount
+  React.useEffect(() => {
+    initChromeRealtimeNotifications();
+  }, []);
+
+  // Subscribe to current user's Friend Requests & Confirmed Friendships in real time
+  React.useEffect(() => {
+    if (!user || needsEmailVerification || !isVaultBiometricallyUnlocked) return;
+    const unsubscribe = subscribeUserFriendships(user.id, (snapshot) => {
+      setFriendshipsState(snapshot);
+    });
+    return () => {
+      unsubscribe();
+    };
+  }, [user, needsEmailVerification, isVaultBiometricallyUnlocked]);
+
   const rawConversations = React.useMemo(
     () => (user && conversationsState.userId === user.id ? conversationsState.items : []),
     [user, conversationsState]
   );
 
-  const storyGroups = React.useMemo(
-    () => (user && storiesState.userId === user.id ? storiesState.groups : []),
-    [user, storiesState]
-  );
+  // STRICT FRIENDS-ONLY STORY PRIVACY:
+  // If someone is NOT your confirmed friend, they cannot see your Story and you cannot see theirs.
+  const storyGroups = React.useMemo(() => {
+    if (!user || storiesState.userId !== user.id) return [];
+    return storiesState.groups.filter(
+      (g) => g.author_id === user.id || friendshipsState.friendIds.has(g.author_id)
+    );
+  }, [user, storiesState, friendshipsState.friendIds]);
 
+  // STRICT FRIENDS-ONLY STATUS / PRESENCE PRIVACY:
+  // Only query and expose live online status for confirmed friends!
   const partnerIds = React.useMemo(() => {
     const ids = new Set<string>();
+    friendshipsState.friendIds.forEach((fid) => ids.add(fid));
     rawConversations.forEach((c) => {
-      if (c.other_participant?.id) ids.add(c.other_participant.id);
+      if (
+        c.other_participant?.id &&
+        friendshipsState.friendIds.has(c.other_participant.id)
+      ) {
+        ids.add(c.other_participant.id);
+      }
       (c.participant_profiles || []).forEach((p) => {
-        if (p?.id && p.id !== user?.id) ids.add(p.id);
+        if (p?.id && p.id !== user?.id && friendshipsState.friendIds.has(p.id)) {
+          ids.add(p.id);
+        }
       });
     });
     return Array.from(ids);
-  }, [rawConversations, user?.id]);
+  }, [rawConversations, user?.id, friendshipsState.friendIds]);
 
-  // Real-time Firestore presence subscription for all direct & group participants
+  // Real-time Firestore presence subscription strictly for confirmed friends
   const { presenceMap } = useUsersPresence(partnerIds);
 
   const conversations = React.useMemo(() => {
@@ -200,7 +263,8 @@ export function AppShell() {
         if (p.id === user?.id) {
           return { ...p, status: ownStatus };
         }
-        const live = presenceMap[p.id];
+        const isFriend = friendshipsState.friendIds.has(p.id);
+        const live = isFriend ? presenceMap[p.id] : undefined;
         return live
           ? { ...p, status: live.status, last_seen_at: live.lastSeenAtIso }
           : { ...p, status: 'offline' as const };
@@ -213,7 +277,8 @@ export function AppShell() {
           participant_profiles: hydratedParticipantProfiles,
         };
       }
-      const livePresence = presenceMap[partner.id];
+      const isPartnerFriend = friendshipsState.friendIds.has(partner.id);
+      const livePresence = isPartnerFriend ? presenceMap[partner.id] : undefined;
       if (!livePresence) {
         return {
           ...conv,
@@ -234,7 +299,7 @@ export function AppShell() {
         },
       };
     });
-  }, [rawConversations, presenceMap, user?.id, ownStatus]);
+  }, [rawConversations, presenceMap, user?.id, ownStatus, friendshipsState.friendIds]);
 
   const activeConversations = React.useMemo(
     () => conversations.filter((c) => !c.is_archived),
@@ -359,12 +424,32 @@ export function AppShell() {
     };
   }, [user, needsEmailVerification, isVaultBiometricallyUnlocked]);
 
-  // Global real-time Firestore subscription for incoming Audio & Video Calls
+  // Global real-time Firestore subscription for incoming Audio & Video Calls + Chrome Browser Notification
   React.useEffect(() => {
     if (!user || needsEmailVerification || !isVaultBiometricallyUnlocked) return;
     const uid = user.id;
 
     const unsubscribe = subscribeToIncomingCalls(uid, (ringingCall) => {
+      if (
+        ringingCall &&
+        acceptedIncomingCall?.callId !== ringingCall.callId &&
+        lastNotifiedCallIdRef.current !== ringingCall.callId
+      ) {
+        lastNotifiedCallIdRef.current = ringingCall.callId;
+        notifyIncomingCall({
+          callerName: ringingCall.callerName,
+          mode: ringingCall.mode,
+          conversationId: ringingCall.conversationId,
+          callId: ringingCall.callId,
+          onSelect: (targetConvId) => {
+            if (targetConvId) {
+              setSelectedConversationId(targetConvId);
+              setActiveTab('chats');
+            }
+          },
+        });
+      }
+
       setIncomingCall((prev) => {
         if (
           ringingCall &&
@@ -453,6 +538,14 @@ export function AppShell() {
 
   const handleStartDirectConversation = async (targetUser: UserProfile) => {
     if (!user) return;
+    const relation = friendshipsState.relationByUserId[targetUser.id] || 'none';
+    if (relation !== 'friends') {
+      toast.info(
+        `Add @${targetUser.username} as a friend and wait for confirmation to start a conversation.`
+      );
+      return;
+    }
+
     setIsStartingChat(true);
 
     const result = await createOrGetDirectConversation(targetUser.id, user.id);
@@ -491,19 +584,147 @@ export function AppShell() {
         }));
       }
 
-      toast.success(`Connected with ${targetUser.display_name}`);
+      toast.success(`Conversation opened with ${targetUser.display_name}`);
     }
   };
+
+  // Flow Step 1: 1st Person searches User ID -> clicks "Add Friend"
+  const handleSendFriendRequest = React.useCallback(
+    async (targetUser: UserProfile) => {
+      if (!user) return;
+      const res = await sendFriendRequest(user.id, targetUser.id);
+      if (!res.success) {
+        toast.error(res.error || 'Could not send friend request.');
+        return;
+      }
+      if (res.status === 'accepted') {
+        toast.success(`You and ${targetUser.display_name} are now confirmed friends!`);
+        const convRes = await createOrGetDirectConversation(targetUser.id, user.id);
+        if (convRes.conversationId) {
+          setIsSearchDialogOpen(false);
+          setActiveTab('chats');
+          setSelectedConversationId(convRes.conversationId);
+        }
+      } else {
+        toast.success(
+          `Friend request sent to @${targetUser.username}! Once they confirm, you can both converse.`
+        );
+      }
+    },
+    [user]
+  );
+
+  // Flow Step 2: 2nd Person clicks "Confirm Friend" -> Both are now friends & conversation opens
+  const handleConfirmFriendRequest = React.useCallback(
+    async (targetUser: UserProfile) => {
+      if (!user) return;
+      const res = await confirmFriendRequest(user.id, targetUser.id);
+      if (!res.success) {
+        toast.error(res.error || 'Could not confirm friend request.');
+        return;
+      }
+      toast.success(`Friend confirmed! Starting conversation with ${targetUser.display_name}...`);
+
+      setIsStartingChat(true);
+      const convRes = await createOrGetDirectConversation(targetUser.id, user.id);
+      setIsStartingChat(false);
+
+      if (convRes.conversationId) {
+        setIsSearchDialogOpen(false);
+        setActiveTab('chats');
+        setSelectedConversationId(convRes.conversationId);
+      }
+    },
+    [user]
+  );
+
+  const handleDeclineOrCancelFriendRequest = React.useCallback(
+    async (otherUserId: string) => {
+      if (!user) return;
+      const res = await removeOrCancelFriendship(user.id, otherUserId);
+      if (!res.success) {
+        toast.error(res.error || 'Could not remove friend request.');
+        return;
+      }
+      toast.info('Friend request removed.');
+    },
+    [user]
+  );
 
   const handleGroupCreated = React.useCallback((conversationId: string) => {
     setActiveTab('chats');
     setSelectedConversationId(conversationId);
   }, []);
 
+  const handleUpdateDisappearingTimer = React.useCallback(
+    async (
+      conversationId: string,
+      timerSeconds: DisappearingTimerSeconds
+    ): Promise<boolean> => {
+      if (!user) return false;
+      const uid = user.id;
+      const targetConv = conversations.find((c) => c.id === conversationId);
+      const partnerId = targetConv?.other_participant?.id;
+      const participantsList =
+        targetConv?.participants && targetConv.participants.length > 0
+          ? targetConv.participants
+          : partnerId && partnerId !== uid
+          ? getSortedParticipants(uid, partnerId)
+          : [uid];
+
+      const prevTimer = targetConv?.disappearing_timer_seconds ?? 0;
+
+      // Optimistic state update
+      setConversationsState((prev) => {
+        if (prev.userId !== uid) return prev;
+        return {
+          ...prev,
+          items: prev.items.map((item) =>
+            item.id === conversationId
+              ? { ...item, disappearing_timer_seconds: timerSeconds }
+              : item
+          ),
+        };
+      });
+
+      const res = await updateConversationDisappearingTimer({
+        conversationId,
+        currentUserId: uid,
+        actorName: profile?.display_name || user.displayName || 'Participant',
+        participants: participantsList,
+        timerSeconds,
+      });
+
+      if (!res.success) {
+        setConversationsState((prev) => {
+          if (prev.userId !== uid) return prev;
+          return {
+            ...prev,
+            items: prev.items.map((item) =>
+              item.id === conversationId
+                ? { ...item, disappearing_timer_seconds: prevTimer }
+                : item
+            ),
+          };
+        });
+        toast.error(res.error || 'Could not update disappearing message timer.');
+        return false;
+      }
+
+      toast.success(
+        timerSeconds > 0
+          ? `Disappearing messages set to ${formatDisappearingTimerLabel(timerSeconds)}`
+          : 'Disappearing messages turned off'
+      );
+      return true;
+    },
+    [user, profile?.display_name, conversations]
+  );
+
   const handleUpdateGroup = React.useCallback(
     async (
       conversationId: string,
-      updates: { title?: string; description?: string }
+      updates: { title?: string; description?: string; avatarUrl?: string }
     ): Promise<boolean> => {
       const res = await updateGroupDetails(conversationId, updates);
       if (!res.success) {
@@ -819,11 +1040,19 @@ export function AppShell() {
         onOpenChange={setIsProfileSettingsOpen}
       />
 
+      <EmailSupportDialog
+        open={isSupportDialogOpen}
+        onOpenChange={setIsSupportDialogOpen}
+      />
+
       <UserSearchDialog
         open={isSearchDialogOpen}
         onOpenChange={setIsSearchDialogOpen}
         onSelectUser={handleStartDirectConversation}
         isStartingConversation={isStartingChat}
+        relationByUserId={friendshipsState.relationByUserId}
+        onSendFriendRequest={handleSendFriendRequest}
+        onConfirmFriendRequest={handleConfirmFriendRequest}
       />
 
       <CreateGroupDialog
@@ -902,6 +1131,7 @@ export function AppShell() {
               : 'Settings'
           }
           onMobileMenuToggle={() => setIsMobileNavOpen((prev) => !prev)}
+          onOpenSupport={() => setIsSupportDialogOpen(true)}
         />
 
         {/* Main 4-Column Workspace */}
@@ -934,6 +1164,7 @@ export function AppShell() {
             onOpenProfileSettings={() => setIsProfileSettingsOpen(true)}
             onStartNewChat={() => setIsSearchDialogOpen(true)}
             onCreateGroup={() => setIsCreateGroupOpen(true)}
+            onOpenSupport={() => setIsSupportDialogOpen(true)}
             className="hidden md:flex"
           />
 
@@ -994,6 +1225,10 @@ export function AppShell() {
                       setIsMobileNavOpen(false);
                       setIsCreateGroupOpen(true);
                     }}
+                    onOpenSupport={() => {
+                      setIsMobileNavOpen(false);
+                      setIsSupportDialogOpen(true);
+                    }}
                     className="w-full border-r-0"
                   />
                 </motion.div>
@@ -1046,6 +1281,13 @@ export function AppShell() {
               <ContactsView
                 onStartConversation={handleStartDirectConversation}
                 isStartingConversation={isStartingChat}
+                friendIds={friendshipsState.friendIds}
+                incomingRequests={friendshipsState.incomingRequests}
+                outgoingRequests={friendshipsState.outgoingRequests}
+                relationByUserId={friendshipsState.relationByUserId}
+                onOpenUserSearch={() => setIsSearchDialogOpen(true)}
+                onConfirmFriendRequest={handleConfirmFriendRequest}
+                onDeclineOrCancelRequest={handleDeclineOrCancelFriendRequest}
               />
             )}
 
@@ -1122,38 +1364,99 @@ export function AppShell() {
                 </div>
 
                 <div className="space-y-2 text-left">
-                  <motion.div whileHover={{ scale: 1.01 }} whileTap={{ scale: 0.985 }}>
-                    <Button
-                      variant="outline"
+                  {/* Read Receipts (Double-Checkmark Status) Privacy Setting */}
+                  <motion.div
+                    whileHover={{ scale: 1.01 }}
+                    whileTap={{ scale: 0.985 }}
+                    onClick={() => {
+                      const nextEnabled = !readReceiptsEnabled;
+                      void setReadReceiptsEnabled(nextEnabled);
+                    }}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        void setReadReceiptsEnabled(!readReceiptsEnabled);
+                      }
+                    }}
+                    className="flex w-full items-center justify-between gap-2.5 rounded-xl border border-[#ECEAF7] bg-white px-3 py-2.5 text-xs transition-colors hover:border-[#CFC8F4] dark:border-[#27253B] dark:bg-[#1B1A2A] dark:hover:border-[#3A3656] cursor-pointer"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span
+                        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors ${
+                          readReceiptsEnabled
+                            ? 'bg-[#EFF6FF] text-[#2563EB] dark:bg-[#1A2E44] dark:text-[#38BDF8]'
+                            : 'bg-[#F3F2F8] text-[#8D89A3] dark:bg-[#252336] dark:text-[#7E7998]'
+                        }`}
+                      >
+                        {readReceiptsEnabled ? (
+                          <CheckCheck className="h-4 w-4 stroke-[2.5]" />
+                        ) : (
+                          <Check className="h-4 w-4 stroke-[2.3]" />
+                        )}
+                      </span>
+                      <div className="min-w-0">
+                        <p className="font-semibold text-[#1D1B2B] dark:text-white truncate">
+                          Read Receipts
+                        </p>
+                        <p className="text-[10.5px] text-[#7E7999] dark:text-[#9D98B5] truncate">
+                          {readReceiptsEnabled
+                            ? 'Double-checkmark seen status enabled'
+                            : 'Disabled • Only single checkmark shown'}
+                        </p>
+                      </div>
+                    </div>
+                    <PremiumSwitch
+                      checked={readReceiptsEnabled}
+                      accent="sky"
                       size="sm"
-                      onClick={() => {
+                      ariaLabel="Toggle message read receipts (double-checkmark status)"
+                    />
+                  </motion.div>
+
+                  {/* Presence Status Toggle */}
+                  <motion.div
+                    whileHover={{ scale: 1.01 }}
+                    whileTap={{ scale: 0.985 }}
+                    onClick={() => {
+                      const nextOffline = !appearOffline;
+                      void setAppearOffline(nextOffline);
+                      toast.success(
+                        nextOffline
+                          ? 'You now appear offline to contacts.'
+                          : 'You are now visible as online.'
+                      );
+                    }}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
                         const nextOffline = !appearOffline;
                         void setAppearOffline(nextOffline);
-                        toast.success(
-                          nextOffline
-                            ? 'You now appear offline to contacts.'
-                            : 'You are now visible as online.'
-                        );
-                      }}
-                      className="w-full justify-between gap-2.5 text-xs h-10 rounded-xl cursor-pointer"
-                    >
-                      <span className="flex items-center gap-2.5">
-                        <Radio
-                          className={`h-4 w-4 ${
-                            ownStatus === 'online' ? 'text-[#A855F7]' : 'text-[#8D89A3]'
-                          }`}
-                        />
-                        <span>Presence Status</span>
-                      </span>
+                      }
+                    }}
+                    className="flex w-full items-center justify-between gap-2.5 rounded-xl border border-[#ECEAF7] bg-white px-3 h-10 text-xs transition-colors hover:border-[#CFC8F4] dark:border-[#27253B] dark:bg-[#1B1A2A] dark:hover:border-[#3A3656] cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2.5 font-medium text-[#1D1B2B] dark:text-white">
+                      <Radio
+                        className={`h-4 w-4 ${
+                          ownStatus === 'online' ? 'text-[#A855F7]' : 'text-[#8D89A3]'
+                        }`}
+                      />
+                      <span>Presence Status</span>
+                    </span>
+                    <div className="flex items-center gap-2">
                       <span
-                        className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold ${
+                        className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
                           ownStatus === 'online'
                             ? 'bg-[#FAF5FF] text-[#7E22CE] dark:bg-[#2A1B3D] dark:text-[#E9D5FF]'
                             : 'bg-[#EFEFF5] text-[#6B6780] dark:bg-[#262438] dark:text-[#A4A0BC]'
                         }`}
                       >
                         <span
-                          className={`h-2 w-2 rounded-full ${
+                          className={`h-1.5 w-1.5 rounded-full ${
                             ownStatus === 'online'
                               ? 'bg-[#A855F7] shadow-[0_0_8px_2px_rgba(168,85,247,0.85)]'
                               : 'bg-[#9E9AB5]'
@@ -1161,43 +1464,53 @@ export function AppShell() {
                         />
                         {ownStatus === 'online' ? 'Online' : 'Offline'}
                       </span>
-                    </Button>
+                      <PremiumSwitch
+                        checked={ownStatus === 'online'}
+                        accent="emerald"
+                        size="sm"
+                        ariaLabel="Toggle online presence visibility"
+                      />
+                    </div>
                   </motion.div>
 
-                  <motion.div whileHover={{ scale: 1.01 }} whileTap={{ scale: 0.985 }}>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => {
+                  {/* Message Sounds Toggle */}
+                  <motion.div
+                    whileHover={{ scale: 1.01 }}
+                    whileTap={{ scale: 0.985 }}
+                    onClick={() => {
+                      const nextSound = !notificationPrefs.soundEnabled;
+                      saveNotificationPreferences({ soundEnabled: nextSound });
+                      if (nextSound) {
+                        playIncomingMessageChime();
+                        toast.success('Message sound alerts enabled');
+                      } else {
+                        toast.success('Message sound alerts muted');
+                      }
+                    }}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
                         const nextSound = !notificationPrefs.soundEnabled;
                         saveNotificationPreferences({ soundEnabled: nextSound });
-                        if (nextSound) {
-                          playIncomingMessageChime();
-                          toast.success('Message sound alerts enabled');
-                        } else {
-                          toast.success('Message sound alerts muted');
-                        }
-                      }}
-                      className="w-full justify-between gap-2.5 text-xs h-10 rounded-xl cursor-pointer"
-                    >
-                      <span className="flex items-center gap-2.5">
-                        {notificationPrefs.soundEnabled ? (
-                          <Volume2 className="h-4 w-4 text-[#7A68F0]" />
-                        ) : (
-                          <VolumeX className="h-4 w-4 text-[#8D89A3]" />
-                        )}
-                        <span>Message Sounds</span>
-                      </span>
-                      <span
-                        className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10.5px] font-semibold ${
-                          notificationPrefs.soundEnabled
-                            ? 'bg-[#EFEAFF] text-[#4E3EC8] dark:bg-[#2E2754] dark:text-[#D5CEFF]'
-                            : 'bg-[#EFEFF5] text-[#6B6780] dark:bg-[#262438] dark:text-[#A4A0BC]'
-                        }`}
-                      >
-                        {notificationPrefs.soundEnabled ? 'On' : 'Off'}
-                      </span>
-                    </Button>
+                      }
+                    }}
+                    className="flex w-full items-center justify-between gap-2.5 rounded-xl border border-[#ECEAF7] bg-white px-3 h-10 text-xs transition-colors hover:border-[#CFC8F4] dark:border-[#27253B] dark:bg-[#1B1A2A] dark:hover:border-[#3A3656] cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2.5 font-medium text-[#1D1B2B] dark:text-white">
+                      {notificationPrefs.soundEnabled ? (
+                        <Volume2 className="h-4 w-4 text-[#7A68F0]" />
+                      ) : (
+                        <VolumeX className="h-4 w-4 text-[#8D89A3]" />
+                      )}
+                      <span>Message Sounds</span>
+                    </span>
+                    <PremiumSwitch
+                      checked={notificationPrefs.soundEnabled}
+                      size="sm"
+                      ariaLabel="Toggle message sound effects"
+                    />
                   </motion.div>
 
                   {/* Custom Subtle Notification Chime Selector */}
@@ -1256,52 +1569,49 @@ export function AppShell() {
                     </div>
                   </div>
 
-                  <motion.div whileHover={{ scale: 1.01 }} whileTap={{ scale: 0.985 }}>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={async () => {
-                        const nextDesktop = !notificationPrefs.desktopEnabled;
-                        if (nextDesktop) {
-                          const permission = await requestDesktopNotificationPermission();
-                          if (permission === 'unsupported') {
-                            toast.error('Desktop notifications are not supported in this browser.');
-                            return;
-                          }
-                          if (permission !== 'granted') {
-                            saveNotificationPreferences({ desktopEnabled: false });
-                            toast.error(
-                              'Browser notification permission was blocked. Enable it in browser site settings.'
-                            );
-                            return;
-                          }
-                          saveNotificationPreferences({ desktopEnabled: true });
-                          toast.success('Desktop notifications enabled');
-                        } else {
-                          saveNotificationPreferences({ desktopEnabled: false });
-                          toast.success('Desktop notifications disabled');
+                  {/* Desktop Alerts Toggle */}
+                  <motion.div
+                    whileHover={{ scale: 1.01 }}
+                    whileTap={{ scale: 0.985 }}
+                    onClick={async () => {
+                      const nextDesktop = !notificationPrefs.desktopEnabled;
+                      if (nextDesktop) {
+                        const permission = await requestDesktopNotificationPermission();
+                        if (permission === 'unsupported') {
+                          toast.error('Desktop notifications are not supported in this browser.');
+                          return;
                         }
-                      }}
-                      className="w-full justify-between gap-2.5 text-xs h-10 rounded-xl cursor-pointer"
-                    >
-                      <span className="flex items-center gap-2.5">
-                        {notificationPrefs.desktopEnabled ? (
-                          <Bell className="h-4 w-4 text-[#7A68F0]" />
-                        ) : (
-                          <BellOff className="h-4 w-4 text-[#8D89A3]" />
-                        )}
-                        <span>Desktop Alerts</span>
-                      </span>
-                      <span
-                        className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10.5px] font-semibold ${
-                          notificationPrefs.desktopEnabled
-                            ? 'bg-[#EFEAFF] text-[#4E3EC8] dark:bg-[#2E2754] dark:text-[#D5CEFF]'
-                            : 'bg-[#EFEFF5] text-[#6B6780] dark:bg-[#262438] dark:text-[#A4A0BC]'
-                        }`}
-                      >
-                        {notificationPrefs.desktopEnabled ? 'On' : 'Off'}
-                      </span>
-                    </Button>
+                        if (permission !== 'granted') {
+                          saveNotificationPreferences({ desktopEnabled: false });
+                          toast.error(
+                            'Browser notification permission was blocked. Enable it in browser site settings.'
+                          );
+                          return;
+                        }
+                        saveNotificationPreferences({ desktopEnabled: true });
+                        toast.success('Desktop notifications enabled');
+                      } else {
+                        saveNotificationPreferences({ desktopEnabled: false });
+                        toast.success('Desktop notifications disabled');
+                      }
+                    }}
+                    role="button"
+                    tabIndex={0}
+                    className="flex w-full items-center justify-between gap-2.5 rounded-xl border border-[#ECEAF7] bg-white px-3 h-10 text-xs transition-colors hover:border-[#CFC8F4] dark:border-[#27253B] dark:bg-[#1B1A2A] dark:hover:border-[#3A3656] cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2.5 font-medium text-[#1D1B2B] dark:text-white">
+                      {notificationPrefs.desktopEnabled ? (
+                        <Bell className="h-4 w-4 text-[#7A68F0]" />
+                      ) : (
+                        <BellOff className="h-4 w-4 text-[#8D89A3]" />
+                      )}
+                      <span>Desktop Alerts</span>
+                    </span>
+                    <PremiumSwitch
+                      checked={notificationPrefs.desktopEnabled}
+                      size="sm"
+                      ariaLabel="Toggle desktop notifications"
+                    />
                   </motion.div>
 
                   <motion.div whileHover={{ scale: 1.01 }} whileTap={{ scale: 0.985 }}>
@@ -1407,10 +1717,7 @@ export function AppShell() {
                       </Button>
                     </div>
 
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
+                    <div
                       onClick={() => {
                         const nextReq = !requireBiometricStep;
                         setBiometricVaultRequired(nextReq, user.id);
@@ -1420,21 +1727,44 @@ export function AppShell() {
                             : 'Biometric startup gate paused on this device.'
                         );
                       }}
-                      className="w-full h-8 rounded-xl text-[11px] justify-between px-2.5 cursor-pointer"
+                      role="button"
+                      tabIndex={0}
+                      className="flex w-full items-center justify-between rounded-xl border border-[#ECEAF7] bg-white px-2.5 py-2 text-[11px] font-medium text-[#1D1B2B] hover:border-[#CFC8F4] dark:border-[#2C2944] dark:bg-[#151422] dark:text-white cursor-pointer"
                     >
                       <span>Require Biometric Step on Startup</span>
-                      <span className="font-bold text-[#6D5CE7] dark:text-[#D9F99D]">
-                        {requireBiometricStep ? 'ON' : 'OFF'}
+                      <PremiumSwitch
+                        checked={requireBiometricStep}
+                        size="sm"
+                        ariaLabel="Toggle biometric verification step on startup"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Email-Only Contact Support Button in Settings */}
+                  <motion.div whileHover={{ scale: 1.01 }} whileTap={{ scale: 0.985 }}>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setIsSupportDialogOpen(true)}
+                      className="w-full justify-between gap-2.5 text-xs h-10 rounded-xl mt-2 border-[#DDD6FA] bg-[#F8F6FF] hover:bg-[#EFEAFF] dark:border-[#322C50] dark:bg-[#1D1A30] dark:hover:bg-[#26223E] cursor-pointer"
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <LifeBuoy className="h-4 w-4 text-[#7A68F0] dark:text-[#D9F99D]" />
+                        <span className="font-semibold">Contact Support (Email Only)</span>
+                      </span>
+                      <span className="inline-flex items-center gap-1 rounded-full bg-[#EFEAFF] px-2 py-0.5 text-[10px] font-bold text-[#5E4FD4] dark:bg-[#2A2644] dark:text-[#D9F99D]">
+                        <Mail className="h-3 w-3" />
+                        <span>Email</span>
                       </span>
                     </Button>
-                  </div>
+                  </motion.div>
 
                   <motion.div whileHover={{ scale: 1.01 }} whileTap={{ scale: 0.985 }}>
                     <Button
                       variant="destructive"
                       size="sm"
                       onClick={() => signOut()}
-                      className="w-full justify-start gap-2.5 text-xs h-10 rounded-xl mt-4 cursor-pointer"
+                      className="w-full justify-start gap-2.5 text-xs h-10 rounded-xl mt-3 cursor-pointer"
                     >
                       <LogOut className="h-4 w-4" />
                       <span>Sign Out</span>
@@ -1455,6 +1785,7 @@ export function AppShell() {
             {selectedConversation ? (
               <ActiveConversationView
                 conversation={selectedConversation}
+                conversations={conversations}
                 onBack={() => setSelectedConversationId(null)}
                 isMobile={isMobile}
                 onStartNewChat={() => setIsSearchDialogOpen(true)}
@@ -1467,6 +1798,7 @@ export function AppShell() {
                 onToggleArchive={(next) =>
                   void handleToggleConversationPref(selectedConversation.id, 'isArchived', next)
                 }
+                onUpdateDisappearingTimer={handleUpdateDisappearingTimer}
                 onUpdateGroup={handleUpdateGroup}
                 onAddGroupMembers={handleAddGroupMembers}
                 onRemoveGroupMember={handleRemoveGroupMember}
@@ -1496,8 +1828,8 @@ export function AppShell() {
         {/* Luxury Global Footer Watermark Bar */}
         <footer className="flex items-center justify-between border-t border-[#EEECF7] bg-[#FDFCFF] px-[1rem] py-[0.375rem] text-[0.6875rem] text-[#6E698A] shrink-0 dark:border-[#242236] dark:bg-[#12121C] dark:text-[#A29DC0]">
           <div className="flex items-center gap-[0.5rem] min-w-0">
-            <ShieldCheck className="h-[0.8125rem] w-[0.8125rem] shrink-0 text-[#6D5CE7] dark:text-[#C5BAFF]" />
-            <span className="font-semibold text-[#1D1B2B] dark:text-white">Silica</span>
+            <SilicaLogo size="xs" interactive={false} />
+            <span className="font-bold text-[#1D1B2B] dark:text-white">Silica</span>
             <span aria-hidden="true" className="opacity-45">·</span>
             <span className="truncate hidden sm:inline">
               SubtleCrypto AES-256-GCM Encrypted Workspace

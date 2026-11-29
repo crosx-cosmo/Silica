@@ -72,6 +72,8 @@ export interface ExtendedMessage extends Omit<Message, 'reactions'> {
   error_message?: string;
   read_by?: string | null;
   read_at?: string | null;
+  is_forwarded?: boolean;
+  hidden_by?: string[];
   reactions?: MessageReactionGroup[];
   reply_to?: QuotedMessageSummary | null;
   attachments?: MessageAttachment[];

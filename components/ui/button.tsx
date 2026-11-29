@@ -46,11 +46,95 @@ export interface ButtonProps
 }
 
 const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
-  ({ className, variant, size, ...props }, ref) => {
+  (
+    {
+      className,
+      variant,
+      size,
+      onPointerEnter,
+      onPointerLeave,
+      onPointerDown,
+      disabled,
+      ...props
+    },
+    ref
+  ) => {
+    const internalRef = React.useRef<HTMLButtonElement | null>(null);
+
+    const setRefs = React.useCallback(
+      (node: HTMLButtonElement | null) => {
+        internalRef.current = node;
+        if (typeof ref === 'function') {
+          ref(node);
+        } else if (ref) {
+          ref.current = node;
+        }
+      },
+      [ref]
+    );
+
+    const handlePointerEnter = (e: React.PointerEvent<HTMLButtonElement>) => {
+      onPointerEnter?.(e);
+      if (disabled || !internalRef.current) return;
+      import('gsap')
+        .then(({ default: gsap }) => {
+          if (!internalRef.current) return;
+          gsap.to(internalRef.current, {
+            y: -1,
+            scale: 1.018,
+            duration: 0.22,
+            ease: 'power2.out',
+            overwrite: 'auto',
+          });
+        })
+        .catch(() => {});
+    };
+
+    const handlePointerLeave = (e: React.PointerEvent<HTMLButtonElement>) => {
+      onPointerLeave?.(e);
+      if (!internalRef.current) return;
+      import('gsap')
+        .then(({ default: gsap }) => {
+          if (!internalRef.current) return;
+          gsap.to(internalRef.current, {
+            y: 0,
+            scale: 1,
+            duration: 0.28,
+            ease: 'elastic.out(1, 0.55)',
+            overwrite: 'auto',
+          });
+        })
+        .catch(() => {});
+    };
+
+    const handlePointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+      onPointerDown?.(e);
+      if (disabled || !internalRef.current) return;
+      import('gsap')
+        .then(({ default: gsap }) => {
+          if (!internalRef.current) return;
+          gsap.fromTo(
+            internalRef.current,
+            { scale: 0.95 },
+            {
+              scale: 1,
+              duration: 0.34,
+              ease: 'elastic.out(1.15, 0.45)',
+              overwrite: 'auto',
+            }
+          );
+        })
+        .catch(() => {});
+    };
+
     return (
       <button
         className={cn(buttonVariants({ variant, size, className }))}
-        ref={ref}
+        ref={setRefs}
+        disabled={disabled}
+        onPointerEnter={handlePointerEnter}
+        onPointerLeave={handlePointerLeave}
+        onPointerDown={handlePointerDown}
         {...props}
       />
     );
@@ -59,3 +143,4 @@ const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
 Button.displayName = 'Button';
 
 export { Button, buttonVariants };
+

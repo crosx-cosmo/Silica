@@ -1,8 +1,8 @@
 'use client';
 
 import * as React from 'react';
-import { Shield } from 'lucide-react';
 import { motion } from 'motion/react';
+import { SilicaLogo } from '@/components/ui/silica-logo';
 import { cn } from '@/lib/utils';
 
 interface AuthCardProps extends React.HTMLAttributes<HTMLDivElement> {
@@ -28,13 +28,12 @@ export function AuthCard({
     >
       {/* Signature Pastel Lavender-Orchid Top Accent Header */}
       <div className="bg-gradient-to-r from-[#FAF9FF] via-[#F2EAFF] to-[#E5C5FA] px-[1.5rem] pt-[1.75rem] pb-[1.5rem] text-center dark:from-[#1C1B2B] dark:via-[#25203C] dark:to-[#322249]">
-        <motion.div
-          whileHover={{ scale: 1.06, rotate: -3 }}
-          whileTap={{ scale: 0.95 }}
-          className="mx-auto mb-[0.75rem] flex h-[3rem] w-[3rem] items-center justify-center rounded-[1rem] bg-gradient-to-br from-[#DFD5FF] via-[#BA9EFF] to-[#8C71F5] text-white shadow-sm ring-4 ring-white/70 dark:ring-white/10"
-        >
-          <Shield className="h-[1.5rem] w-[1.5rem]" strokeWidth={2.2} />
-        </motion.div>
+        <div className="mx-auto mb-[0.75rem] flex items-center justify-center">
+          <SilicaLogo
+            size="lg"
+            className="ring-4 ring-white/80 dark:ring-white/10"
+          />
+        </div>
         <h1 className="text-[1.25rem] font-bold tracking-tight text-[#1D1B2B] dark:text-white">
           {title}
         </h1>

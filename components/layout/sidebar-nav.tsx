@@ -6,17 +6,19 @@ import {
   Users,
   Archive,
   Settings,
-  Shield,
   Plus,
   KeyRound,
   Lock,
   Sparkles,
+  Mail,
+  LifeBuoy,
 } from 'lucide-react';
 import { motion } from 'motion/react';
 import { cn } from '@/lib/utils';
 import { NavigationTab, ConversationSummary } from '@/types/chat.types';
 import type { UserStatus } from '@/types/database.types';
 import { ThemeToggle } from '@/components/ui/theme-toggle';
+import { SilicaLogo } from '@/components/ui/silica-logo';
 import { Avatar } from '@/components/ui/avatar';
 import { SidebarSearch } from './sidebar-search';
 import { useAuth } from '@/hooks/use-auth';
@@ -36,10 +38,11 @@ interface SidebarNavProps {
   onOpenProfileSettings?: () => void;
   onStartNewChat?: () => void;
   onCreateGroup?: () => void;
+  onOpenSupport?: () => void;
   className?: string;
 }
 
-export function SidebarNav({
+export const SidebarNav = React.memo(function SidebarNav({
   activeTab,
   onTabChange,
   conversations = [],
@@ -54,6 +57,7 @@ export function SidebarNav({
   onOpenProfileSettings,
   onStartNewChat,
   onCreateGroup,
+  onOpenSupport,
   className,
 }: SidebarNavProps) {
   const { profile } = useAuth();
@@ -95,16 +99,15 @@ export function SidebarNav({
         <div className="flex items-center justify-between gap-[0.5rem] px-[0.25rem]">
           <motion.button
             type="button"
-            whileHover={{ scale: 1.03 }}
-            whileTap={{ scale: 0.96 }}
+            whileHover={{ scale: 1.02 }}
+            whileTap={{ scale: 0.97 }}
+            transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
             onClick={() => onTabChange('chats')}
             className="flex items-center gap-[0.625rem] group focus-visible:outline-none cursor-pointer"
             title="Silica Private Messenger"
           >
-            <div className="flex h-[2rem] w-[2rem] items-center justify-center rounded-[0.75rem] bg-gradient-to-br from-[#DFD5FF] via-[#BA9EFF] to-[#8C71F5] text-white shadow-xs transition-shadow group-hover:shadow-[0_0_14px_rgba(168,85,247,0.45)]">
-              <Shield className="h-[1rem] w-[1rem]" strokeWidth={2.4} />
-            </div>
-            <span className="text-[0.95rem] font-bold tracking-tight text-[#1D1B2B] dark:text-white">
+            <SilicaLogo size="sm" interactive={false} />
+            <span className="text-[0.95rem] font-extrabold tracking-tight text-[#1D1B2B] dark:text-white">
               Silica
             </span>
           </motion.button>
@@ -164,8 +167,8 @@ export function SidebarNav({
                 <motion.button
                   key={item.id}
                   type="button"
-                  whileHover={{ x: 2 }}
                   whileTap={{ scale: 0.98 }}
+                  transition={{ duration: 0.12, ease: [0.22, 1, 0.36, 1] }}
                   onClick={() => onTabChange(item.id)}
                   className={cn(
                     'relative flex w-full items-center justify-between rounded-[0.75rem] px-[0.75rem] py-[0.625rem] text-[0.8125rem] transition-colors cursor-pointer',
@@ -177,7 +180,7 @@ export function SidebarNav({
                   {isActive && (
                     <motion.span
                       layoutId="silica-active-nav-pill"
-                      transition={{ type: 'spring', stiffness: 420, damping: 30 }}
+                      transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
                       className="absolute inset-0 rounded-[0.75rem] bg-[#F3F0FF] dark:bg-[#242138]"
                     />
                   )}
@@ -204,55 +207,69 @@ export function SidebarNav({
           </nav>
         </div>
 
-        {/* WORKSPACE Shortcuts Group */}
+        {/* WORKSPACE & SUPPORT Shortcuts Group */}
         <div className="border-t border-[#F0EEF8] pt-[1rem] dark:border-[#232134]">
           <div className="mb-[0.625rem] flex items-center justify-between px-[0.625rem]">
             <span className="text-[0.6875rem] font-semibold text-[#9A96AE] dark:text-[#767291]">
-              Workspace
+              Workspace &amp; Help
             </span>
             {onStartNewChat && (
-              <motion.button
+              <button
                 type="button"
-                whileHover={{ scale: 1.05 }}
-                whileTap={{ scale: 0.95 }}
                 onClick={onStartNewChat}
-                className="inline-flex items-center gap-[0.125rem] rounded-full bg-[#EFEAFF] px-[0.5rem] py-[0.125rem] text-[0.625rem] font-semibold text-[#5E4FD4] hover:bg-[#E3DCFF] transition-colors dark:bg-[#2A2644] dark:text-[#C5BAFF] dark:hover:bg-[#353057] cursor-pointer"
+                className="inline-flex items-center gap-[0.125rem] rounded-full bg-[#EFEAFF] px-[0.5rem] py-[0.125rem] text-[0.625rem] font-semibold text-[#5E4FD4] hover:bg-[#E3DCFF] active:scale-95 transition-all dark:bg-[#2A2644] dark:text-[#C5BAFF] dark:hover:bg-[#353057] cursor-pointer"
               >
                 <Plus className="h-[0.625rem] w-[0.625rem]" />
                 <span>New</span>
-              </motion.button>
+              </button>
             )}
           </div>
 
           <div className="flex flex-col gap-[0.25rem]">
             {onCreateGroup && (
-              <motion.button
+              <button
                 type="button"
-                whileHover={{ x: 2 }}
-                whileTap={{ scale: 0.98 }}
                 onClick={onCreateGroup}
-                className="flex w-full items-center gap-[0.625rem] rounded-[0.75rem] px-[0.625rem] py-[0.5rem] text-left text-[0.75rem] font-medium text-[#2F2C44] hover:bg-[#F7F6FC] transition-colors dark:text-[#D9D6EC] dark:hover:bg-[#1E1C2D] cursor-pointer"
+                className="flex w-full items-center gap-[0.625rem] rounded-[0.75rem] px-[0.625rem] py-[0.5rem] text-left text-[0.75rem] font-medium text-[#2F2C44] hover:bg-[#F7F6FC] active:scale-[0.98] transition-all dark:text-[#D9D6EC] dark:hover:bg-[#1E1C2D] cursor-pointer"
               >
                 <span className="flex h-[1.75rem] w-[1.75rem] items-center justify-center rounded-[0.5rem] bg-[#6D5CE7] text-white dark:bg-[#7A68F0]">
                   <Users className="h-[0.875rem] w-[0.875rem]" />
                 </span>
                 <span className="truncate">New Group</span>
-              </motion.button>
+              </button>
             )}
 
             {onOpenProfileSettings && (
-              <motion.button
+              <button
                 type="button"
-                whileHover={{ x: 2 }}
-                whileTap={{ scale: 0.98 }}
                 onClick={onOpenProfileSettings}
-                className="flex w-full items-center gap-[0.625rem] rounded-[0.75rem] px-[0.625rem] py-[0.5rem] text-left text-[0.75rem] font-medium text-[#2F2C44] hover:bg-[#F7F6FC] transition-colors dark:text-[#D9D6EC] dark:hover:bg-[#1E1C2D] cursor-pointer"
+                className="flex w-full items-center gap-[0.625rem] rounded-[0.75rem] px-[0.625rem] py-[0.5rem] text-left text-[0.75rem] font-medium text-[#2F2C44] hover:bg-[#F7F6FC] active:scale-[0.98] transition-all dark:text-[#D9D6EC] dark:hover:bg-[#1E1C2D] cursor-pointer"
               >
                 <span className="flex h-[1.75rem] w-[1.75rem] items-center justify-center rounded-[0.5rem] bg-[#232133] text-white dark:bg-[#2A283F]">
                   <KeyRound className="h-[0.875rem] w-[0.875rem]" />
                 </span>
                 <span className="truncate">Profile &amp; Keys</span>
-              </motion.button>
+              </button>
+            )}
+
+            {onOpenSupport && (
+              <button
+                type="button"
+                onClick={onOpenSupport}
+                className="flex w-full items-center justify-between gap-[0.5rem] rounded-[0.75rem] px-[0.625rem] py-[0.5rem] text-left text-[0.75rem] font-medium text-[#2F2C44] hover:bg-[#F7F6FC] active:scale-[0.98] transition-all dark:text-[#D9D6EC] dark:hover:bg-[#1E1C2D] cursor-pointer"
+                title="Contact Support (Email Only)"
+              >
+                <span className="flex items-center gap-[0.625rem] min-w-0">
+                  <span className="flex h-[1.75rem] w-[1.75rem] shrink-0 items-center justify-center rounded-[0.5rem] bg-gradient-to-br from-[#6D5CE7] to-[#A855F7] text-white shadow-2xs">
+                    <LifeBuoy className="h-[0.875rem] w-[0.875rem]" />
+                  </span>
+                  <span className="truncate">Contact Support</span>
+                </span>
+                <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-[#EFEAFF] px-1.5 py-0.5 text-[0.5625rem] font-bold uppercase tracking-wider text-[#5E4FD4] dark:bg-[#2A2644] dark:text-[#D9F99D]">
+                  <Mail className="h-2.5 w-2.5" />
+                  <span>Email</span>
+                </span>
+              </button>
             )}
           </div>
         </div>
@@ -292,16 +309,13 @@ export function SidebarNav({
         </motion.button>
 
         {/* Agency Footer Watermark */}
-        <motion.div
-          whileHover={{ scale: 1.015 }}
-          className="flex items-center justify-center gap-[0.375rem] rounded-[0.75rem] border border-[#EAE6F8] bg-[#FAF9FF]/90 px-[0.625rem] py-[0.375rem] text-center dark:border-white/8 dark:bg-[#1A1829]/90"
-        >
+        <div className="flex items-center justify-center gap-[0.375rem] rounded-[0.75rem] border border-[#EAE6F8] bg-[#FAF9FF]/90 px-[0.625rem] py-[0.375rem] text-center dark:border-white/8 dark:bg-[#1A1829]/90">
           <Sparkles className="h-[0.6875rem] w-[0.6875rem] shrink-0 text-[#A855F7] dark:text-[#D9F99D]" />
           <span className="text-[0.625rem] font-semibold tracking-wide text-[#5B547A] dark:text-[#C5BEE0]">
             Powerd By <strong className="font-bold text-[#1D1B2B] dark:text-white">CrosX Dev Studio</strong>
           </span>
-        </motion.div>
+        </div>
       </div>
     </aside>
   );
-}
+});

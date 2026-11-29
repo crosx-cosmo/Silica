@@ -77,6 +77,80 @@ export function buildCallDocId(conversationId: string): string {
 
 let sharedCallAudioCtx: AudioContext | null = null;
 let keepAliveOscillator: OscillatorNode | null = null;
+let sharedVoiceMasterInputNode: AudioNode | null = null;
+
+/**
+ * Builds or returns a broadcast-grade Web Audio API voice mastering chain:
+ * High-Pass Filter (85 Hz rumble cut) -> Presence Boost EQ (2.8 kHz speech clarity) -> DynamicsCompressor (auto-leveling)
+ */
+export function getCallAudioMasterOutputNode(ctx: AudioContext): AudioNode {
+  if (sharedVoiceMasterInputNode && sharedCallAudioCtx === ctx) {
+    return sharedVoiceMasterInputNode;
+  }
+  try {
+    const highPass = ctx.createBiquadFilter();
+    highPass.type = 'highpass';
+    highPass.frequency.value = 85;
+    highPass.Q.value = 0.7;
+
+    const presenceEq = ctx.createBiquadFilter();
+    presenceEq.type = 'peaking';
+    presenceEq.frequency.value = 2750;
+    presenceEq.Q.value = 1.0;
+    presenceEq.gain.value = 3.2;
+
+    const compressor = ctx.createDynamicsCompressor();
+    compressor.threshold.value = -24;
+    compressor.knee.value = 18;
+    compressor.ratio.value = 4;
+    compressor.attack.value = 0.003;
+    compressor.release.value = 0.18;
+
+    const makeupGain = ctx.createGain();
+    makeupGain.gain.value = 1.28;
+
+    highPass.connect(presenceEq);
+    presenceEq.connect(compressor);
+    compressor.connect(makeupGain);
+    makeupGain.connect(ctx.destination);
+
+    sharedVoiceMasterInputNode = highPass;
+    return highPass;
+  } catch {
+    return ctx.destination;
+  }
+}
+
+/**
+ * Enhances WebRTC Offer/Answer SDP to enable Opus In-Band Forward Error Correction (FEC),
+ * stereo/mono packet-loss resilience, and low-jitter 10ms ptime framing.
+ */
+export function enhanceSdpForSmoothMedia(sdp: string): string {
+  if (!sdp) return sdp;
+  try {
+    return sdp
+      .split('\r\n')
+      .map((line) => {
+        if (line.startsWith('a=fmtp:111 ')) {
+          let nextLine = line;
+          if (!nextLine.includes('useinbandfec=')) {
+            nextLine += ';useinbandfec=1';
+          }
+          if (!nextLine.includes('minptime=')) {
+            nextLine += ';minptime=10';
+          }
+          if (!nextLine.includes('maxaveragebitrate=')) {
+            nextLine += ';maxaveragebitrate=42000';
+          }
+          return nextLine;
+        }
+        return line;
+      })
+      .join('\r\n');
+  } catch {
+    return sdp;
+  }
+}
 
 /**
  * Must be invoked synchronously inside a direct user click/tap gesture (e.g. "Call" or "Accept Call" button).
@@ -92,11 +166,17 @@ export function unlockCallAudioOutput(): AudioContext | null {
     if (!AudioCtx) return null;
 
     if (!sharedCallAudioCtx || sharedCallAudioCtx.state === 'closed') {
-      sharedCallAudioCtx = new AudioCtx();
+      sharedCallAudioCtx = new AudioCtx({
+        latencyHint: 'interactive',
+      });
+      sharedVoiceMasterInputNode = null;
     }
     if (sharedCallAudioCtx.state === 'suspended') {
       void sharedCallAudioCtx.resume().catch(() => {});
     }
+
+    // Pre-initialize the voice mastering chain
+    getCallAudioMasterOutputNode(sharedCallAudioCtx);
 
     // Play a 1-frame silent buffer synchronously during the user gesture
     const silentBuffer = sharedCallAudioCtx.createBuffer(1, 1, 22050);
@@ -200,6 +280,72 @@ export function mapCallSessionDoc(
     createdAtMs: parseTimestampMs(data.createdAt),
     updatedAtMs: parseTimestampMs(data.updatedAt),
   };
+}
+
+/**
+ * Zero-Delay Real-Time Pre-Ring:
+ * Immediately writes `/calls/{callId}` with `status: 'ringing'` the exact millisecond
+ * the caller clicks the Audio or Video Call button (before camera/mic acquisition or SDP offer),
+ * ensuring 0ms delay between calling and the receiver's Glassmorphism incoming call notification.
+ */
+export async function preRingOutgoingCallSession(params: {
+  conversationId: string;
+  callerId: string;
+  callerName: string;
+  callerAvatar?: string | null;
+  conversationTitle?: string | null;
+  participants: string[];
+  mode: OnlineCallMode;
+}): Promise<{ callId: string; error?: string }> {
+  const callId = buildCallDocId(params.conversationId);
+  const callRef = doc(db, 'calls', callId);
+
+  const rawAvatar = (params.callerAvatar || '').trim();
+  const safeAvatar =
+    rawAvatar.startsWith('data:') && rawAvatar.length > 1800
+      ? ''
+      : rawAvatar.slice(0, 1800);
+
+  try {
+    await setDoc(callRef, {
+      callId,
+      conversationId: params.conversationId,
+      callerId: params.callerId,
+      callerName: (params.callerName || 'Silica User').slice(0, 80),
+      callerAvatar: safeAvatar,
+      conversationTitle: (
+        params.conversationTitle ||
+        params.callerName ||
+        'Encrypted Call'
+      ).slice(0, 80),
+      participants: Array.from(new Set(params.participants)).slice(0, 20),
+      mode: params.mode,
+      status: 'ringing',
+      acceptedBy: '',
+      offerSdp: '',
+      answerSdp: '',
+      callerCandidates: [],
+      calleeCandidates: [],
+      callerVideoFrame: '',
+      calleeVideoFrame: '',
+      callerAudioChunk: '',
+      calleeAudioChunk: '',
+      callerRelaySeq: 0,
+      calleeRelaySeq: 0,
+      callerVideoSeq: 0,
+      calleeVideoSeq: 0,
+      callerAudioSeq: 0,
+      calleeAudioSeq: 0,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return { callId };
+  } catch (err) {
+    return {
+      callId,
+      error: err instanceof Error ? err.message : 'Failed to pre-ring call session.',
+    };
+  }
 }
 
 /**

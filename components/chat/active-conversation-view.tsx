@@ -16,17 +16,24 @@ import { ThemeToggle } from '@/components/ui/theme-toggle';
 import { MessageFeedSkeleton } from '@/components/ui/chat-skeletons';
 import { formatLastSeen } from '@/lib/services/presence-service';
 import {
+  DISAPPEARING_TIMER_OPTIONS,
+  formatDisappearingTimerLabel,
+  normalizeDisappearingTimerSeconds,
+} from '@/lib/services/conversation-service';
+import {
   CHAT_THEME_PRESETS,
   useConversationChatTheme,
 } from '@/lib/services/chat-theme-service';
 import { ChatThemePickerModal } from '@/components/chat/chat-theme-picker-modal';
 import { ChatExportModal } from '@/components/chat/chat-export-modal';
+import { ForwardMessageDialog } from '@/components/chat/forward-message-dialog';
 import {
   OnlineCallModal,
   type OnlineCallMode,
 } from '@/components/chat/call/online-call-modal';
 import { unlockCallAudioOutput } from '@/lib/services/call-service';
 import type { ConversationSummary, ExtendedMessage } from '@/types/chat.types';
+import type { DisappearingTimerSeconds } from '@/types/database.types';
 import {
   Lock,
   ArrowLeft,
@@ -53,21 +60,28 @@ import {
   Video,
   Palette,
   Download,
+  Timer,
+  Check,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { toast } from 'sonner';
 
 interface ActiveConversationViewProps {
   conversation: ConversationSummary;
+  conversations?: ConversationSummary[];
   onBack?: () => void;
   isMobile?: boolean;
   onStartNewChat?: () => void;
   onTogglePin?: (nextPinned: boolean) => void;
   onToggleMute?: (nextMuted: boolean) => void;
   onToggleArchive?: (nextArchived: boolean) => void;
+  onUpdateDisappearingTimer?: (
+    conversationId: string,
+    timerSeconds: DisappearingTimerSeconds
+  ) => Promise<boolean>;
   onUpdateGroup?: (
     conversationId: string,
-    updates: { title?: string; description?: string }
+    updates: { title?: string; description?: string; avatarUrl?: string }
   ) => Promise<boolean>;
   onAddGroupMembers?: (
     conversationId: string,
@@ -80,14 +94,16 @@ interface ActiveConversationViewProps {
   onLeaveGroup?: (conversationId: string) => Promise<boolean>;
 }
 
-export function ActiveConversationView({
+export const ActiveConversationView = React.memo(function ActiveConversationView({
   conversation,
+  conversations = [],
   onBack,
   isMobile = false,
   onStartNewChat,
   onTogglePin,
   onToggleMute,
   onToggleArchive,
+  onUpdateDisappearingTimer,
   onUpdateGroup,
   onAddGroupMembers,
   onRemoveGroupMember,
@@ -127,13 +143,27 @@ export function ActiveConversationView({
 
   const [isThemePickerOpen, setIsThemePickerOpen] = React.useState(false);
   const [isExportModalOpen, setIsExportModalOpen] = React.useState(false);
+  const [forwardingMessage, setForwardingMessage] = React.useState<ExtendedMessage | null>(null);
   const [activeCallMode, setActiveCallMode] = React.useState<OnlineCallMode | null>(null);
   const [showScrollBottom, setShowScrollBottom] = React.useState(false);
   const [showDetailsPanel, setShowDetailsPanel] = React.useState(true);
   const [mobileDetailsOpen, setMobileDetailsOpen] = React.useState(false);
   const [isDraggingFiles, setIsDraggingFiles] = React.useState(false);
   const [showActionsMenu, setShowActionsMenu] = React.useState(false);
+  const [showTimerMenu, setShowTimerMenu] = React.useState(false);
+  const [isSavingTimer, setIsSavingTimer] = React.useState(false);
   const actionsMenuRef = React.useRef<HTMLDivElement>(null);
+  const timerMenuRef = React.useRef<HTMLDivElement>(null);
+
+  const activeDisappearingTimer = normalizeDisappearingTimerSeconds(
+    conversation.disappearing_timer_seconds
+  );
+  const activeDisappearingOpt = React.useMemo(
+    () =>
+      DISAPPEARING_TIMER_OPTIONS.find((o) => o.seconds === activeDisappearingTimer) ||
+      DISAPPEARING_TIMER_OPTIONS[0],
+    [activeDisappearingTimer]
+  );
 
   const activeChatTheme = useConversationChatTheme(conversation.id);
   const activePresetMeta = React.useMemo(
@@ -190,6 +220,7 @@ export function ActiveConversationView({
     sendMessage,
     editMessage,
     deleteMessage,
+    deleteMessageForMe,
     toggleReaction,
     retryMessage,
   } = useConversationMessages({
@@ -199,6 +230,7 @@ export function ActiveConversationView({
     otherParticipant: otherUser,
     conversationParticipants: conversation.participants,
     participantProfiles: conversation.participant_profiles,
+    disappearingTimerSeconds: activeDisappearingTimer,
   });
 
   const typingDisplayText = React.useMemo(() => {
@@ -211,17 +243,28 @@ export function ActiveConversationView({
     return `${typingUserNames.length} members are composing`;
   }, [typingUserNames, isGroup, displayName]);
 
-  // Close header actions popover on outside click
+  // Close header actions & disappearing timer popovers on outside click
   React.useEffect(() => {
-    if (!showActionsMenu) return;
+    if (!showActionsMenu && !showTimerMenu) return;
     const onDown = (e: MouseEvent) => {
-      if (actionsMenuRef.current && !actionsMenuRef.current.contains(e.target as Node)) {
+      if (
+        showActionsMenu &&
+        actionsMenuRef.current &&
+        !actionsMenuRef.current.contains(e.target as Node)
+      ) {
         setShowActionsMenu(false);
+      }
+      if (
+        showTimerMenu &&
+        timerMenuRef.current &&
+        !timerMenuRef.current.contains(e.target as Node)
+      ) {
+        setShowTimerMenu(false);
       }
     };
     document.addEventListener('mousedown', onDown);
     return () => document.removeEventListener('mousedown', onDown);
-  }, [showActionsMenu]);
+  }, [showActionsMenu, showTimerMenu]);
 
   // Ctrl+F / Cmd+F opens in-chat search
   React.useEffect(() => {
@@ -272,9 +315,16 @@ export function ActiveConversationView({
   const activeSearchMatchId =
     searchMatchIds.length > 0 ? searchMatchIds[activeSearchIndex] : null;
 
+  // Enforce reciprocal Read Receipts privacy setting (both current user and 1:1 partner must have read receipts enabled)
+  const effectiveReadReceiptsEnabled = React.useMemo(() => {
+    const myEnabled = profile?.read_receipts_enabled !== false;
+    const partnerEnabled = isGroup ? true : otherUser?.read_receipts_enabled !== false;
+    return myEnabled && partnerEnabled;
+  }, [profile?.read_receipts_enabled, isGroup, otherUser?.read_receipts_enabled]);
+
   // Identify the latest outgoing message viewed by the recipient for the subtle "Seen" cue
   const latestReadOutgoingMessageId = React.useMemo(() => {
-    if (!currentUserId) return null;
+    if (!currentUserId || !effectiveReadReceiptsEnabled) return null;
     for (let i = messages.length - 1; i >= 0; i--) {
       const m = messages[i];
       if (m.sender_id !== currentUserId || m.status === 'sending' || m.status === 'error') continue;
@@ -287,7 +337,7 @@ export function ActiveConversationView({
       if (isRead) return m.id;
     }
     return null;
-  }, [messages, currentUserId, otherParticipantLastReadAt]);
+  }, [messages, currentUserId, otherParticipantLastReadAt, effectiveReadReceiptsEnabled]);
 
   // Observe individual unread incoming messages in the viewport and mark them read in Firestore
   const unreadIncomingKey = React.useMemo(() => {
@@ -546,6 +596,21 @@ export function ActiveConversationView({
     [deleteMessage]
   );
 
+  const handleDeleteMessageForMe = React.useCallback(
+    async (msgId: string) => {
+      const res = await deleteMessageForMe(msgId);
+      return res.success;
+    },
+    [deleteMessageForMe]
+  );
+
+  const handleForwardMessage = React.useCallback(
+    (targetMsg: ExtendedMessage) => {
+      setForwardingMessage(targetMsg);
+    },
+    []
+  );
+
   const handleToggleMessageReaction = React.useCallback(
     (msgId: string, emoji: string) => {
       void toggleReaction(msgId, emoji);
@@ -710,6 +775,22 @@ export function ActiveConversationView({
                   <Lock className="h-[0.625rem] w-[0.625rem]" />
                   <span>Encrypted</span>
                 </span>
+                {activeDisappearingTimer > 0 && (
+                  <>
+                    <span className="opacity-50 hidden sm:inline" aria-hidden="true">
+                      ·
+                    </span>
+                    <span
+                      className="inline-flex items-center gap-1 rounded-full bg-[#242138] px-1.5 py-0.5 font-mono text-[0.625rem] font-bold text-[#D9F99D] shrink-0 shadow-2xs"
+                      title={`Disappearing messages enabled: Auto-delete after ${formatDisappearingTimerLabel(
+                        activeDisappearingTimer
+                      )}`}
+                    >
+                      <Timer className="h-2.5 w-2.5" />
+                      <span>{activeDisappearingOpt.shortLabel}</span>
+                    </span>
+                  </>
+                )}
               </div>
             </div>
           </div>
@@ -747,6 +828,104 @@ export function ActiveConversationView({
             >
               <Video className="h-[0.875rem] w-[0.875rem]" />
             </motion.button>
+
+            {/* Disappearing Messages Auto-Delete Timer Selector */}
+            <div className="relative" ref={timerMenuRef}>
+              <motion.button
+                type="button"
+                whileHover={{ scale: 1.08 }}
+                whileTap={{ scale: 0.91 }}
+                onClick={() => setShowTimerMenu((prev) => !prev)}
+                className={`relative flex h-[2rem] items-center justify-center gap-1 rounded-full transition-colors cursor-pointer ${
+                  activeDisappearingTimer > 0
+                    ? 'bg-[#231F3A] px-2.5 text-[#D9F99D] ring-1 ring-[#D9F99D]/55 shadow-[0_0_10px_rgba(217,249,157,0.28)] hover:bg-[#2E294D]'
+                    : showTimerMenu
+                    ? 'w-[2rem] bg-[#6D5CE7] text-white'
+                    : 'w-[2rem] bg-[#252336] text-white hover:bg-[#37334F] dark:bg-[#191727] dark:hover:bg-[#2C2845]'
+                }`}
+                title={`Disappearing messages timer (${formatDisappearingTimerLabel(
+                  activeDisappearingTimer
+                )})`}
+                aria-label="Configure disappearing messages auto-delete timer"
+              >
+                <Timer className="h-[0.875rem] w-[0.875rem]" />
+                {activeDisappearingTimer > 0 && (
+                  <span className="font-mono text-[0.65rem] font-bold">
+                    {activeDisappearingOpt.shortLabel}
+                  </span>
+                )}
+              </motion.button>
+
+              <AnimatePresence>
+                {showTimerMenu && (
+                  <motion.div
+                    initial={{ opacity: 0, y: 6, scale: 0.95 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: 6, scale: 0.95 }}
+                    transition={{ duration: 0.14 }}
+                    className="absolute right-0 top-[2.5rem] z-40 w-[15.5rem] rounded-[1rem] border border-[#E6E3F4] bg-white p-2.5 shadow-xl dark:border-[#2E2B44] dark:bg-[#1D1B2E]"
+                  >
+                    <div className="mb-2 flex items-center justify-between px-1">
+                      <div>
+                        <p className="text-xs font-bold text-[#1D1B2B] dark:text-white">
+                          Disappearing Messages
+                        </p>
+                        <p className="text-[10.5px] text-[#7D7896] dark:text-[#9D98B5]">
+                          Auto-delete new messages for everyone
+                        </p>
+                      </div>
+                      <Timer className="h-4 w-4 text-[#6D5CE7] dark:text-[#D9F99D]" />
+                    </div>
+
+                    <div className="space-y-1">
+                      {DISAPPEARING_TIMER_OPTIONS.map((opt) => {
+                        const isSelected = activeDisappearingTimer === opt.seconds;
+                        return (
+                          <button
+                            key={opt.seconds}
+                            type="button"
+                            disabled={isSavingTimer || !onUpdateDisappearingTimer}
+                            onClick={async () => {
+                              if (!onUpdateDisappearingTimer) return;
+                              if (isSelected) {
+                                setShowTimerMenu(false);
+                                return;
+                              }
+                              setIsSavingTimer(true);
+                              try {
+                                await onUpdateDisappearingTimer(conversation.id, opt.seconds);
+                                setShowTimerMenu(false);
+                              } finally {
+                                setIsSavingTimer(false);
+                              }
+                            }}
+                            className={`flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-left text-xs transition-colors cursor-pointer disabled:opacity-50 ${
+                              isSelected
+                                ? 'bg-[#6D5CE7] font-bold text-white dark:bg-[#D9F99D] dark:text-[#1A2E05]'
+                                : 'font-medium text-[#2A2740] hover:bg-[#F4F1FF] dark:text-[#E5E2F5] dark:hover:bg-[#2A2742]'
+                            }`}
+                          >
+                            <div className="flex flex-col">
+                              <span>{opt.label}</span>
+                              <span
+                                className={`text-[10px] ${
+                                  isSelected
+                                    ? 'text-white/85 dark:text-[#1A2E05]/80'
+                                    : 'text-[#8A85A5] dark:text-[#9A95B5]'
+                                }`}
+                              >
+                                {opt.description}
+                              </span>
+                            </div>
+                            {isSelected && <Check className="h-3.5 w-3.5 shrink-0" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
 
             {/* Custom Chat Theme & Device Wallpaper Upload (Desktop/Tablet inline, Mobile in menu) */}
             <motion.button
@@ -805,80 +984,70 @@ export function ActiveConversationView({
               <AnimatePresence>
                 {showActionsMenu && (
                   <motion.div
-                    initial={{ opacity: 0, y: 6, scale: 0.95 }}
+                    initial={{ opacity: 0, y: 6, scale: 0.96 }}
                     animate={{ opacity: 1, y: 0, scale: 1 }}
-                    exit={{ opacity: 0, y: 6, scale: 0.95 }}
-                    transition={{ duration: 0.14 }}
+                    exit={{ opacity: 0, y: 6, scale: 0.96 }}
+                    transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
                     className="absolute right-0 top-[2.5rem] z-40 w-[14.5rem] rounded-[1rem] border border-[#E6E3F4] bg-white p-[0.375rem] shadow-xl dark:border-[#2E2B44] dark:bg-[#1D1B2E]"
                   >
-                    <motion.button
+                    <button
                       type="button"
-                      whileHover={{ x: 2 }}
-                      whileTap={{ scale: 0.98 }}
                       onClick={() => {
                         setShowActionsMenu(false);
                         handleToggleSearch();
                       }}
-                      className="flex sm:hidden w-full items-center gap-[0.625rem] rounded-[0.75rem] px-[0.75rem] py-[0.5rem] text-left text-[0.75rem] font-medium text-[#2A2740] hover:bg-[#F4F1FF] dark:text-[#E5E2F5] dark:hover:bg-[#2A2742] cursor-pointer"
+                      className="flex sm:hidden w-full items-center gap-[0.625rem] rounded-[0.75rem] px-[0.75rem] py-[0.5rem] text-left text-[0.75rem] font-medium text-[#2A2740] hover:bg-[#F4F1FF] active:scale-[0.98] transition-[background-color,transform] duration-150 dark:text-[#E5E2F5] dark:hover:bg-[#2A2742] cursor-pointer"
                     >
                       <Search className="h-[0.875rem] w-[0.875rem] text-[#6D5CE7] dark:text-[#C5BAFF]" />
                       <span>Search in Conversation</span>
-                    </motion.button>
+                    </button>
 
-                    <motion.button
+                    <button
                       type="button"
-                      whileHover={{ x: 2 }}
-                      whileTap={{ scale: 0.98 }}
                       onClick={() => {
                         setShowActionsMenu(false);
                         setIsExportModalOpen(true);
                       }}
-                      className="flex w-full items-center gap-[0.625rem] rounded-[0.75rem] px-[0.75rem] py-[0.5rem] text-left text-[0.75rem] font-semibold text-[#2A2740] hover:bg-[#F4F1FF] dark:text-[#E5E2F5] dark:hover:bg-[#2A2742] cursor-pointer"
+                      className="flex w-full items-center gap-[0.625rem] rounded-[0.75rem] px-[0.75rem] py-[0.5rem] text-left text-[0.75rem] font-semibold text-[#2A2740] hover:bg-[#F4F1FF] active:scale-[0.98] transition-[background-color,transform] duration-150 dark:text-[#E5E2F5] dark:hover:bg-[#2A2742] cursor-pointer"
                     >
                       <Download className="h-[0.875rem] w-[0.875rem] text-[#6D5CE7] dark:text-[#D9F99D]" />
                       <span>Export Encrypted JSON / PDF</span>
-                    </motion.button>
+                    </button>
 
-                    <motion.button
+                    <button
                       type="button"
-                      whileHover={{ x: 2 }}
-                      whileTap={{ scale: 0.98 }}
                       onClick={() => {
                         setShowActionsMenu(false);
                         setIsThemePickerOpen(true);
                       }}
-                      className="flex w-full items-center gap-[0.625rem] rounded-[0.75rem] px-[0.75rem] py-[0.5rem] text-left text-[0.75rem] font-medium text-[#2A2740] hover:bg-[#F4F1FF] dark:text-[#E5E2F5] dark:hover:bg-[#2A2742] cursor-pointer"
+                      className="flex w-full items-center gap-[0.625rem] rounded-[0.75rem] px-[0.75rem] py-[0.5rem] text-left text-[0.75rem] font-medium text-[#2A2740] hover:bg-[#F4F1FF] active:scale-[0.98] transition-[background-color,transform] duration-150 dark:text-[#E5E2F5] dark:hover:bg-[#2A2742] cursor-pointer"
                     >
                       <Palette className="h-[0.875rem] w-[0.875rem] text-[#A855F7]" />
                       <span>Chat Theme / Upload Wallpaper</span>
-                    </motion.button>
+                    </button>
 
                     {onTogglePin && (
-                      <motion.button
+                      <button
                         type="button"
-                        whileHover={{ x: 2 }}
-                        whileTap={{ scale: 0.98 }}
                         onClick={() => {
                           setShowActionsMenu(false);
                           onTogglePin(!conversation.is_pinned);
                         }}
-                        className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-[#2A2740] hover:bg-[#F4F1FF] dark:text-[#E5E2F5] dark:hover:bg-[#2A2742] cursor-pointer"
+                        className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-[#2A2740] hover:bg-[#F4F1FF] active:scale-[0.98] transition-[background-color,transform] duration-150 dark:text-[#E5E2F5] dark:hover:bg-[#2A2742] cursor-pointer"
                       >
                         <Pin className="h-3.5 w-3.5 text-[#6D5CE7] dark:text-[#C5BAFF]" />
                         <span>{conversation.is_pinned ? 'Unpin chat' : 'Pin chat'}</span>
-                      </motion.button>
+                      </button>
                     )}
 
                     {onToggleMute && (
-                      <motion.button
+                      <button
                         type="button"
-                        whileHover={{ x: 2 }}
-                        whileTap={{ scale: 0.98 }}
                         onClick={() => {
                           setShowActionsMenu(false);
                           onToggleMute(!conversation.is_muted);
                         }}
-                        className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-[#2A2740] hover:bg-[#F4F1FF] dark:text-[#E5E2F5] dark:hover:bg-[#2A2742] cursor-pointer"
+                        className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-[#2A2740] hover:bg-[#F4F1FF] active:scale-[0.98] transition-[background-color,transform] duration-150 dark:text-[#E5E2F5] dark:hover:bg-[#2A2742] cursor-pointer"
                       >
                         {conversation.is_muted ? (
                           <Volume2 className="h-3.5 w-3.5 text-emerald-500" />
@@ -888,19 +1057,17 @@ export function ActiveConversationView({
                         <span>
                           {conversation.is_muted ? 'Unmute alerts' : 'Mute alerts'}
                         </span>
-                      </motion.button>
+                      </button>
                     )}
 
                     {onToggleArchive && (
-                      <motion.button
+                      <button
                         type="button"
-                        whileHover={{ x: 2 }}
-                        whileTap={{ scale: 0.98 }}
                         onClick={() => {
                           setShowActionsMenu(false);
                           onToggleArchive(!conversation.is_archived);
                         }}
-                        className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-[#2A2740] hover:bg-[#F4F1FF] dark:text-[#E5E2F5] dark:hover:bg-[#2A2742] cursor-pointer"
+                        className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-[#2A2740] hover:bg-[#F4F1FF] active:scale-[0.98] transition-[background-color,transform] duration-150 dark:text-[#E5E2F5] dark:hover:bg-[#2A2742] cursor-pointer"
                       >
                         {conversation.is_archived ? (
                           <ArchiveRestore className="h-3.5 w-3.5 text-[#6D5CE7] dark:text-[#D9F99D]" />
@@ -910,7 +1077,7 @@ export function ActiveConversationView({
                         <span>
                           {conversation.is_archived ? 'Unarchive chat' : 'Archive chat'}
                         </span>
-                      </motion.button>
+                      </button>
                     )}
                   </motion.div>
                 )}
@@ -1188,16 +1355,21 @@ export function ActiveConversationView({
                         otherParticipantName={otherParticipantName}
                         senderProfile={resolvedSenderProfile}
                         otherParticipantLastReadAt={otherParticipantLastReadAt}
+                        readReceiptsEnabled={effectiveReadReceiptsEnabled}
                         isLatestReadMessage={
-                          isCurrentUser && msg.id === latestReadOutgoingMessageId
+                          isCurrentUser &&
+                          effectiveReadReceiptsEnabled &&
+                          msg.id === latestReadOutgoingMessageId
                         }
                         isEditing={editingMessageId === msg.id}
                         onRetry={retryMessage}
                         onReply={handleReplyMessage}
+                        onForward={handleForwardMessage}
                         onStartEdit={handleStartEditMessage}
                         onCancelEdit={handleCancelEditMessage}
                         onSaveEdit={handleSaveEditMessage}
                         onDelete={handleDeleteMessage}
+                        onDeleteForMe={handleDeleteMessageForMe}
                         onToggleReaction={handleToggleMessageReaction}
                         onJumpToMessage={handleJumpToMessage}
                         searchHighlight={isSearchOpen ? trimmedSearchQuery : undefined}
@@ -1349,6 +1521,7 @@ export function ActiveConversationView({
             messages={messages}
             onOpenExportArchive={() => setIsExportModalOpen(true)}
             onStartNewChat={onStartNewChat}
+            onUpdateDisappearingTimer={onUpdateDisappearingTimer}
             onUpdateGroup={onUpdateGroup}
             onAddGroupMembers={onAddGroupMembers}
             onRemoveGroupMember={onRemoveGroupMember}
@@ -1379,6 +1552,7 @@ export function ActiveConversationView({
                 setMobileDetailsOpen(false);
                 onStartNewChat?.();
               }}
+              onUpdateDisappearingTimer={onUpdateDisappearingTimer}
               onUpdateGroup={onUpdateGroup}
               onAddGroupMembers={onAddGroupMembers}
               onRemoveGroupMember={onRemoveGroupMember}
@@ -1406,6 +1580,14 @@ export function ActiveConversationView({
         conversation={conversation}
         messages={allMessages}
         currentUserProfile={profile}
+      />
+
+      <ForwardMessageDialog
+        open={forwardingMessage !== null}
+        message={forwardingMessage}
+        currentUserId={currentUserId || ''}
+        conversations={conversations}
+        onClose={() => setForwardingMessage(null)}
       />
 
       <OnlineCallModal
@@ -1440,4 +1622,4 @@ export function ActiveConversationView({
       />
     </div>
   );
-}
+});

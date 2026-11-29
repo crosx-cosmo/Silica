@@ -30,7 +30,9 @@ import {
 } from '@/lib/firebase/client';
 import {
   checkUsernameAvailabilityInFirestore,
+  getLocalReadReceiptsPreference,
   mapPublicProfileDoc,
+  setLocalReadReceiptsPreference,
 } from '@/lib/services/user-service';
 import { markUserOffline } from '@/lib/services/presence-service';
 import { lockBiometricVaultSession } from '@/lib/services/webauthn-service';
@@ -77,7 +79,11 @@ interface AuthContextType {
     display_name?: string;
     avatar_url?: string | null;
     bio?: string | null;
+    read_receipts_enabled?: boolean;
   }) => Promise<{ success: boolean; error?: string }>;
+  setReadReceiptsEnabled: (
+    enabled: boolean
+  ) => Promise<{ success: boolean; error?: string }>;
   checkUsernameAvailability: (
     username: string
   ) => Promise<{ isAvailable: boolean; message?: string }>;
@@ -291,6 +297,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           }
 
           const mapped = mapPublicProfileDoc(snapId, rawData);
+          const resolvedReadReceipts =
+            typeof rawData.readReceiptsEnabled === 'boolean'
+              ? rawData.readReceiptsEnabled
+              : getLocalReadReceiptsPreference(uid);
+          setLocalReadReceiptsPreference(resolvedReadReceipts, uid);
           const finalProfile: UserProfile = {
             ...mapped,
             username:
@@ -298,6 +309,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 ? mapped.username
                 : permanentHandle,
             email: fbUser.email || undefined,
+            read_receipts_enabled: resolvedReadReceipts,
           };
           setCachedUserProfile(uid, finalProfile);
           return finalProfile;
@@ -375,6 +387,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             bio: '',
             status: 'online',
             isDiscoverable: true,
+            readReceiptsEnabled: true,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
@@ -395,6 +408,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
 
         const nowIso = new Date().toISOString();
+        setLocalReadReceiptsPreference(true, uid);
         const createdProfile: UserProfile = {
           id: uid,
           email: fbUser.email || undefined,
@@ -403,6 +417,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           avatar_url: avatarUrl || null,
           bio: null,
           status: 'online',
+          read_receipts_enabled: true,
           created_at: nowIso,
           updated_at: nowIso,
         };
@@ -664,6 +679,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     display_name?: string;
     avatar_url?: string | null;
     bio?: string | null;
+    read_receipts_enabled?: boolean;
   }): Promise<{ success: boolean; error?: string }> => {
     if (!user || !user.emailVerified) {
       return { success: false, error: 'Verified account required.' };
@@ -683,6 +699,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const cleanBio = (updates.bio !== undefined ? updates.bio || '' : profile?.bio || '')
         .trim()
         .slice(0, 300);
+      const nextReadReceipts =
+        typeof updates.read_receipts_enabled === 'boolean'
+          ? updates.read_receipts_enabled
+          : profile?.read_receipts_enabled !== undefined
+          ? profile.read_receipts_enabled
+          : getLocalReadReceiptsPreference(uid);
 
       if (!/^[a-z0-9_.]{3,30}$/.test(cleanUsername)) {
         return {
@@ -725,8 +747,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         bio: cleanBio,
         status: 'online',
         isDiscoverable: true,
+        readReceiptsEnabled: nextReadReceipts,
         updatedAt: serverTimestamp(),
       });
+
+      setLocalReadReceiptsPreference(nextReadReceipts, uid);
 
       if (oldUsername && oldUsername !== cleanUsername) {
         try {
@@ -748,6 +773,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             display_name: cleanDisplayName,
             avatar_url: cleanAvatar || null,
             bio: cleanBio || null,
+            read_receipts_enabled: nextReadReceipts,
             updated_at: nowIso,
           }
         : {
@@ -758,6 +784,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             avatar_url: cleanAvatar || null,
             bio: cleanBio || null,
             status: 'online',
+            read_receipts_enabled: nextReadReceipts,
             created_at: nowIso,
             updated_at: nowIso,
           };
@@ -772,6 +799,47 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return { success: false, error: msg };
     }
   };
+
+  const setReadReceiptsEnabled = useCallback(
+    async (enabled: boolean): Promise<{ success: boolean; error?: string }> => {
+      const uid = user?.uid || null;
+      setLocalReadReceiptsPreference(enabled, uid);
+      setProfile((prev) =>
+        prev
+          ? {
+              ...prev,
+              read_receipts_enabled: enabled,
+              updated_at: new Date().toISOString(),
+            }
+          : prev
+      );
+
+      if (!uid || !user?.emailVerified) {
+        return { success: true };
+      }
+
+      try {
+        const publicRef = doc(db, 'publicProfiles', uid);
+        await updateDoc(publicRef, {
+          readReceiptsEnabled: enabled,
+          updatedAt: serverTimestamp(),
+        });
+        if (profile) {
+          setCachedUserProfile(uid, {
+            ...profile,
+            read_receipts_enabled: enabled,
+            updated_at: new Date().toISOString(),
+          });
+        }
+        return { success: true };
+      } catch (err: unknown) {
+        const msg =
+          err instanceof Error ? err.message : 'Failed to sync read receipts preference.';
+        return { success: false, error: msg };
+      }
+    },
+    [user?.uid, user?.emailVerified, profile]
+  );
 
   const hasPasswordProvider = Boolean(user?.providerIds.includes('password'));
   const needsEmailVerification = Boolean(
@@ -804,6 +872,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         updateUserPassword,
         signOut,
         updateProfile,
+        setReadReceiptsEnabled,
         checkUsernameAvailability,
         refreshProfile,
       }}

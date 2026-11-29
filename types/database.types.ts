@@ -12,10 +12,13 @@ export interface UserProfile {
   avatar_url?: string | null;
   bio?: string | null;
   status?: UserStatus;
+  read_receipts_enabled?: boolean;
   last_seen_at?: string | null;
   created_at: string;
   updated_at: string;
 }
+
+export type DisappearingTimerSeconds = 0 | 300 | 3600 | 86400 | 604800 | 2592000;
 
 export interface Conversation {
   id: string;
@@ -25,6 +28,7 @@ export interface Conversation {
   created_by?: string | null;
   direct_user_a?: string | null;
   direct_user_b?: string | null;
+  disappearing_timer_seconds?: DisappearingTimerSeconds;
   created_at: string;
   updated_at: string;
   last_message_at?: string | null;
@@ -72,6 +76,8 @@ export interface Message {
   reply_to_message_id?: string | null;
   edited_at?: string | null;
   deleted_at?: string | null;
+  expires_at?: string | null;
+  ttl_seconds?: DisappearingTimerSeconds | number | null;
   created_at: string;
   updated_at: string;
   attachments?: MessageAttachment[];

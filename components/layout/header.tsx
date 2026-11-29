@@ -1,12 +1,14 @@
 'use client';
 
 import * as React from 'react';
-import { Shield, Menu } from 'lucide-react';
+import { Menu, Mail } from 'lucide-react';
 import { motion } from 'motion/react';
 import { ThemeToggle } from '@/components/ui/theme-toggle';
+import { SilicaLogo } from '@/components/ui/silica-logo';
 
 interface HeaderProps {
   onMobileMenuToggle?: () => void;
+  onOpenSupport?: () => void;
   activeSectionTitle?: string;
 }
 
@@ -15,6 +17,7 @@ interface HeaderProps {
  */
 export function Header({
   onMobileMenuToggle,
+  onOpenSupport,
   activeSectionTitle = 'My chats',
 }: HeaderProps) {
   return (
@@ -32,21 +35,29 @@ export function Header({
             <Menu className="h-[1.25rem] w-[1.25rem]" />
           </motion.button>
         )}
-        <motion.div
-          whileHover={{ scale: 1.06, rotate: -4 }}
-          whileTap={{ scale: 0.94 }}
-          className="flex h-[1.75rem] w-[1.75rem] items-center justify-center rounded-[0.5rem] bg-gradient-to-br from-[#DFD5FF] via-[#BA9EFF] to-[#8C71F5] text-white shrink-0"
-        >
-          <Shield className="h-[0.875rem] w-[0.875rem]" strokeWidth={2.4} />
-        </motion.div>
+        <SilicaLogo size="sm" />
         <span className="text-[0.875rem] font-bold tracking-tight text-[#1D1B2B] truncate dark:text-white">
           {activeSectionTitle}
         </span>
       </div>
 
       <div className="flex items-center gap-[0.375rem] shrink-0">
+        {onOpenSupport && (
+          <motion.button
+            type="button"
+            whileHover={{ scale: 1.08 }}
+            whileTap={{ scale: 0.92 }}
+            onClick={onOpenSupport}
+            className="flex h-[2rem] w-[2rem] items-center justify-center rounded-full border border-[#E4E0F5] bg-[#F7F5FF] text-[#5B4BD6] hover:bg-[#EFEAFF] dark:border-[#322E4B] dark:bg-[#221F36] dark:text-[#D9F99D] cursor-pointer"
+            title="Contact Email Support"
+            aria-label="Contact Email Support"
+          >
+            <Mail className="h-[0.9rem] w-[0.9rem]" />
+          </motion.button>
+        )}
         <ThemeToggle />
       </div>
     </header>
   );
 }
+

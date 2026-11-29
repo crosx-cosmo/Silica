@@ -12,6 +12,8 @@ import {
   sendMessage as serviceSendMessage,
   editMessage as serviceEditMessage,
   deleteMessage as serviceDeleteMessage,
+  deleteMessageForMe as serviceDeleteMessageForMe,
+  getLocallyHiddenMessageIds,
   toggleMessageReaction as serviceToggleReaction,
   markConversationAsRead,
   markMessagesAsRead,
@@ -20,9 +22,14 @@ import {
   mapFirestoreMessageDoc,
   decryptExtendedMessage,
   firestoreTimestampToIso,
+  purgeExpiredMessage,
 } from '@/lib/services/message-service';
+import { normalizeDisappearingTimerSeconds } from '@/lib/services/conversation-service';
 import { isE2eePayload } from '@/lib/crypto/e2ee-service';
 import { resolveAttachmentsSignedUrls } from '@/lib/services/attachment-service';
+import {
+  getLocalReadReceiptsPreference,
+} from '@/lib/services/user-service';
 import type {
   ExtendedMessage,
   MessageReactionGroup,
@@ -39,6 +46,7 @@ interface UseConversationMessagesProps {
   otherParticipant?: UserProfile | null;
   conversationParticipants?: string[];
   participantProfiles?: UserProfile[];
+  disappearingTimerSeconds?: number;
 }
 
 function parseParticipantsFromConversationId(
@@ -71,6 +79,7 @@ export function useConversationMessages({
   otherParticipant,
   conversationParticipants,
   participantProfiles,
+  disappearingTimerSeconds = 0,
 }: UseConversationMessagesProps) {
   const [threadState, setThreadState] = React.useState<{
     conversationId: string | null;
@@ -90,6 +99,8 @@ export function useConversationMessages({
 
   const [optimisticMessages, setOptimisticMessages] = React.useState<ExtendedMessage[]>([]);
   const [signedUrlsByPath, setSignedUrlsByPath] = React.useState<Record<string, string>>({});
+  const [hiddenRevision, setHiddenRevision] = React.useState(0);
+  const [expiryTick, setExpiryTick] = React.useState<number>(() => Date.now());
 
   // Real-time multi-user typing indicator state (maps userId -> typingAt epoch ms)
   const [typingUsersState, setTypingUsersState] = React.useState<{
@@ -109,6 +120,7 @@ export function useConversationMessages({
   const markedReadIdsRef = React.useRef<Set<string>>(new Set());
   const pendingReadIdsRef = React.useRef<Set<string>>(new Set());
   const flushReadTimerRef = React.useRef<number | null>(null);
+  const purgedExpiredIdsRef = React.useRef<Set<string>>(new Set());
   // Active per-message reactions sub-collection unsubscribers
   const messageReactionUnsubsRef = React.useRef<Map<string, () => void>>(new Map());
   // Typing heartbeat refs
@@ -661,6 +673,9 @@ export function useConversationMessages({
       const targetConvId = conversationId;
       const targetUserId = currentUserId;
       const targetParticipants = participantsList || undefined;
+      const shouldSendReadReceipts =
+        currentUserProfile?.read_receipts_enabled !== false &&
+        getLocalReadReceiptsPreference(currentUserId);
 
       flushReadTimerRef.current = window.setTimeout(() => {
         flushReadTimerRef.current = null;
@@ -668,11 +683,13 @@ export function useConversationMessages({
         pendingReadIdsRef.current.clear();
         if (batchIds.length === 0) return;
 
-        void markMessagesAsRead(targetConvId, batchIds, targetUserId);
+        if (shouldSendReadReceipts) {
+          void markMessagesAsRead(targetConvId, batchIds, targetUserId);
+        }
         void markConversationAsRead(targetConvId, targetUserId, targetParticipants);
       }, 180);
     },
-    [conversationId, currentUserId, participantsList]
+    [conversationId, currentUserId, participantsList, currentUserProfile?.read_receipts_enabled]
   );
 
   // Group merged per-message nested sub-collection + legacy reactions into MessageReactionGroup[]
@@ -724,25 +741,43 @@ export function useConversationMessages({
 
   // Combine persisted Firestore messages + reactions + signed URLs + pending optimistic entries
   const allMessages = React.useMemo<ExtendedMessage[]>(() => {
+    void hiddenRevision;
+    const nowMs = expiryTick;
+    const localHiddenSet = currentUserId ? getLocallyHiddenMessageIds(currentUserId) : new Set<string>();
     const activeRaw = isCurrentThreadLoaded ? threadState.rawMessages : [];
     const persistedIds = new Set(activeRaw.map((m) => m.id));
 
-    const hydratedPersisted = activeRaw.map((msg) => ({
-      ...msg,
-      sender_profile:
-        profilesById[msg.sender_id] ||
-        (msg.sender_id === currentUserId
-          ? currentUserProfile || msg.sender_profile
-          : otherParticipant || msg.sender_profile),
-      reactions: groupedReactionsByMsg.get(msg.id) || [],
-      attachments: (msg.attachments || []).map((att) => ({
-        ...att,
-        signedUrl: signedUrlsByPath[att.storage_path] || att.signedUrl || null,
-      })),
-    }));
+    const hydratedPersisted = activeRaw
+      .filter((msg) => {
+        if (localHiddenSet.has(msg.id)) return false;
+        if (currentUserId && msg.hidden_by?.includes(currentUserId)) return false;
+        if (msg.expires_at) {
+          const expiresMs = new Date(msg.expires_at).getTime();
+          if (!Number.isNaN(expiresMs) && expiresMs <= nowMs) {
+            return false;
+          }
+        }
+        return true;
+      })
+      .map((msg) => ({
+        ...msg,
+        sender_profile:
+          profilesById[msg.sender_id] ||
+          (msg.sender_id === currentUserId
+            ? currentUserProfile || msg.sender_profile
+            : otherParticipant || msg.sender_profile),
+        reactions: groupedReactionsByMsg.get(msg.id) || [],
+        attachments: (msg.attachments || []).map((att) => ({
+          ...att,
+          signedUrl: signedUrlsByPath[att.storage_path] || att.signedUrl || null,
+        })),
+      }));
 
     const stillPending = optimisticMessages.filter(
-      (opt) => opt.conversation_id === conversationId && !persistedIds.has(opt.id)
+      (opt) =>
+        opt.conversation_id === conversationId &&
+        !persistedIds.has(opt.id) &&
+        !localHiddenSet.has(opt.id)
     );
     return [...hydratedPersisted, ...stillPending];
   }, [
@@ -756,7 +791,41 @@ export function useConversationMessages({
     currentUserProfile,
     otherParticipant,
     profilesById,
+    hiddenRevision,
+    expiryTick,
   ]);
+
+  // Periodically check and purge expired messages from Firestore and R2
+  React.useEffect(() => {
+    if (!conversationId || !isCurrentThreadLoaded) return;
+
+    const activeConvId = conversationId;
+    const rawList = threadState.rawMessages;
+    const hasExpiringMessages = rawList.some((m) => Boolean(m.expires_at));
+    if (!hasExpiringMessages) return;
+
+    const sweepExpired = () => {
+      const nowMs = Date.now();
+      setExpiryTick(nowMs);
+
+      for (const msg of rawList) {
+        if (!msg.expires_at || msg.id.startsWith('temp_')) continue;
+        if (purgedExpiredIdsRef.current.has(msg.id)) continue;
+
+        const expiresMs = new Date(msg.expires_at).getTime();
+        // Wait 2.5s after expiration before calling deleteDoc so Firestore server time is guaranteed >= expiresAt
+        if (!Number.isNaN(expiresMs) && nowMs >= expiresMs + 2500) {
+          purgedExpiredIdsRef.current.add(msg.id);
+          const attachmentPaths = (msg.attachments || []).map((a) => a.storage_path);
+          void purgeExpiredMessage(activeConvId, msg.id, attachmentPaths);
+        }
+      }
+    };
+
+    sweepExpired();
+    const intervalId = window.setInterval(sweepExpired, 3000);
+    return () => window.clearInterval(intervalId);
+  }, [conversationId, isCurrentThreadLoaded, threadState.rawMessages]);
 
   const hasMore = allMessages.length > currentPageLimit;
 
@@ -879,7 +948,12 @@ export function useConversationMessages({
       }
 
       const tempId = `temp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-      const nowIso = new Date().toISOString();
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
+      const activeTtlSeconds = normalizeDisappearingTimerSeconds(disappearingTimerSeconds);
+      const expiresAtIso =
+        activeTtlSeconds > 0 ? new Date(nowMs + activeTtlSeconds * 1000).toISOString() : null;
+
       const optimisticAttachments: MessageAttachment[] = (attachments || []).map((att, idx) => ({
         id: `opt_${tempId}_${idx}`,
         message_id: tempId,
@@ -903,6 +977,8 @@ export function useConversationMessages({
         attachments: optimisticAttachments,
         edited_at: null,
         deleted_at: null,
+        expires_at: expiresAtIso,
+        ttl_seconds: activeTtlSeconds > 0 ? activeTtlSeconds : null,
         created_at: nowIso,
         updated_at: nowIso,
         status: 'sending',
@@ -924,6 +1000,7 @@ export function useConversationMessages({
         replySenderName: quotedSummary?.sender_name || '',
         replyExcerpt: quotedSummary?.content || '',
         attachments,
+        ttlSeconds: activeTtlSeconds,
       });
 
       if (result.error || !result.message) {
@@ -949,6 +1026,7 @@ export function useConversationMessages({
       currentUserProfile,
       setReplyingTo,
       clearTyping,
+      disappearingTimerSeconds,
     ]
   );
 
@@ -977,6 +1055,18 @@ export function useConversationMessages({
       const target = allMessagesRef.current.find((m) => m.id === messageId);
       const attachmentPaths = (target?.attachments || []).map((a) => a.storage_path);
       return serviceDeleteMessage(conversationId, messageId, currentUserId, attachmentPaths);
+    },
+    [conversationId, currentUserId]
+  );
+
+  const deleteMessageForMe = React.useCallback(
+    async (messageId: string): Promise<{ success: boolean; error?: string }> => {
+      if (!conversationId || !currentUserId) {
+        return { success: false, error: 'Unauthorized.' };
+      }
+      const res = await serviceDeleteMessageForMe(conversationId, messageId, currentUserId);
+      setHiddenRevision((n) => n + 1);
+      return res;
     },
     [conversationId, currentUserId]
   );
@@ -1074,6 +1164,7 @@ export function useConversationMessages({
     sendMessage,
     editMessage,
     deleteMessage,
+    deleteMessageForMe,
     toggleReaction,
     retryMessage,
   };

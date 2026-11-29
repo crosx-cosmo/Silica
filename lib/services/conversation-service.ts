@@ -28,12 +28,73 @@ import {
 } from '@/lib/firebase/client';
 import {
   getCachedUserProfile,
+  getLocalReadReceiptsPreference,
   getUserProfileById,
   toIsoString as tsToIso,
 } from '@/lib/services/user-service';
 import { decryptTextForConversation } from '@/lib/crypto/e2ee-service';
 import type { ConversationSummary } from '@/types/chat.types';
-import type { UserProfile } from '@/types/database.types';
+import type { DisappearingTimerSeconds, UserProfile } from '@/types/database.types';
+
+export interface DisappearingTimerOption {
+  seconds: DisappearingTimerSeconds;
+  label: string;
+  shortLabel: string;
+  description: string;
+}
+
+export const DISAPPEARING_TIMER_OPTIONS: DisappearingTimerOption[] = [
+  {
+    seconds: 0,
+    label: 'Off',
+    shortLabel: 'Off',
+    description: 'Messages are kept unless manually deleted',
+  },
+  {
+    seconds: 300,
+    label: '5 Minutes',
+    shortLabel: '5m',
+    description: 'Messages auto-delete 5 minutes after sending',
+  },
+  {
+    seconds: 3600,
+    label: '1 Hour',
+    shortLabel: '1h',
+    description: 'Messages auto-delete 1 hour after sending',
+  },
+  {
+    seconds: 86400,
+    label: '24 Hours',
+    shortLabel: '24h',
+    description: 'Messages auto-delete 24 hours after sending',
+  },
+  {
+    seconds: 604800,
+    label: '7 Days',
+    shortLabel: '7d',
+    description: 'Messages auto-delete 7 days after sending',
+  },
+  {
+    seconds: 2592000,
+    label: '30 Days',
+    shortLabel: '30d',
+    description: 'Messages auto-delete 30 days after sending',
+  },
+];
+
+const ALLOWED_TIMER_VALUES = new Set<number>([0, 300, 3600, 86400, 604800, 2592000]);
+
+export function normalizeDisappearingTimerSeconds(val: unknown): DisappearingTimerSeconds {
+  const num = Number(val || 0);
+  return ALLOWED_TIMER_VALUES.has(num) ? (num as DisappearingTimerSeconds) : 0;
+}
+
+export function formatDisappearingTimerLabel(seconds?: number | null, short = false): string {
+  const norm = normalizeDisappearingTimerSeconds(seconds);
+  const found = DISAPPEARING_TIMER_OPTIONS.find((o) => o.seconds === norm);
+  if (!found) return short ? 'Off' : 'Off';
+  return short ? found.shortLabel : found.label;
+}
 
 export interface CreateConversationResult {
   conversationId: string | null;
@@ -133,11 +194,12 @@ export async function createOrGetDirectConversation(
 export async function createGroupConversation(params: {
   title: string;
   description?: string;
+  avatarUrl?: string;
   memberIds: string[];
   currentUserId: string;
   creatorName: string;
 }): Promise<CreateConversationResult> {
-  const { title, description = '', memberIds, currentUserId, creatorName } = params;
+  const { title, description = '', avatarUrl = '', memberIds, currentUserId, creatorName } = params;
 
   if (!currentUserId) {
     return { conversationId: null, error: 'Authentication required.' };
@@ -149,6 +211,10 @@ export async function createGroupConversation(params: {
   }
 
   const cleanDescription = description.trim().slice(0, 300);
+  const cleanAvatarUrl =
+    typeof avatarUrl === 'string' && avatarUrl.trim().length <= 150000
+      ? avatarUrl.trim()
+      : '';
   const participants = Array.from(new Set([currentUserId, ...memberIds.filter(Boolean)])).slice(
     0,
     20
@@ -175,7 +241,7 @@ export async function createGroupConversation(params: {
       type: 'group',
       title: cleanTitle,
       description: cleanDescription,
-      avatarUrl: '',
+      avatarUrl: cleanAvatarUrl,
       participants,
       adminIds: [currentUserId],
       createdBy: currentUserId,
@@ -231,11 +297,11 @@ export async function createGroupConversation(params: {
 }
 
 /**
- * Updates group title and/or description (Group Admins only).
+ * Updates group title, description, and/or Group DP avatarUrl (Group Admins only).
  */
 export async function updateGroupDetails(
   conversationId: string,
-  updates: { title?: string; description?: string }
+  updates: { title?: string; description?: string; avatarUrl?: string }
 ): Promise<{ success: boolean; error?: string }> {
   if (!conversationId) return { success: false, error: 'Missing conversation ID.' };
 
@@ -255,11 +321,82 @@ export async function updateGroupDetails(
     payload.description = updates.description.trim().slice(0, 300);
   }
 
+  if (typeof updates.avatarUrl === 'string') {
+    if (updates.avatarUrl.length > 150000) {
+      return { success: false, error: 'Group DP image is too large.' };
+    }
+    payload.avatarUrl = updates.avatarUrl.trim();
+  }
+
   try {
     await updateDoc(doc(db, 'conversations', conversationId), payload);
     return { success: true };
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : 'Failed to update group details.';
+    return { success: false, error: msg };
+  }
+}
+
+/**
+ * Updates the conversation-level disappearing message auto-delete timer (Off, 5m, 1h, 24h, 7d, 30d)
+ * and posts a system audit notice in the thread.
+ */
+export async function updateConversationDisappearingTimer(params: {
+  conversationId: string;
+  timerSeconds: DisappearingTimerSeconds;
+  currentUserId: string;
+  actorName?: string;
+  participants: string[];
+}): Promise<{ success: boolean; error?: string }> {
+  const { conversationId, timerSeconds, currentUserId, actorName, participants } = params;
+  if (!conversationId || !currentUserId) {
+    return { success: false, error: 'Authentication and active conversation required.' };
+  }
+
+  const normalizedSeconds = normalizeDisappearingTimerSeconds(timerSeconds);
+  const label = formatDisappearingTimerLabel(normalizedSeconds, false);
+  const cleanActor = (actorName || 'A participant').trim().slice(0, 50);
+  const systemNotice =
+    normalizedSeconds > 0
+      ? `⏱️ ${cleanActor} set disappearing messages to ${label}. New messages will auto-delete after ${label.toLowerCase()}.`
+      : `⏱️ ${cleanActor} turned off disappearing messages.`;
+
+  try {
+    await updateDoc(doc(db, 'conversations', conversationId), {
+      disappearingTimerSeconds: normalizedSeconds,
+      lastMessageText: systemNotice.slice(0, 240),
+      lastMessageSenderId: currentUserId,
+      lastMessageAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    if (participants.length > 0) {
+      const msgRef = doc(collection(db, 'conversations', conversationId, 'messages'));
+      await setDoc(msgRef, {
+        conversationId,
+        senderId: currentUserId,
+        participants,
+        content: systemNotice,
+        messageType: 'system',
+        replyToMessageId: '',
+        replySenderName: '',
+        replyExcerpt: '',
+        attachments: [],
+        isEdited: false,
+        editedAt: null,
+        isDeleted: false,
+        deletedAt: null,
+        readBy: '',
+        readAt: null,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
+    }
+
+    return { success: true };
+  } catch (err: unknown) {
+    const msg =
+      err instanceof Error ? err.message : 'Failed to update disappearing message timer.';
     return { success: false, error: msg };
   }
 }
@@ -481,6 +618,9 @@ async function buildConversationSummaries(
       const isPinned = Boolean(memberData?.isPinned);
       const isMuted = Boolean(memberData?.isMuted);
       const isArchived = Boolean(memberData?.isArchived);
+      const disappearingTimerSeconds = normalizeDisappearingTimerSeconds(
+        data.disappearingTimerSeconds
+      );
 
       const isUnread = Boolean(
         lastMessageText &&
@@ -504,6 +644,7 @@ async function buildConversationSummaries(
           created_by: String(data.createdBy || ''),
           direct_user_a: null,
           direct_user_b: null,
+          disappearing_timer_seconds: disappearingTimerSeconds,
           participants,
           participant_profiles: resolvedProfiles,
           admin_ids: adminIds,
@@ -543,10 +684,15 @@ async function buildConversationSummaries(
         ? tsToIso(otherMemberData.lastReadAt)
         : null;
 
+      const myReadReceiptsEnabled = getLocalReadReceiptsPreference(currentUserId);
+      const partnerReadReceiptsEnabled = otherProfile?.read_receipts_enabled !== false;
+
       const isOutgoingReadByRecipient =
         lastMessageSenderId === currentUserId
           ? Boolean(
-              otherLastReadIso &&
+              myReadReceiptsEnabled &&
+                partnerReadReceiptsEnabled &&
+                otherLastReadIso &&
                 new Date(otherLastReadIso).getTime() + 1000 >=
                   new Date(lastMessageAtIso).getTime()
             )
@@ -561,6 +707,7 @@ async function buildConversationSummaries(
         created_by: String(data.createdBy || ''),
         direct_user_a: String(data.participantA || ''),
         direct_user_b: String(data.participantB || ''),
+        disappearing_timer_seconds: disappearingTimerSeconds,
         participants,
         participant_profiles: otherProfile ? [otherProfile] : [],
         admin_ids: [],
