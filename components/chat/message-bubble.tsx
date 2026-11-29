@@ -221,6 +221,7 @@ export interface MessageBubbleProps {
   onDeleteForMe?: (messageId: string) => Promise<boolean>;
   onToggleReaction?: (messageId: string, emoji: string) => void;
   onJumpToMessage?: (messageId: string) => void;
+  onInspectProfile?: (profile: UserProfile) => void;
   searchHighlight?: string;
   isActiveSearchMatch?: boolean;
   showAvatar?: boolean;
@@ -431,7 +432,8 @@ export function areMessageBubblePropsEqual(
     prev.onDelete !== next.onDelete ||
     prev.onDeleteForMe !== next.onDeleteForMe ||
     prev.onToggleReaction !== next.onToggleReaction ||
-    prev.onJumpToMessage !== next.onJumpToMessage
+    prev.onJumpToMessage !== next.onJumpToMessage ||
+    prev.onInspectProfile !== next.onInspectProfile
   ) {
     return false;
   }
@@ -459,6 +461,7 @@ function MessageBubbleComponent({
   onDeleteForMe,
   onToggleReaction,
   onJumpToMessage,
+  onInspectProfile,
   searchHighlight,
   isActiveSearchMatch = false,
   showAvatar = true,
@@ -511,7 +514,8 @@ function MessageBubbleComponent({
       !isDeleted &&
       !isSending &&
       !isError &&
-      message.message_type === 'text' &&
+      Boolean(message.content) &&
+      message.message_type !== 'system' &&
       editRemainingMs > 0
   );
 
@@ -737,6 +741,8 @@ function MessageBubbleComponent({
       const ok = await onSaveEdit(message.id, trimmed);
       if (ok) {
         toast.success('Message updated');
+      } else {
+        toast.error('Could not update message. Please try again.');
       }
     } finally {
       setIsSavingEdit(false);
@@ -867,12 +873,25 @@ function MessageBubbleComponent({
       {/* Incoming Message Avatar aligned near top */}
       {!isCurrentUser && showAvatar && (
         <div className="shrink-0 pt-0.5">
-          <Avatar
-            src={avatarUrl}
-            fallbackText={displayName}
-            size="sm"
-            className="ring-2 ring-white dark:ring-[#13131D]"
-          />
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              const resolvedProfile = senderProfile || message.sender_profile;
+              if (resolvedProfile && onInspectProfile) {
+                onInspectProfile(resolvedProfile);
+              }
+            }}
+            title={`View ${displayName}'s profile & photo`}
+            className="rounded-full transition-transform hover:scale-105 active:scale-95 focus:outline-none"
+          >
+            <Avatar
+              src={avatarUrl}
+              fallbackText={displayName}
+              size="sm"
+              className="ring-2 ring-white dark:ring-[#13131D]"
+            />
+          </button>
         </div>
       )}
 
@@ -923,9 +942,23 @@ function MessageBubbleComponent({
             </span>
           )}
 
-          <span className="font-semibold text-[12px] text-[#1D1B2B] dark:text-[#F4F3FA]">
-            {isCurrentUser ? 'You' : displayName}
-          </span>
+          {!isCurrentUser && (senderProfile || message.sender_profile) && onInspectProfile ? (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                const resolvedProfile = senderProfile || message.sender_profile;
+                if (resolvedProfile) onInspectProfile(resolvedProfile);
+              }}
+              className="font-semibold text-[12px] text-[#1D1B2B] hover:text-[#6D5CE7] hover:underline dark:text-[#F4F3FA] dark:hover:text-[#D9F99D]"
+            >
+              {displayName}
+            </button>
+          ) : (
+            <span className="font-semibold text-[12px] text-[#1D1B2B] dark:text-[#F4F3FA]">
+              {isCurrentUser ? 'You' : displayName}
+            </span>
+          )}
 
           <span className="text-[#C7C3DA] dark:text-[#4F4B6B]" aria-hidden="true">
             •

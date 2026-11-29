@@ -534,7 +534,7 @@ export const ConversationList = React.memo(function ConversationList({
                         <span
                           title={presenceLabel}
                           className={cn(
-                            'shrink-0 inline-flex items-center gap-1 text-[10px] font-medium',
+                            'shrink-0 inline-flex items-center gap-1 text-[10px] font-medium max-w-[135px] truncate',
                             status === 'online'
                               ? 'text-[#9333EA] dark:text-[#D8B4FE]'
                               : isSelected
@@ -548,7 +548,7 @@ export const ConversationList = React.memo(function ConversationList({
                               <span>Online</span>
                             </>
                           ) : (
-                            '• Offline'
+                            <span className="truncate">• {presenceLabel}</span>
                           )}
                         </span>
                       )}

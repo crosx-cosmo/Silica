@@ -66,8 +66,13 @@ export const AttachmentRenderer = React.memo(function AttachmentRenderer({
 }: AttachmentRendererProps) {
   const own = Boolean(isCurrentUser ?? isOwnMessage);
 
-  const pathsKey = React.useMemo(
-    () => attachments.map((a) => a.storage_path).filter(Boolean).join('|'),
+  // Identify only storage paths that do not already carry an inline data:/blob:/https: signedUrl
+  const unhydratedPathsKey = React.useMemo(
+    () =>
+      attachments
+        .filter((a) => Boolean(a.storage_path) && !a.signedUrl)
+        .map((a) => a.storage_path)
+        .join('|'),
     [attachments]
   );
 
@@ -85,7 +90,7 @@ export const AttachmentRenderer = React.memo(function AttachmentRenderer({
 
   React.useEffect(() => {
     let isMounted = true;
-    if (!pathsKey) return;
+    if (!unhydratedPathsKey) return;
 
     resolveAttachmentsSignedUrls(attachments)
       .then((resolvedList) => {
@@ -96,29 +101,31 @@ export const AttachmentRenderer = React.memo(function AttachmentRenderer({
             nextMap[item.storage_path] = item.signedUrl;
           }
         });
-        setSignedState({ key: pathsKey, urls: nextMap });
+        setSignedState({ key: unhydratedPathsKey, urls: nextMap });
       })
       .catch(() => {
         if (!isMounted) return;
-        setSignedState({ key: pathsKey, urls: {} });
+        setSignedState({ key: unhydratedPathsKey, urls: {} });
       });
 
     return () => {
       isMounted = false;
     };
-  }, [attachments, pathsKey]);
+  }, [attachments, unhydratedPathsKey]);
 
-  const isLoadingUrls = Boolean(pathsKey) && signedState.key !== pathsKey;
   const urlMap = React.useMemo(() => {
     const map: Record<string, string> =
-      signedState.key === pathsKey ? { ...signedState.urls } : {};
+      signedState.key === unhydratedPathsKey ? { ...signedState.urls } : {};
     attachments.forEach((att) => {
       if (att.storage_path && att.signedUrl && !map[att.storage_path]) {
         map[att.storage_path] = att.signedUrl;
       }
     });
     return map;
-  }, [attachments, signedState, pathsKey]);
+  }, [attachments, signedState, unhydratedPathsKey]);
+
+  const isLoadingUrls =
+    Boolean(unhydratedPathsKey) && signedState.key !== unhydratedPathsKey;
 
   const imageAttachments = React.useMemo(
     () => attachments.filter((a) => getMimeType(a).startsWith('image/')),

@@ -254,40 +254,71 @@ export function MessageComposer({
     if (!trimmed && !hasAttachments) return;
     if (trimmed.length > MAX_MESSAGE_LENGTH) return;
 
+    // Fast path for text-only messages: clear composer in 0ms so rapid consecutive messaging has zero lag
+    if (!hasAttachments) {
+      const replyTargetId = replyingTo?.id || null;
+      setContent('');
+      setUploadError(null);
+      onStopTyping?.();
+      if (textareaRef.current) {
+        textareaRef.current.style.height = '36px';
+        textareaRef.current.focus();
+      }
+      void onSendMessage(trimmed, replyTargetId).then((res) => {
+        if (!res.success) {
+          toast.error(res.error || 'Failed to send message.');
+        }
+      });
+      return;
+    }
+
     setIsSubmitting(true);
     setUploadError(null);
 
     try {
+      const totalFiles = stagedFiles.length;
+      const fileProgresses = new Array<number>(totalFiles).fill(5);
+      setUploadProgress(8);
+
+      // Upload all staged files in parallel for maximum P2P-like throughput
+      const uploadResults = await Promise.all(
+        stagedFiles.map((staged, idx) =>
+          uploadAttachmentToStorage(conversationId, staged.file, (filePct) => {
+            fileProgresses[idx] = filePct;
+            const avg = Math.round(
+              fileProgresses.reduce((acc, p) => acc + p, 0) / totalFiles
+            );
+            setUploadProgress(Math.min(99, Math.max(8, avg)));
+          })
+        )
+      );
+
       const uploadedPayloads: NewAttachmentPayload[] = [];
-
-      if (hasAttachments) {
-        const totalFiles = stagedFiles.length;
-        for (let i = 0; i < totalFiles; i++) {
-          const staged = stagedFiles[i];
-          const basePct = Math.round((i / totalFiles) * 100);
-          setUploadProgress(Math.max(5, basePct));
-
-          const res = await uploadAttachmentToStorage(
-            conversationId,
-            staged.file,
-            (filePct) => {
-              const overall = Math.min(
-                99,
-                Math.round(((i + filePct / 100) / totalFiles) * 100)
-              );
-              setUploadProgress(overall);
-            }
-          );
-          if (res.error || !res.payload) {
-            const err = res.error || `Failed to upload ${staged.name}`;
-            toast.error(err);
-            setUploadError(err);
-            setIsSubmitting(false);
-            setUploadProgress(null);
-            return;
-          }
-          uploadedPayloads.push(res.payload);
+      for (let i = 0; i < uploadResults.length; i++) {
+        const res = uploadResults[i];
+        if (res.error || !res.payload) {
+          const err = res.error || `Failed to upload ${stagedFiles[i].name}`;
+          toast.error(err);
+          setUploadError(err);
+          setIsSubmitting(false);
+          setUploadProgress(null);
+          return;
         }
+        uploadedPayloads.push(res.payload);
+      }
+
+      // Clear composer UI immediately once uploads finish while Firestore write completes
+      const replyTargetId = replyingTo?.id || null;
+      onStopTyping?.();
+      setContent('');
+      stagedFiles.forEach((f) => {
+        if (f.previewUrl) URL.revokeObjectURL(f.previewUrl);
+      });
+      setStagedFiles([]);
+      setUploadProgress(null);
+      if (textareaRef.current) {
+        textareaRef.current.style.height = '36px';
+        textareaRef.current.focus();
       }
 
       // Deliver in batches of up to MAX_ATTACHMENTS_PER_MESSAGE (5) and safe Firestore inline payload bounds
@@ -321,7 +352,7 @@ export function MessageComposer({
       if (batches.length <= 1) {
         finalResult = await onSendMessage(
           trimmed || null,
-          replyingTo?.id || null,
+          replyTargetId,
           batches[0]
         );
       } else {
@@ -329,7 +360,7 @@ export function MessageComposer({
           const isFirstBatch = bIdx === 0;
           const res = await onSendMessage(
             isFirstBatch ? trimmed || null : null,
-            isFirstBatch ? replyingTo?.id || null : null,
+            isFirstBatch ? replyTargetId : null,
             batches[bIdx]
           );
           if (!res.success) {
@@ -339,19 +370,7 @@ export function MessageComposer({
         }
       }
 
-      if (finalResult.success) {
-        onStopTyping?.();
-        setContent('');
-        stagedFiles.forEach((f) => {
-          if (f.previewUrl) URL.revokeObjectURL(f.previewUrl);
-        });
-        setStagedFiles([]);
-        setUploadProgress(null);
-        if (textareaRef.current) {
-          textareaRef.current.style.height = '36px';
-          textareaRef.current.focus();
-        }
-      } else {
+      if (!finalResult.success) {
         setUploadError(finalResult.error || 'Failed to send message.');
         toast.error(finalResult.error || 'Failed to send message.');
       }

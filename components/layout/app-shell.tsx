@@ -265,9 +265,20 @@ export function AppShell() {
         }
         const isFriend = friendshipsState.friendIds.has(p.id);
         const live = isFriend ? presenceMap[p.id] : undefined;
+        const fallbackLastSeen = isFriend
+          ? p.last_seen_at || p.updated_at || p.created_at
+          : undefined;
         return live
-          ? { ...p, status: live.status, last_seen_at: live.lastSeenAtIso }
-          : { ...p, status: 'offline' as const };
+          ? {
+              ...p,
+              status: live.status,
+              last_seen_at: live.lastSeenAtIso || fallbackLastSeen,
+            }
+          : {
+              ...p,
+              status: 'offline' as const,
+              ...(fallbackLastSeen ? { last_seen_at: fallbackLastSeen } : {}),
+            };
       });
 
       const partner = conv.other_participant;
@@ -279,6 +290,9 @@ export function AppShell() {
       }
       const isPartnerFriend = friendshipsState.friendIds.has(partner.id);
       const livePresence = isPartnerFriend ? presenceMap[partner.id] : undefined;
+      const fallbackPartnerLastSeen = isPartnerFriend
+        ? partner.last_seen_at || partner.updated_at || partner.created_at
+        : undefined;
       if (!livePresence) {
         return {
           ...conv,
@@ -286,6 +300,7 @@ export function AppShell() {
           other_participant: {
             ...partner,
             status: 'offline' as const,
+            ...(fallbackPartnerLastSeen ? { last_seen_at: fallbackPartnerLastSeen } : {}),
           },
         };
       }
@@ -295,7 +310,7 @@ export function AppShell() {
         other_participant: {
           ...partner,
           status: livePresence.status,
-          last_seen_at: livePresence.lastSeenAtIso,
+          last_seen_at: livePresence.lastSeenAtIso || fallbackPartnerLastSeen,
         },
       };
     });

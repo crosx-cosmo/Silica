@@ -17,6 +17,8 @@ import { Input } from '@/components/ui/input';
 import { Avatar } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
 import { fetchUserProfilesByIds } from '@/lib/services/user-service';
+import { formatLastSeen } from '@/lib/services/presence-service';
+import { ContactProfileModal } from '@/components/profile/contact-profile-modal';
 import { useAuth } from '@/hooks/use-auth';
 import { useUsersPresence } from '@/hooks/use-presence';
 import type { UserProfile } from '@/types/database.types';
@@ -52,6 +54,7 @@ export function ContactsView({
   const [profilesById, setProfilesById] = React.useState<Record<string, UserProfile>>({});
   const [isLoading, setIsLoading] = React.useState(false);
   const [activeUserId, setActiveUserId] = React.useState<string | null>(null);
+  const [inspectedProfile, setInspectedProfile] = React.useState<UserProfile | null>(null);
 
   // Collect all UIDs we need to hydrate (confirmed friends + incoming requests + outgoing requests)
   const allRelevantUids = React.useMemo(() => {
@@ -376,28 +379,46 @@ export function ContactsView({
                   isStartingConversation && activeUserId === contact.id;
                 const livePresence = presenceMap[contact.id];
                 const effectiveStatus = livePresence?.status || 'offline';
+                const effectiveLastSeen =
+                  livePresence?.lastSeenAtIso ||
+                  contact.last_seen_at ||
+                  contact.updated_at ||
+                  contact.created_at;
+                const hydratedContact: UserProfile = {
+                  ...contact,
+                  status: effectiveStatus,
+                  last_seen_at: effectiveLastSeen,
+                };
 
                 return (
-                  <button
+                  <div
                     key={contact.id}
-                    type="button"
-                    disabled={isStartingConversation}
-                    onClick={() => {
-                      setActiveUserId(contact.id);
-                      onStartConversation(contact);
-                    }}
-                    className="flex w-full items-center justify-between gap-3 p-3 text-left transition-colors hover:bg-[#F8F7FF] disabled:opacity-50 dark:hover:bg-[#201E33] cursor-pointer"
+                    className="flex w-full items-center justify-between gap-3 p-3 text-left transition-colors hover:bg-[#F8F7FF] dark:hover:bg-[#201E33]"
                   >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <Avatar
-                        src={contact.avatar_url}
-                        fallbackText={contact.display_name || contact.username}
-                        size="md"
-                        status={effectiveStatus}
-                      />
-                      <div className="min-w-0">
+                    <div className="flex items-center gap-3 min-w-0 flex-1">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setInspectedProfile(hydratedContact);
+                        }}
+                        title={`View ${contact.display_name}'s profile & photo`}
+                        className="shrink-0 rounded-full transition-transform hover:scale-105 active:scale-95 cursor-pointer focus:outline-none"
+                      >
+                        <Avatar
+                          src={contact.avatar_url}
+                          fallbackText={contact.display_name || contact.username}
+                          size="md"
+                          status={effectiveStatus}
+                        />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setInspectedProfile(hydratedContact)}
+                        className="min-w-0 flex-1 text-left cursor-pointer focus:outline-none"
+                      >
                         <div className="flex items-center gap-1.5">
-                          <p className="truncate text-sm font-bold text-[#1D1B2B] dark:text-white">
+                          <p className="truncate text-sm font-bold text-[#1D1B2B] hover:text-[#6D5CE7] dark:text-white dark:hover:text-[#D9F99D]">
                             {contact.display_name}
                           </p>
                           <ShieldCheck
@@ -408,15 +429,24 @@ export function ContactsView({
                         <p className="truncate text-xs text-[#6D5CE7] dark:text-[#C5BAFF]">
                           @{contact.username}
                         </p>
-                        <p className="truncate text-[10.5px] text-[#7E7999] dark:text-[#9D98B5]">
+                        <p className="truncate text-[10.5px] font-medium text-[#7E7999] dark:text-[#9D98B5]">
                           {effectiveStatus === 'online'
                             ? 'Online now'
-                            : contact.bio || 'Confirmed Friend • Encrypted Chat'}
+                            : formatLastSeen(effectiveLastSeen)}
+                          {contact.bio ? ` • ${contact.bio}` : ''}
                         </p>
-                      </div>
+                      </button>
                     </div>
 
-                    <div className="flex items-center gap-1.5 rounded-xl bg-[#EFEAFF] px-2.5 py-1.5 text-xs font-bold text-[#5E4FD4] dark:bg-[#282442] dark:text-[#D9F99D] shrink-0">
+                    <button
+                      type="button"
+                      disabled={isStartingConversation}
+                      onClick={() => {
+                        setActiveUserId(contact.id);
+                        onStartConversation(hydratedContact);
+                      }}
+                      className="flex items-center gap-1.5 rounded-xl bg-[#EFEAFF] px-2.5 py-1.5 text-xs font-bold text-[#5E4FD4] hover:bg-[#E2D9FF] disabled:opacity-50 dark:bg-[#282442] dark:text-[#D9F99D] dark:hover:bg-[#332E54] shrink-0 cursor-pointer"
+                    >
                       {isStartingThis ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
                       ) : (
@@ -425,14 +455,24 @@ export function ContactsView({
                           <span>Chat</span>
                         </>
                       )}
-                    </div>
-                  </button>
+                    </button>
+                  </div>
                 );
               })}
             </div>
           )}
         </div>
       </div>
+
+      <ContactProfileModal
+        open={inspectedProfile !== null}
+        profile={inspectedProfile}
+        onClose={() => setInspectedProfile(null)}
+        onStartChat={(targetUser) => {
+          setActiveUserId(targetUser.id);
+          onStartConversation(targetUser);
+        }}
+      />
     </div>
   );
 }

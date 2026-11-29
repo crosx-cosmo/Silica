@@ -939,12 +939,11 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && isConversationMember(conversationId)
           && (
-            // Action 1: Sender edits own text message within 5 minutes of sending
+            // Action 1: Sender edits own message or caption within 24 hours of sending
             (
               existing().isDeleted == false
               && existing().senderId == request.auth.uid
-              && existing().messageType == 'text'
-              && request.time <= existing().createdAt + duration.value(5, 'm')
+              && request.time <= existing().createdAt + duration.value(24, 'h')
               && incoming().isDeleted == false
               && incoming().deletedAt == null
               && incoming().isEdited == true
@@ -1128,7 +1127,7 @@ service cloud.firestore {
         && isValidParticipantsList(incoming().participants)
         && request.auth.uid in incoming().participants
         && incoming().mode in ['audio', 'video']
-        && incoming().status == 'ringing';
+        && incoming().status in ['ringing', 'accepted'];
       allow update: if isSignedIn()
         && isValidId(callId)
         && (

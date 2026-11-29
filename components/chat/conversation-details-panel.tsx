@@ -70,6 +70,7 @@ interface ConversationDetailsPanelProps {
     targetUserId: string
   ) => Promise<boolean>;
   onLeaveGroup?: (conversationId: string) => Promise<boolean>;
+  onInspectProfile?: (profile: UserProfile) => void;
   onClose?: () => void;
   className?: string;
 }
@@ -85,6 +86,7 @@ export function ConversationDetailsPanel({
   onAddGroupMembers,
   onRemoveGroupMember,
   onLeaveGroup,
+  onInspectProfile,
   onClose,
   className = '',
 }: ConversationDetailsPanelProps) {
@@ -364,7 +366,20 @@ export function ConversationDetailsPanel({
                   <Users className="h-6 w-6" />
                 </div>
               ) : (
-                <div className="rounded-full p-1 bg-white/8 ring-1 ring-white/15">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!isGroup && otherUser && onInspectProfile) {
+                      onInspectProfile(otherUser);
+                    }
+                  }}
+                  title={!isGroup ? `Click to view ${displayName}'s full-size DP` : displayName}
+                  className={`rounded-full p-1 bg-white/8 ring-1 ring-white/15 ${
+                    !isGroup && otherUser && onInspectProfile
+                      ? 'cursor-pointer transition-transform hover:scale-105 active:scale-95'
+                      : ''
+                  }`}
+                >
                   <Avatar
                     src={avatarUrl}
                     fallbackText={displayName}
@@ -372,7 +387,7 @@ export function ConversationDetailsPanel({
                     status={otherUser?.status || 'offline'}
                     showStatus={!isGroup}
                   />
-                </div>
+                </button>
               )}
 
               {isGroup && isAdmin && onUpdateGroup && (
@@ -599,7 +614,17 @@ export function ConversationDetailsPanel({
                     key={member.id}
                     className="flex items-center justify-between gap-2 rounded-xl bg-white/5 px-2.5 py-1.5"
                   >
-                    <div className="flex items-center gap-2 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!isSelf && onInspectProfile) {
+                          onInspectProfile(member);
+                        }
+                      }}
+                      className={`flex items-center gap-2 min-w-0 text-left ${
+                        !isSelf && onInspectProfile ? 'cursor-pointer hover:opacity-90' : ''
+                      }`}
+                    >
                       <Avatar
                         src={member.avatar_url}
                         fallbackText={member.display_name}
@@ -615,7 +640,7 @@ export function ConversationDetailsPanel({
                           @{member.username}
                         </p>
                       </div>
-                    </div>
+                    </button>
 
                     <div className="flex items-center gap-1 shrink-0">
                       {memberIsAdmin && (

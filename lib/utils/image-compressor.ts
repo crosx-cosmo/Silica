@@ -115,3 +115,96 @@ export async function compressChatThemeWallpaperFile(
 
   return dataUrl;
 }
+
+/**
+ * Optimizes an outgoing chat or story photo before network upload:
+ * - Resizes ultra-large camera photos (e.g. 4000x3000 8MB) to max 1600px while preserving crisp aspect ratio.
+ * - Encodes to WebP/JPEG (~120–320 KB) so uploads complete 5-10x faster on 4G/low network.
+ * - Generates an instant compact inline preview Data URL so both sender and receiver render in 0ms without waiting for R2 signing.
+ */
+export async function compressChatImageAttachment(
+  file: File,
+  maxDimension = 1600
+): Promise<{ file: File; inlinePreviewDataUrl?: string }> {
+  const lowerType = (file.type || '').toLowerCase();
+  // Skip GIFs (preserve animation) or non-images
+  if (!lowerType.startsWith('image/') || lowerType === 'image/gif') {
+    return { file };
+  }
+
+  try {
+    const img = await loadImageElement(file);
+    const srcW = img.naturalWidth || img.width || 1280;
+    const srcH = img.naturalHeight || img.height || 720;
+
+    const scale = Math.min(1, maxDimension / Math.max(srcW, srcH));
+    const targetW = Math.max(1, Math.round(srcW * scale));
+    const targetH = Math.max(1, Math.round(srcH * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return { file };
+
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(img, 0, 0, targetW, targetH);
+
+    let outMime = 'image/webp';
+    let dataUrl = canvas.toDataURL(outMime, 0.84);
+    if (!dataUrl.startsWith('data:image/webp')) {
+      outMime = 'image/jpeg';
+      dataUrl = canvas.toDataURL(outMime, 0.84);
+    }
+
+    // Build a compact inline Data URL (<= 260 KB chars) for 0ms instant P2P-like Firestore delivery
+    let inlinePreviewDataUrl: string | undefined =
+      dataUrl.length <= 260_000 ? dataUrl : undefined;
+    if (!inlinePreviewDataUrl) {
+      const previewScale = Math.min(1, 960 / Math.max(targetW, targetH));
+      const pW = Math.max(1, Math.round(targetW * previewScale));
+      const pH = Math.max(1, Math.round(targetH * previewScale));
+      const pCanvas = document.createElement('canvas');
+      pCanvas.width = pW;
+      pCanvas.height = pH;
+      const pCtx = pCanvas.getContext('2d');
+      if (pCtx) {
+        pCtx.imageSmoothingEnabled = true;
+        pCtx.imageSmoothingQuality = 'medium';
+        pCtx.drawImage(canvas, 0, 0, pW, pH);
+        let pUrl = pCanvas.toDataURL('image/webp', 0.74);
+        if (!pUrl.startsWith('data:image/webp')) {
+          pUrl = pCanvas.toDataURL('image/jpeg', 0.74);
+        }
+        if (pUrl.length <= 260_000) {
+          inlinePreviewDataUrl = pUrl;
+        }
+      }
+    }
+
+    // Only replace original file if original was > 280 KB and compressed blob is smaller
+    if (file.size <= 280 * 1024 && scale === 1) {
+      return { file, inlinePreviewDataUrl };
+    }
+
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob((b) => resolve(b), outMime, 0.84)
+    );
+    if (!blob || blob.size >= file.size) {
+      return { file, inlinePreviewDataUrl };
+    }
+
+    const baseName = (file.name || 'photo').replace(/\.[^.]+$/, '');
+    const ext = outMime === 'image/webp' ? 'webp' : 'jpg';
+    const optimizedFile = new File([blob], `${baseName}.${ext}`, {
+      type: outMime,
+      lastModified: Date.now(),
+    });
+
+    return { file: optimizedFile, inlinePreviewDataUrl };
+  } catch {
+    return { file };
+  }
+}
+

@@ -1038,9 +1038,54 @@ export function useConversationMessages({
       if (!conversationId || !currentUserId) {
         return { success: false, error: 'Unauthorized.' };
       }
-      const res = await serviceEditMessage(conversationId, messageId, currentUserId, newContent);
-      if (res.success) {
-        setEditingMessageId(null);
+      const trimmed = newContent.trim();
+      if (!trimmed) {
+        return { success: false, error: 'Message content cannot be empty.' };
+      }
+
+      const activeConvId = conversationId;
+      const nowIso = new Date().toISOString();
+      let previousContent: string | null = null;
+      let previousEditedAt: string | null = null;
+
+      // Instant 0ms optimistic update on rawMessages and close edit box immediately
+      setThreadState((prev) => {
+        if (prev.conversationId !== activeConvId) return prev;
+        return {
+          ...prev,
+          rawMessages: prev.rawMessages.map((msg) => {
+            if (msg.id !== messageId) return msg;
+            previousContent = msg.content;
+            previousEditedAt = msg.edited_at || null;
+            return {
+              ...msg,
+              content: trimmed,
+              edited_at: nowIso,
+              updated_at: nowIso,
+            };
+          }),
+        };
+      });
+      setEditingMessageId(null);
+
+      const res = await serviceEditMessage(activeConvId, messageId, currentUserId, trimmed);
+      if (!res.success) {
+        // Revert optimistic edit if Firestore rejected the update
+        setThreadState((prev) => {
+          if (prev.conversationId !== activeConvId) return prev;
+          return {
+            ...prev,
+            rawMessages: prev.rawMessages.map((msg) =>
+              msg.id === messageId
+                ? {
+                    ...msg,
+                    content: previousContent ?? msg.content,
+                    edited_at: previousEditedAt,
+                  }
+                : msg
+            ),
+          };
+        });
       }
       return res;
     },

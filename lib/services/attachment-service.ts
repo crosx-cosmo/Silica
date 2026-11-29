@@ -138,25 +138,49 @@ export function validateAttachmentFile(file: File): FileValidationResult {
   return { valid: true, category, sanitizedName: name.replace(/[^\w.-]/g, '_') };
 }
 
+export function getCachedSignedAttachmentUrl(storagePath: string): string | null {
+  if (!storagePath) return null;
+  const cached = signedUrlCache.get(storagePath);
+  if (cached && cached.expiresAt > Date.now() + 30_000) {
+    return cached.url;
+  }
+  return null;
+}
+
 /**
  * Hybrid Direct-to-R2 Presigned Upload Engine (Vercel 4.5 MB Serverless Bypass):
- * 1. Requests a signed PutObject URL from `/api/attachments/presign-upload` (~300B JSON request).
- * 2. Streams the binary file (up to 25 MB) directly from the browser to Cloudflare R2 with real XHR progress.
- * 3. Automatically falls back to `/api/attachments/upload` for files < 4.4 MB if direct R2 PUT is blocked by network/CORS.
+ * 1. Compresses large photos client-side (5-12 MB -> ~180-320 KB WebP/JPEG) and generates an instant inline preview.
+ * 2. Requests a signed PutObject URL from `/api/attachments/presign-upload` (~300B JSON request).
+ * 3. Streams the binary file directly from the browser to Cloudflare R2 with real XHR progress.
+ * 4. Automatically falls back to `/api/attachments/upload` for files < 4.4 MB if direct R2 PUT is blocked by network/CORS.
  */
 export async function uploadAttachmentToStorage(
   conversationId: string,
-  file: File,
+  rawFile: File,
   onProgress?: (percent: number) => void
 ): Promise<{ payload: NewAttachmentPayload | null; error?: string }> {
-  const validation = validateAttachmentFile(file);
-  if (!validation.valid) return { payload: null, error: validation.error };
+  const initialValidation = validateAttachmentFile(rawFile);
+  if (!initialValidation.valid) return { payload: null, error: initialValidation.error };
 
   const headers = await getAuthHeaders();
   if (!headers) return { payload: null, error: 'Authentication required to upload files.' };
 
   try {
-    onProgress?.(10);
+    onProgress?.(6);
+    let file = rawFile;
+    let inlinePreviewDataUrl: string | undefined;
+
+    if (initialValidation.category === 'image' && typeof window !== 'undefined') {
+      const { compressChatImageAttachment } = await import('@/lib/utils/image-compressor');
+      const compressed = await compressChatImageAttachment(rawFile);
+      file = compressed.file;
+      inlinePreviewDataUrl = compressed.inlinePreviewDataUrl;
+    }
+
+    const validation = validateAttachmentFile(file);
+    if (!validation.valid) return { payload: null, error: validation.error };
+
+    onProgress?.(12);
     const headerHex = await readFileMagicBytesHex(file, 16);
     const normalizedMime = (file.type || 'application/octet-stream')
       .split(';')[0]
@@ -191,7 +215,7 @@ export async function uploadAttachmentToStorage(
     };
 
     if (presignRes.ok && presignData.uploadUrl && presignData.storagePath) {
-      onProgress?.(18);
+      onProgress?.(20);
       const directPutOk = await putFileDirectToPresignedUrl(
         presignData.uploadUrl,
         file,
@@ -206,6 +230,11 @@ export async function uploadAttachmentToStorage(
             url: presignData.signedUrl,
             expiresAt: Date.now() + ttlMs,
           });
+        } else if (inlinePreviewDataUrl) {
+          signedUrlCache.set(presignData.storagePath, {
+            url: inlinePreviewDataUrl,
+            expiresAt: Date.now() + 24 * 3600 * 1000,
+          });
         }
         onProgress?.(100);
         return {
@@ -214,6 +243,7 @@ export async function uploadAttachmentToStorage(
             fileName: presignData.fileName || file.name || validation.sanitizedName,
             mimeType: presignData.mimeType || normalizedMime,
             fileSize: presignData.fileSize || file.size,
+            ...(inlinePreviewDataUrl ? { inlineData: inlinePreviewDataUrl } : {}),
           },
         };
       }
@@ -292,6 +322,11 @@ export async function uploadAttachmentToStorage(
         url: data.signedUrl,
         expiresAt: Date.now() + ttlMs,
       });
+    } else if (data.storagePath && inlinePreviewDataUrl) {
+      signedUrlCache.set(data.storagePath, {
+        url: inlinePreviewDataUrl,
+        expiresAt: Date.now() + 24 * 3600 * 1000,
+      });
     }
 
     onProgress?.(100);
@@ -301,6 +336,7 @@ export async function uploadAttachmentToStorage(
         fileName: data.fileName || file.name || validation.sanitizedName,
         mimeType: data.mimeType || file.type || 'application/octet-stream',
         fileSize: data.fileSize || file.size,
+        ...(inlinePreviewDataUrl ? { inlineData: inlinePreviewDataUrl } : {}),
       },
     };
   } catch (err: unknown) {

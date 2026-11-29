@@ -32,6 +32,7 @@ import type {
 import type { UserProfile } from '@/types/database.types';
 import {
   cleanupOrphanedStorageFile,
+  getCachedSignedAttachmentUrl,
   resolveAttachmentsSignedUrls,
 } from '@/lib/services/attachment-service';
 import {
@@ -45,7 +46,7 @@ import { parseEphemeralStoryReactionContent } from '@/lib/services/story-service
 
 export { firestoreTimestampToIso };
 export const MAX_MESSAGE_LENGTH = 2800;
-export const EDIT_MESSAGE_WINDOW_MS = 5 * 60 * 1000;
+export const EDIT_MESSAGE_WINDOW_MS = 24 * 60 * 60 * 1000;
 export const DELETE_EVERYONE_AFTER_SEEN_WINDOW_MS = 5 * 60 * 1000;
 
 export function cacheUserProfile(profile: UserProfile): void {
@@ -128,15 +129,16 @@ export function mapFirestoreMessageDoc(
       typeof att.inlineData === 'string' && att.inlineData.startsWith('data:')
         ? att.inlineData
         : null;
+    const storagePath = String(att.storagePath || '');
     return {
       id: String(att.id || `${id}_att_${idx}`),
       message_id: id,
-      storage_path: String(att.storagePath || ''),
+      storage_path: storagePath,
       file_name: String(att.fileName || 'attachment'),
       mime_type: String(att.mimeType || 'application/octet-stream'),
       file_size: Number(att.fileSize || 0),
       created_at: createdAt,
-      signedUrl: inlineData,
+      signedUrl: inlineData || getCachedSignedAttachmentUrl(storagePath) || null,
     };
   });
 
@@ -395,21 +397,28 @@ export async function sendMessage(
 
     await setDoc(newMsgRef, docPayload);
 
-    const parsedStoryReaction = parseEphemeralStoryReactionContent(trimmed);
-    const rawPreviewText = parsedStoryReaction
-      ? `Reacted ${parsedStoryReaction.payload.emoji} to story`
-      : trimmed || buildAttachmentPreviewLabel(resolvedType, normalizedAttachments[0]?.fileName);
-    const persistedPreviewText =
-      shouldEncrypt && rawPreviewText
-        ? await encryptPreviewBounded(rawPreviewText, conversationId, 240)
-        : rawPreviewText.slice(0, 240);
+    // Fire-and-forget parent conversation preview update so sendMessage returns immediately
+    void (async () => {
+      try {
+        const parsedStoryReaction = parseEphemeralStoryReactionContent(trimmed);
+        const rawPreviewText = parsedStoryReaction
+          ? `Reacted ${parsedStoryReaction.payload.emoji} to story`
+          : trimmed || buildAttachmentPreviewLabel(resolvedType, normalizedAttachments[0]?.fileName);
+        const persistedPreviewText =
+          shouldEncrypt && rawPreviewText
+            ? await encryptPreviewBounded(rawPreviewText, conversationId, 240)
+            : rawPreviewText.slice(0, 240);
 
-    await updateDoc(doc(db, 'conversations', conversationId), {
-      lastMessageText: persistedPreviewText,
-      lastMessageSenderId: senderId,
-      lastMessageAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    }).catch(() => {});
+        await updateDoc(doc(db, 'conversations', conversationId), {
+          lastMessageText: persistedPreviewText,
+          lastMessageSenderId: senderId,
+          lastMessageAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } catch {
+        // Non-fatal preview update
+      }
+    })();
 
     const nowIso = new Date().toISOString();
     let hydratedAttachments: MessageAttachment[] = normalizedAttachments.map((a) => ({
@@ -420,10 +429,10 @@ export async function sendMessage(
       mime_type: a.mimeType,
       file_size: a.fileSize,
       created_at: nowIso,
-      signedUrl: a.inlineData || null,
+      signedUrl: a.inlineData || getCachedSignedAttachmentUrl(a.storagePath) || null,
     }));
 
-    if (hydratedAttachments.length > 0) {
+    if (hydratedAttachments.some((a) => !a.signedUrl && Boolean(a.storage_path))) {
       hydratedAttachments = await resolveAttachmentsSignedUrls(hydratedAttachments);
     }
 

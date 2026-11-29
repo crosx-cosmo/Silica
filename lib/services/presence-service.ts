@@ -52,17 +52,44 @@ function sanitizeState(state: unknown): UserStatus {
 
 export function formatLastSeen(iso: string | null | undefined, nowMs: number = Date.now()): string {
   if (!iso) return 'Offline';
-  const ts = new Date(iso).getTime();
+  const date = new Date(iso);
+  const ts = date.getTime();
   if (Number.isNaN(ts)) return 'Offline';
 
   const diffSec = Math.max(0, Math.floor((nowMs - ts) / 1000));
   if (diffSec < 60) return 'Last seen just now';
   const diffMin = Math.floor(diffSec / 60);
   if (diffMin < 60) return `Last seen ${diffMin}m ago`;
-  const diffHours = Math.floor(diffMin / 60);
-  if (diffHours < 24) return `Last seen ${diffHours}h ago`;
-  const diffDays = Math.floor(diffHours / 24);
-  return diffDays < 7 ? `Last seen ${diffDays}d ago` : 'Offline';
+
+  const nowDate = new Date(nowMs);
+  const timeStr = date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+
+  const isSameDay =
+    date.getFullYear() === nowDate.getFullYear() &&
+    date.getMonth() === nowDate.getMonth() &&
+    date.getDate() === nowDate.getDate();
+  if (isSameDay) {
+    return `Last seen today at ${timeStr}`;
+  }
+
+  const yesterday = new Date(nowDate);
+  yesterday.setDate(nowDate.getDate() - 1);
+  const isYesterday =
+    date.getFullYear() === yesterday.getFullYear() &&
+    date.getMonth() === yesterday.getMonth() &&
+    date.getDate() === yesterday.getDate();
+  if (isYesterday) {
+    return `Last seen yesterday at ${timeStr}`;
+  }
+
+  const sameYear = date.getFullYear() === nowDate.getFullYear();
+  const dateStr = date.toLocaleDateString(
+    [],
+    sameYear
+      ? { month: 'short', day: 'numeric' }
+      : { month: 'short', day: 'numeric', year: 'numeric' }
+  );
+  return `Last seen ${dateStr} at ${timeStr}`;
 }
 
 export function resolvePresence(

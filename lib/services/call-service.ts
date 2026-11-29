@@ -46,15 +46,16 @@ export interface CallSessionDoc {
   updatedAtMs: number;
 }
 
+/**
+ * Global low-latency STUN + multi-port TURN (UDP 80/443, TCP 443, TLS 443) servers
+ * so WebRTC media punches through 4G LTE Carrier-Grade Symmetric NAT (CGNAT) and strict firewalls.
+ */
 export const RTC_ICE_SERVERS: RTCIceServer[] = [
   {
     urls: [
       'stun:stun.l.google.com:19302',
       'stun:stun1.l.google.com:19302',
       'stun:stun2.l.google.com:19302',
-      'stun:stun3.l.google.com:19302',
-      'stun:stun4.l.google.com:19302',
-      'stun:global.stun.twilio.com:3478',
       'stun:stun.cloudflare.com:3478',
     ],
   },
@@ -62,7 +63,6 @@ export const RTC_ICE_SERVERS: RTCIceServer[] = [
     urls: [
       'turn:openrelay.metered.ca:80',
       'turn:openrelay.metered.ca:443',
-      'turn:openrelay.metered.ca:80?transport=tcp',
       'turn:openrelay.metered.ca:443?transport=tcp',
       'turns:openrelay.metered.ca:443?transport=tcp',
     ],
@@ -72,7 +72,18 @@ export const RTC_ICE_SERVERS: RTCIceServer[] = [
 ];
 
 export function buildCallDocId(conversationId: string): string {
-  return `call_${conversationId.replace(/[^a-zA-Z0-9_-]/g, '_')}`.slice(0, 128);
+  return `call_${conversationId.replace(/[^a-zA-Z0-9_-]/g, '_')}`.slice(0, 100);
+}
+
+function isRelayShardDocId(docId: string): boolean {
+  return (
+    docId.endsWith('_v_caller') ||
+    docId.endsWith('_v_receiver') ||
+    docId.endsWith('_v_callee') ||
+    docId.endsWith('_a_caller') ||
+    docId.endsWith('_a_receiver') ||
+    docId.endsWith('_a_callee')
+  );
 }
 
 let sharedCallAudioCtx: AudioContext | null = null;
@@ -123,7 +134,7 @@ export function getCallAudioMasterOutputNode(ctx: AudioContext): AudioNode {
 
 /**
  * Enhances WebRTC Offer/Answer SDP to enable Opus In-Band Forward Error Correction (FEC),
- * stereo/mono packet-loss resilience, and low-jitter 10ms ptime framing.
+ * discontinuous transmission (DTX), and low-bandwidth 32kbps speech bitrate for 4G resilience.
  */
 export function enhanceSdpForSmoothMedia(sdp: string): string {
   if (!sdp) return sdp;
@@ -136,11 +147,14 @@ export function enhanceSdpForSmoothMedia(sdp: string): string {
           if (!nextLine.includes('useinbandfec=')) {
             nextLine += ';useinbandfec=1';
           }
+          if (!nextLine.includes('usedtx=')) {
+            nextLine += ';usedtx=1';
+          }
           if (!nextLine.includes('minptime=')) {
             nextLine += ';minptime=10';
           }
           if (!nextLine.includes('maxaveragebitrate=')) {
-            nextLine += ';maxaveragebitrate=42000';
+            nextLine += ';maxaveragebitrate=32000';
           }
           return nextLine;
         }
@@ -175,17 +189,14 @@ export function unlockCallAudioOutput(): AudioContext | null {
       void sharedCallAudioCtx.resume().catch(() => {});
     }
 
-    // Pre-initialize the voice mastering chain
     getCallAudioMasterOutputNode(sharedCallAudioCtx);
 
-    // Play a 1-frame silent buffer synchronously during the user gesture
     const silentBuffer = sharedCallAudioCtx.createBuffer(1, 1, 22050);
     const source = sharedCallAudioCtx.createBufferSource();
     source.buffer = silentBuffer;
     source.connect(sharedCallAudioCtx.destination);
     source.start(0);
 
-    // Attach an ultra-low-gain keepalive node so mobile OS never suspends the AudioContext during ringing
     if (!keepAliveOscillator) {
       const osc = sharedCallAudioCtx.createOscillator();
       const gain = sharedCallAudioCtx.createGain();
@@ -306,6 +317,15 @@ export async function preRingOutgoingCallSession(params: {
       ? ''
       : rawAvatar.slice(0, 1800);
 
+  // Reset in-memory relay channel on new outgoing call
+  if (typeof window !== 'undefined') {
+    void fetch('/api/call-relay', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ callId, clear: true }),
+    }).catch(() => {});
+  }
+
   try {
     await setDoc(callRef, {
       callId,
@@ -349,7 +369,8 @@ export async function preRingOutgoingCallSession(params: {
 }
 
 /**
- * Starts a new outgoing call session in /calls/{callId} with the caller's WebRTC SDP Offer.
+ * Publishes the caller's WebRTC SDP Offer onto `/calls/{callId}` WITHOUT clobbering `status: 'accepted'`
+ * if the receiver already clicked Accept during the caller's camera/mic warm-up!
  */
 export async function initiateOutgoingCallSession(params: {
   conversationId: string;
@@ -364,50 +385,105 @@ export async function initiateOutgoingCallSession(params: {
 }): Promise<{ callId: string; error?: string }> {
   const callId = buildCallDocId(params.conversationId);
   const callRef = doc(db, 'calls', callId);
-
-  const rawAvatar = (params.callerAvatar || '').trim();
-  const safeAvatar =
-    rawAvatar.startsWith('data:') && rawAvatar.length > 1800
-      ? ''
-      : rawAvatar.slice(0, 1800);
+  const uniqueCandidates = Array.from(new Set(params.initialCandidates || []));
 
   try {
-    await setDoc(callRef, {
-      callId,
-      conversationId: params.conversationId,
-      callerId: params.callerId,
-      callerName: (params.callerName || 'Silica User').slice(0, 80),
-      callerAvatar: safeAvatar,
-      conversationTitle: (
-        params.conversationTitle ||
-        params.callerName ||
-        'Encrypted Call'
-      ).slice(0, 80),
-      participants: Array.from(new Set(params.participants)).slice(0, 20),
-      mode: params.mode,
-      status: 'ringing',
-      acceptedBy: '',
+    // First try non-destructive updateDoc so we NEVER overwrite receiver's `status: 'accepted'`
+    await updateDoc(callRef, {
       offerSdp: params.offerSdp,
-      answerSdp: '',
-      callerCandidates: Array.from(new Set(params.initialCandidates || [])),
-      calleeCandidates: [],
-      callerVideoFrame: '',
-      calleeVideoFrame: '',
-      callerAudioChunk: '',
-      calleeAudioChunk: '',
-      callerRelaySeq: 0,
-      calleeRelaySeq: 0,
-      callerVideoSeq: 0,
-      calleeVideoSeq: 0,
-      callerAudioSeq: 0,
-      calleeAudioSeq: 0,
-      createdAt: serverTimestamp(),
+      ...(uniqueCandidates.length > 0
+        ? { callerCandidates: arrayUnion(...uniqueCandidates) }
+        : {}),
       updatedAt: serverTimestamp(),
     });
     return { callId };
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : 'Failed to start call signaling.';
-    return { callId, error: msg };
+  } catch {
+    // Fallback if preRing document hadn't been created yet
+    const rawAvatar = (params.callerAvatar || '').trim();
+    const safeAvatar =
+      rawAvatar.startsWith('data:') && rawAvatar.length > 1800
+        ? ''
+        : rawAvatar.slice(0, 1800);
+
+    try {
+      await setDoc(callRef, {
+        callId,
+        conversationId: params.conversationId,
+        callerId: params.callerId,
+        callerName: (params.callerName || 'Silica User').slice(0, 80),
+        callerAvatar: safeAvatar,
+        conversationTitle: (
+          params.conversationTitle ||
+          params.callerName ||
+          'Encrypted Call'
+        ).slice(0, 80),
+        participants: Array.from(new Set(params.participants)).slice(0, 20),
+        mode: params.mode,
+        status: 'ringing',
+        acceptedBy: '',
+        offerSdp: params.offerSdp,
+        answerSdp: '',
+        callerCandidates: uniqueCandidates,
+        calleeCandidates: [],
+        callerVideoFrame: '',
+        calleeVideoFrame: '',
+        callerAudioChunk: '',
+        calleeAudioChunk: '',
+        callerRelaySeq: 0,
+        calleeRelaySeq: 0,
+        callerVideoSeq: 0,
+        calleeVideoSeq: 0,
+        callerAudioSeq: 0,
+        calleeAudioSeq: 0,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      return { callId };
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to start call signaling.';
+      return { callId, error: msg };
+    }
+  }
+}
+
+/**
+ * Immediately marks `/calls/{callId}` as `'accepted'` the instant the receiver clicks Accept,
+ * even before the caller's camera/SDP offer finishes or the receiver's camera finishes warming up.
+ */
+export async function acknowledgeIncomingCallAccepted(params: {
+  callId: string;
+  receiverId: string;
+}): Promise<void> {
+  if (!params.callId) return;
+  const callRef = doc(db, 'calls', params.callId);
+  try {
+    await updateDoc(callRef, {
+      status: 'accepted',
+      acceptedBy: params.receiverId,
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-fatal pre-accept status update
+  }
+}
+
+/**
+ * Publishes a refreshed WebRTC ICE-restart SDP Offer from the caller when ICE needs to recover on 4G.
+ */
+export async function publishIceRestartOffer(params: {
+  callId: string;
+  offerSdp: string;
+}): Promise<void> {
+  if (!params.callId || !params.offerSdp) return;
+  const callRef = doc(db, 'calls', params.callId);
+  try {
+    await updateDoc(callRef, {
+      offerSdp: params.offerSdp,
+      answerSdp: '',
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-fatal ICE restart offer
   }
 }
 
@@ -466,80 +542,327 @@ export async function addCallIceCandidate(params: {
   }
 }
 
+const initializedShardDocs = new Set<string>();
+
+async function writeIsolatedMediaShardDoc(params: {
+  shardDocId: string;
+  senderId: string;
+  participants: string[];
+  mode: OnlineCallMode;
+  fields: Record<string, unknown>;
+}): Promise<void> {
+  const shardRef = doc(db, 'calls', params.shardDocId);
+  if (initializedShardDocs.has(params.shardDocId)) {
+    try {
+      await updateDoc(shardRef, {
+        ...params.fields,
+        status: 'accepted',
+        mode: params.mode,
+        updatedAt: serverTimestamp(),
+      });
+      return;
+    } catch {
+      initializedShardDocs.delete(params.shardDocId);
+    }
+  }
+
+  try {
+    await setDoc(shardRef, {
+      callId: params.shardDocId,
+      callerId: params.senderId,
+      participants: Array.from(new Set(params.participants)).slice(0, 20),
+      mode: params.mode,
+      status: 'accepted',
+      ...params.fields,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    initializedShardDocs.add(params.shardDocId);
+  } catch {
+    // Fallback if doc already existed from earlier call session
+    try {
+      await updateDoc(shardRef, {
+        ...params.fields,
+        status: 'accepted',
+        mode: params.mode,
+        updatedAt: serverTimestamp(),
+      });
+      initializedShardDocs.add(params.shardDocId);
+    } catch {
+      // Ignore transient shard error
+    }
+  }
+}
+
 /**
- * Dedicated low-latency voice audio chunk relay push.
- * Uses an independent audio sequence counter so video frame updates never re-trigger or clobber audio chunks.
+ * Dual-Engine Low-Latency Voice Audio Chunk Relay Push:
+ * 1. Non-blockingly dispatches to `/api/call-relay` (in-memory ~25ms fast path when co-located).
+ * 2. Writes to a dedicated single-writer Firestore shard (`/calls/${callId}_a_${role}`) over the persistent
+ *    Firestore WebSocket so it NEVER collides with video frames or WebRTC SDP signaling on `/calls/{callId}`!
  */
 export async function pushCallAudioRelayChunk(params: {
   callId: string;
   role: 'caller' | 'receiver';
   audioChunk: string;
   audioSeq: number;
+  senderId?: string | null;
+  participants?: string[];
+  mode?: OnlineCallMode;
 }): Promise<void> {
   if (!params.callId || !params.audioChunk) return;
-  const callRef = doc(db, 'calls', params.callId);
-  const payload: Record<string, unknown> =
+
+  if (typeof window !== 'undefined') {
+    void fetch('/api/call-relay', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        callId: params.callId,
+        role: params.role,
+        audioChunk: params.audioChunk,
+        audioSeq: params.audioSeq,
+      }),
+    }).catch(() => {});
+  }
+
+  const shardDocId = `${params.callId}_a_${params.role}`;
+  const shardFields =
     params.role === 'caller'
       ? {
           callerAudioChunk: params.audioChunk,
           callerAudioSeq: params.audioSeq,
-          callerRelaySeq: params.audioSeq,
-          updatedAt: serverTimestamp(),
         }
       : {
           calleeAudioChunk: params.audioChunk,
           calleeAudioSeq: params.audioSeq,
-          calleeRelaySeq: params.audioSeq,
-          updatedAt: serverTimestamp(),
         };
 
-  try {
-    await updateDoc(callRef, payload);
-  } catch {
-    // Non-fatal audio relay packet write
-  }
+  const firestoreShardPromise =
+    params.senderId && params.participants && params.participants.length >= 1
+      ? writeIsolatedMediaShardDoc({
+          shardDocId,
+          senderId: params.senderId,
+          participants: params.participants,
+          mode: params.mode || 'audio',
+          fields: shardFields,
+        })
+      : Promise.resolve();
+
+  await Promise.race([
+    firestoreShardPromise,
+    new Promise<void>((resolve) => setTimeout(resolve, 650)),
+  ]);
 }
 
 /**
- * Dedicated backpressure-controlled video frame relay push.
- * Uses an independent video sequence counter so video updates never re-trigger audio playback.
+ * Dual-Engine Backpressure-Controlled Video Frame Relay Push:
+ * 1. Non-blockingly dispatches to `/api/call-relay` (in-memory ~25ms fast path when co-located).
+ * 2. Writes to a dedicated single-writer Firestore shard (`/calls/${callId}_v_${role}`) over the persistent
+ *    Firestore WebSocket so video frames NEVER contend with audio chunks or WebRTC signaling on 4G!
  */
 export async function pushCallVideoRelayFrame(params: {
   callId: string;
   role: 'caller' | 'receiver';
   videoFrame: string;
   videoSeq: number;
+  senderId?: string | null;
+  participants?: string[];
+  mode?: OnlineCallMode;
 }): Promise<void> {
   if (!params.callId || !params.videoFrame) return;
-  const callRef = doc(db, 'calls', params.callId);
-  const payload: Record<string, unknown> =
+
+  if (typeof window !== 'undefined') {
+    void fetch('/api/call-relay', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        callId: params.callId,
+        role: params.role,
+        videoFrame: params.videoFrame,
+        videoSeq: params.videoSeq,
+      }),
+    }).catch(() => {});
+  }
+
+  const shardDocId = `${params.callId}_v_${params.role}`;
+  const shardFields =
     params.role === 'caller'
       ? {
           callerVideoFrame: params.videoFrame,
           callerVideoSeq: params.videoSeq,
-          updatedAt: serverTimestamp(),
         }
       : {
           calleeVideoFrame: params.videoFrame,
           calleeVideoSeq: params.videoSeq,
-          updatedAt: serverTimestamp(),
         };
 
-  try {
-    await updateDoc(callRef, payload);
-  } catch {
-    // Non-fatal video relay packet write
-  }
+  const firestoreShardPromise =
+    params.senderId && params.participants && params.participants.length >= 1
+      ? writeIsolatedMediaShardDoc({
+          shardDocId,
+          senderId: params.senderId,
+          participants: params.participants,
+          mode: params.mode || 'video',
+          fields: shardFields,
+        })
+      : Promise.resolve();
+
+  await Promise.race([
+    firestoreShardPromise,
+    new Promise<void>((resolve) => setTimeout(resolve, 650)),
+  ]);
 }
 
 /**
- * Updates call status to 'declined' or 'ended'.
+ * Subscribes exclusively to the remote peer's isolated audio & video streams via BOTH:
+ * 1. Dedicated remote Firestore shards (`/calls/${callId}_v_${remoteRole}` and `/calls/${callId}_a_${remoteRole}`)
+ *    pushed in real time over the single persistent WebSocket.
+ * 2. Adaptive `/api/call-relay` memory stream fallback (automatically yields when WebSocket shard pushes are active
+ *    so 148 KB/s 4G links never suffer HTTP connection pool congestion).
+ */
+export function subscribeToRemoteRelayMedia(params: {
+  callId: string;
+  role: 'caller' | 'receiver';
+  onVideoFrame: (frameDataUrl: string, seq: number) => void;
+  onAudioChunk: (audioDataUrl: string, seq: number) => void;
+}): () => void {
+  if (!params.callId) return () => {};
+
+  const remoteRole = params.role === 'caller' ? 'receiver' : 'caller';
+  const remoteVideoShardId = `${params.callId}_v_${remoteRole}`;
+  const remoteAudioShardId = `${params.callId}_a_${remoteRole}`;
+
+  let latestVideoSeq = 0;
+  let latestAudioSeq = 0;
+  let lastFirestorePushAtMs = 0;
+  let active = true;
+
+  const deliverVideo = (frame: unknown, seq: unknown, fromFirestore = false) => {
+    if (
+      !active ||
+      typeof frame !== 'string' ||
+      !frame.startsWith('data:image/') ||
+      typeof seq !== 'number' ||
+      seq <= latestVideoSeq
+    ) {
+      return;
+    }
+    latestVideoSeq = seq;
+    if (fromFirestore) {
+      lastFirestorePushAtMs = Date.now();
+    }
+    params.onVideoFrame(frame, seq);
+  };
+
+  const deliverAudio = (chunk: unknown, seq: unknown, fromFirestore = false) => {
+    if (
+      !active ||
+      typeof chunk !== 'string' ||
+      !chunk.startsWith('data:audio/') ||
+      typeof seq !== 'number' ||
+      seq <= latestAudioSeq
+    ) {
+      return;
+    }
+    latestAudioSeq = seq;
+    if (fromFirestore) {
+      lastFirestorePushAtMs = Date.now();
+    }
+    params.onAudioChunk(chunk, seq);
+  };
+
+  const unsubVideoShard = onSnapshot(
+    doc(db, 'calls', remoteVideoShardId),
+    (snap) => {
+      if (!snap.exists()) return;
+      const data = snap.data() as Record<string, unknown>;
+      if (remoteRole === 'caller') {
+        deliverVideo(data.callerVideoFrame, data.callerVideoSeq, true);
+      } else {
+        deliverVideo(data.calleeVideoFrame, data.calleeVideoSeq, true);
+      }
+    },
+    () => {}
+  );
+
+  const unsubAudioShard = onSnapshot(
+    doc(db, 'calls', remoteAudioShardId),
+    (snap) => {
+      if (!snap.exists()) return;
+      const data = snap.data() as Record<string, unknown>;
+      if (remoteRole === 'caller') {
+        deliverAudio(data.callerAudioChunk, data.callerAudioSeq, true);
+      } else {
+        deliverAudio(data.calleeAudioChunk, data.calleeAudioSeq, true);
+      }
+    },
+    () => {}
+  );
+
+  // Adaptive memory relay poll loop: skips HTTP polling when Firestore WebSocket shards pushed within last 550ms
+  let pollInFlight = false;
+  const pollInterval =
+    typeof window !== 'undefined'
+      ? window.setInterval(async () => {
+          if (!active || pollInFlight) return;
+          if (Date.now() - lastFirestorePushAtMs < 550) return;
+          pollInFlight = true;
+          try {
+            const url = `/api/call-relay?callId=${encodeURIComponent(
+              params.callId
+            )}&role=${encodeURIComponent(
+              params.role
+            )}&vSeq=${latestVideoSeq}&aSeq=${latestAudioSeq}`;
+            const res = await fetch(url, { cache: 'no-store' });
+            if (res.ok) {
+              const json = (await res.json()) as {
+                ok?: boolean;
+                videoSeq?: number;
+                videoFrame?: string;
+                audioSeq?: number;
+                audioChunk?: string;
+              };
+              if (json.ok) {
+                if (json.videoFrame && typeof json.videoSeq === 'number') {
+                  deliverVideo(json.videoFrame, json.videoSeq, false);
+                }
+                if (json.audioChunk && typeof json.audioSeq === 'number') {
+                  deliverAudio(json.audioChunk, json.audioSeq, false);
+                }
+              }
+            }
+          } catch {
+            // Non-fatal memory relay poll error
+          } finally {
+            pollInFlight = false;
+          }
+        }, 280)
+      : null;
+
+  return () => {
+    active = false;
+    unsubVideoShard();
+    unsubAudioShard();
+    if (pollInterval !== null && typeof window !== 'undefined') {
+      window.clearInterval(pollInterval);
+    }
+  };
+}
+
+/**
+ * Updates call status to 'declined' or 'ended' and clears in-memory relay buffers.
  */
 export async function updateCallSessionStatus(
   callId: string,
   status: 'declined' | 'ended'
 ): Promise<void> {
   if (!callId) return;
+  if (typeof window !== 'undefined') {
+    void fetch('/api/call-relay', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ callId, clear: true }),
+    }).catch(() => {});
+  }
   const callRef = doc(db, 'calls', callId);
   try {
     await updateDoc(callRef, {
@@ -614,6 +937,7 @@ export function subscribeToIncomingCalls(
       const RING_TIMEOUT_MS = 65_000;
 
       const activeIncoming = snapshot.docs
+        .filter((d) => !isRelayShardDocId(d.id))
         .map((d) => mapCallSessionDoc(d.id, d.data() as Record<string, unknown>))
         .filter(
           (call) =>

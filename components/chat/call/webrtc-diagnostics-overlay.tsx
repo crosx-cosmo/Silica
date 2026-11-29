@@ -43,6 +43,11 @@ export interface WebRtcLiveSnapshot {
   videoBytesReceived: number;
   videoBytesSent: number;
   videoFramesDecoded: number;
+  relayAudioRxPackets: number;
+  relayAudioTxPackets: number;
+  relayVideoRxFrames: number;
+  relayVideoTxFrames: number;
+  isHybridRelayStreaming: boolean;
   localTracks: TrackDiagnosticInfo[];
   remoteAudioTracks: TrackDiagnosticInfo[];
   remoteVideoTracks: TrackDiagnosticInfo[];
@@ -68,6 +73,11 @@ interface WebRtcDiagnosticsOverlayProps {
   localVideoRef: React.RefObject<HTMLVideoElement | null>;
   remoteVideoRef: React.RefObject<HTMLVideoElement | null>;
   remoteAudioRef: React.RefObject<HTMLAudioElement | null>;
+  remoteRelayCanvasRef?: React.RefObject<HTMLCanvasElement | null>;
+  relayAudioRxSeqRef?: React.RefObject<number>;
+  relayAudioTxSeqRef?: React.RefObject<number>;
+  relayVideoRxSeqRef?: React.RefObject<number>;
+  relayVideoTxSeqRef?: React.RefObject<number>;
   onForcePlayMedia: () => void;
 }
 
@@ -101,6 +111,11 @@ export function WebRtcDiagnosticsOverlay({
   localVideoRef,
   remoteVideoRef,
   remoteAudioRef,
+  remoteRelayCanvasRef,
+  relayAudioRxSeqRef,
+  relayAudioTxSeqRef,
+  relayVideoRxSeqRef,
+  relayVideoTxSeqRef,
   onForcePlayMedia,
 }: WebRtcDiagnosticsOverlayProps) {
   const [logs, setLogs] = React.useState<WebRtcDiagnosticLogEntry[]>([]);
@@ -116,6 +131,11 @@ export function WebRtcDiagnosticsOverlay({
     videoBytesReceived: 0,
     videoBytesSent: 0,
     videoFramesDecoded: 0,
+    relayAudioRxPackets: 0,
+    relayAudioTxPackets: 0,
+    relayVideoRxFrames: 0,
+    relayVideoTxFrames: 0,
+    isHybridRelayStreaming: false,
     localTracks: [],
     remoteAudioTracks: [],
     remoteVideoTracks: [],
@@ -266,9 +286,38 @@ export function WebRtcDiagnosticsOverlay({
       }
     }
 
+    const relayAudioRx = relayAudioRxSeqRef?.current || 0;
+    const relayAudioTx = relayAudioTxSeqRef?.current || 0;
+    const relayVideoRx = relayVideoRxSeqRef?.current || 0;
+    const relayVideoTx = relayVideoTxSeqRef?.current || 0;
+    const relayCanvas = remoteRelayCanvasRef?.current;
+    const isHybridActive =
+      relayAudioRx > 0 || relayAudioTx > 0 || relayVideoRx > 0 || relayVideoTx > 0;
+
+    if (
+      candidatePairInfo === 'Waiting for active pair...' &&
+      isHybridActive
+    ) {
+      candidatePairInfo = 'Hybrid Edge + Isolated Shard Relay (Active)';
+    }
+
+    const remoteVidRes =
+      remoteVid && remoteVid.videoWidth > 0
+        ? `${remoteVid.videoWidth}x${remoteVid.videoHeight}`
+        : relayCanvas && relayCanvas.width > 0 && relayVideoRx > 0
+        ? `${relayCanvas.width}x${relayCanvas.height} (Relay)`
+        : '0x0';
+
     setSnapshot({
-      connectionState: pc?.connectionState || 'closed',
-      iceConnectionState: pc?.iceConnectionState || 'closed',
+      connectionState:
+        pc?.connectionState === 'failed' && isHybridActive
+          ? 'hybrid-relay'
+          : pc?.connectionState || 'closed',
+      iceConnectionState:
+        (pc?.iceConnectionState === 'disconnected' || pc?.iceConnectionState === 'failed') &&
+        isHybridActive
+          ? 'hybrid-relay'
+          : pc?.iceConnectionState || 'closed',
       iceGatheringState: pc?.iceGatheringState || 'new',
       signalingState: pc?.signalingState || 'closed',
       candidatePairInfo,
@@ -278,6 +327,11 @@ export function WebRtcDiagnosticsOverlay({
       videoBytesReceived,
       videoBytesSent,
       videoFramesDecoded,
+      relayAudioRxPackets: relayAudioRx,
+      relayAudioTxPackets: relayAudioTx,
+      relayVideoRxFrames: relayVideoRx,
+      relayVideoTxFrames: relayVideoTx,
+      isHybridRelayStreaming: isHybridActive,
       localTracks: serializeTracks(localStreamRef.current),
       remoteAudioTracks: serializeTracks(remoteAudioStreamRef.current),
       remoteVideoTracks: serializeTracks(remoteVideoStreamRef.current),
@@ -286,9 +340,7 @@ export function WebRtcDiagnosticsOverlay({
           ? `${localVid.videoWidth || 0}x${localVid.videoHeight || 0}`
           : '0x0',
         localVideoPaused: localVid ? localVid.paused : true,
-        remoteVideoResolution: remoteVid
-          ? `${remoteVid.videoWidth || 0}x${remoteVid.videoHeight || 0}`
-          : '0x0',
+        remoteVideoResolution: remoteVidRes,
         remoteVideoPaused: remoteVid ? remoteVid.paused : true,
         remoteAudioPaused: remoteAud ? remoteAud.paused : true,
         remoteAudioMuted: remoteAud ? remoteAud.muted : false,
@@ -302,6 +354,11 @@ export function WebRtcDiagnosticsOverlay({
     localVideoRef,
     remoteVideoRef,
     remoteAudioRef,
+    remoteRelayCanvasRef,
+    relayAudioRxSeqRef,
+    relayAudioTxSeqRef,
+    relayVideoRxSeqRef,
+    relayVideoTxSeqRef,
   ]);
 
   React.useEffect(() => {
@@ -331,7 +388,13 @@ export function WebRtcDiagnosticsOverlay({
   if (!open) return null;
 
   const badgeColor = (state: string) => {
-    if (state === 'connected' || state === 'completed' || state === 'complete' || state === 'stable') {
+    if (
+      state === 'connected' ||
+      state === 'completed' ||
+      state === 'complete' ||
+      state === 'stable' ||
+      state === 'hybrid-relay'
+    ) {
       return 'bg-emerald-500/20 text-emerald-300 border-emerald-400/35';
     }
     if (state === 'checking' || state === 'connecting' || state === 'gathering') {
@@ -472,30 +535,32 @@ export function WebRtcDiagnosticsOverlay({
 
           <div className="rounded-xl border border-white/10 bg-white/5 p-2.5">
             <div className="flex items-center justify-between text-[10px] text-white/55">
-              <span>Voice Audio RTP</span>
+              <span>Voice Audio RTP &amp; Hybrid Relay</span>
               <Volume2 className="h-3 w-3 text-[#D9F99D]" />
             </div>
             <p className="mt-1 font-mono text-[10.5px] text-white">
-              RX: <strong className="text-[#D9F99D]">{formatBytes(snapshot.audioBytesReceived)}</strong>{' '}
+              RTP RX: <strong className="text-[#D9F99D]">{formatBytes(snapshot.audioBytesReceived)}</strong>{' '}
               • TX: <strong>{formatBytes(snapshot.audioBytesSent)}</strong>
             </p>
             <p className="mt-0.5 font-mono text-[10px] text-white/60">
-              DOM Audio: {snapshot.domMedia.remoteAudioPaused ? 'PAUSED' : 'PLAYING'}{' '}
-              {snapshot.domMedia.remoteAudioMuted ? '(MUTED)' : '(UNMUTED)'}
+              Relay Pkts RX: <strong className="text-[#D9F99D]">{snapshot.relayAudioRxPackets}</strong> • TX:{' '}
+              <strong>{snapshot.relayAudioTxPackets}</strong> •{' '}
+              {snapshot.domMedia.remoteAudioMuted ? 'MUTED' : 'UNMUTED'}
             </p>
           </div>
 
           <div className="rounded-xl border border-white/10 bg-white/5 p-2.5">
             <div className="flex items-center justify-between text-[10px] text-white/55">
-              <span>Video RTP & Frames</span>
+              <span>Video RTP &amp; Hybrid Frames</span>
               <Video className="h-3 w-3 text-[#A855F7]" />
             </div>
             <p className="mt-1 font-mono text-[10.5px] text-white">
-              RX: <strong className="text-[#E9D5FF]">{formatBytes(snapshot.videoBytesReceived)}</strong>{' '}
+              RTP RX: <strong className="text-[#E9D5FF]">{formatBytes(snapshot.videoBytesReceived)}</strong>{' '}
               • TX: <strong>{formatBytes(snapshot.videoBytesSent)}</strong>
             </p>
             <p className="mt-0.5 font-mono text-[10px] text-white/60">
-              Frames: {snapshot.videoFramesDecoded} • Remote: {snapshot.domMedia.remoteVideoResolution} • Local:{' '}
+              Frames: {snapshot.videoFramesDecoded + snapshot.relayVideoRxFrames} (Relay TX:{' '}
+              {snapshot.relayVideoTxFrames}) • Remote: {snapshot.domMedia.remoteVideoResolution} • Local:{' '}
               {snapshot.domMedia.localVideoResolution}
             </p>
           </div>

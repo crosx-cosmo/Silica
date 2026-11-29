@@ -26,7 +26,6 @@ import {
   X,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import gsap from 'gsap';
 import { Avatar } from '@/components/ui/avatar';
 import { WebRtcDiagnosticsOverlay } from '@/components/chat/call/webrtc-diagnostics-overlay';
 import { generateConversationSafetyFingerprint } from '@/lib/crypto/e2ee-service';
@@ -38,6 +37,7 @@ import {
 } from '@/lib/services/video-face-filter-engine';
 import {
   RTC_ICE_SERVERS,
+  acknowledgeIncomingCallAccepted,
   addCallIceCandidate,
   answerIncomingCallSession,
   buildCallDocId,
@@ -47,9 +47,11 @@ import {
   getSharedCallAudioContext,
   initiateOutgoingCallSession,
   preRingOutgoingCallSession,
+  publishIceRestartOffer,
   pushCallAudioRelayChunk,
   pushCallVideoRelayFrame,
   subscribeToCallSession,
+  subscribeToRemoteRelayMedia,
   unlockCallAudioOutput,
   updateCallSessionStatus,
   type CallSessionDoc,
@@ -163,8 +165,24 @@ export function OnlineCallModal({
   const lastRenderedRemoteVideoSeqRef = React.useRef<number>(0);
   const isAudioPushInFlightRef = React.useRef<boolean>(false);
   const isVideoPushInFlightRef = React.useRef<boolean>(false);
+  const audioPushStartedAtRef = React.useRef<number>(0);
+  const videoPushStartedAtRef = React.useRef<number>(0);
+  const pendingAudioChunkDataRef = React.useRef<string | null>(null);
   const webrtcInboundAudioActiveRef = React.useRef<boolean>(false);
+  const webrtcInboundVideoActiveRef = React.useRef<boolean>(false);
+  const webrtcBidirectionalAudioHealthyRef = React.useRef<boolean>(false);
+  const webrtcBidirectionalVideoHealthyRef = React.useRef<boolean>(false);
   const lastInboundAudioBytesRef = React.useRef<number>(0);
+  const lastOutboundAudioBytesRef = React.useRef<number>(0);
+  const lastDecodedVideoFramesRef = React.useRef<number>(0);
+  const lastSentVideoFramesRef = React.useRef<number>(0);
+  const bidirectionalAudioStreakRef = React.useRef<number>(0);
+  const bidirectionalVideoStreakRef = React.useRef<number>(0);
+  const lastVideoAdvanceAtMsRef = React.useRef<number>(0);
+  const lastIceRestartAtMsRef = React.useRef<number>(0);
+  const lastAppliedOfferSdpRef = React.useRef<string>('');
+  const lastAppliedAnswerSdpRef = React.useRef<string>('');
+  const iceRestartTimerRef = React.useRef<number | null>(null);
 
   const audioCtxRef = React.useRef<AudioContext | null>(null);
   const playbackAudioCtxRef = React.useRef<AudioContext | null>(null);
@@ -221,10 +239,9 @@ export function OnlineCallModal({
 
   const triggerDockButtonPulse = React.useCallback((el: HTMLElement | null) => {
     if (!el) return;
-    gsap.fromTo(
-      el,
-      { scale: 0.9 },
-      { scale: 1, duration: 0.36, ease: 'elastic.out(1.25, 0.45)', overwrite: 'auto' }
+    el.animate(
+      [{ transform: 'scale(0.91)' }, { transform: 'scale(1)' }],
+      { duration: 150, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
     );
   }, []);
 
@@ -403,39 +420,43 @@ export function OnlineCallModal({
           source.buffer = audioBuffer;
           const gainNode = ctx.createGain();
 
-          // Adaptive lookahead jitter buffer: 48ms on high network, 105ms on low/jittery network
+          // Adaptive low-latency jitter buffer with real-time drift catch-up so voice never lags behind
           const adaptiveLookahead =
             networkQualityRef.current === 'low'
-              ? 0.105
+              ? 0.075
               : networkQualityRef.current === 'good'
-              ? 0.068
-              : 0.048;
+              ? 0.052
+              : 0.038;
 
           const now = ctx.currentTime;
           if (
             nextAudioPlayTimeRef.current < now ||
-            nextAudioPlayTimeRef.current > now + 2.5
+            nextAudioPlayTimeRef.current > now + 0.85
           ) {
             nextAudioPlayTimeRef.current = now + adaptiveLookahead;
           }
 
+          const queuedAheadSec = nextAudioPlayTimeRef.current - now;
+          // Gentle time-stretch catch-up when jitter buffer accumulates >260ms so audio never drifts
+          const playbackRate =
+            queuedAheadSec > 0.38 ? 1.07 : queuedAheadSec > 0.24 ? 1.035 : 1.0;
+          source.playbackRate.value = playbackRate;
+
           const startAt = nextAudioPlayTimeRef.current;
-          const dur = audioBuffer.duration;
-          // Micro-envelope fade-in/out (8ms) + 8ms overlap crossfade eliminates boundary clicks, pops, and stutter
-          const fadeSec = Math.min(0.008, dur * 0.12);
+          const effectiveDur = audioBuffer.duration / playbackRate;
+          const fadeSec = Math.min(0.007, effectiveDur * 0.12);
           gainNode.gain.setValueAtTime(0.01, startAt);
-          gainNode.gain.linearRampToValueAtTime(1.15, startAt + fadeSec);
-          if (dur > fadeSec * 2) {
-            gainNode.gain.setValueAtTime(1.15, startAt + dur - fadeSec);
-            gainNode.gain.linearRampToValueAtTime(0.01, startAt + dur);
+          gainNode.gain.linearRampToValueAtTime(1.18, startAt + fadeSec);
+          if (effectiveDur > fadeSec * 2) {
+            gainNode.gain.setValueAtTime(1.18, startAt + effectiveDur - fadeSec);
+            gainNode.gain.linearRampToValueAtTime(0.01, startAt + effectiveDur);
           }
 
           const masterTarget = getCallAudioMasterOutputNode(ctx);
           source.connect(gainNode);
           gainNode.connect(masterTarget);
           source.start(startAt);
-          // Overlap consecutive chunks by 8ms for continuous gapless voice stream
-          nextAudioPlayTimeRef.current = startAt + Math.max(0.02, dur - 0.008);
+          nextAudioPlayTimeRef.current = startAt + Math.max(0.02, effectiveDur - 0.007);
         })
         .catch(() => {
           fallbackDomPlay();
@@ -458,14 +479,15 @@ export function OnlineCallModal({
       if (!ctx) return;
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = 'high';
-      // Temporal cross-blend (0.86 alpha over previous frame) smooths frame transitions and removes judder
-      ctx.globalAlpha = hasRelayVideoRef.current ? 0.86 : 1.0;
-      ctx.drawImage(img, 0, 0, canvasEl.width, canvasEl.height);
       ctx.globalAlpha = 1.0;
+      ctx.drawImage(img, 0, 0, canvasEl.width, canvasEl.height);
 
       if (!hasRelayVideoRef.current) {
         hasRelayVideoRef.current = true;
         setHasRelayVideo(true);
+      }
+      if (!webrtcInboundVideoActiveRef.current) {
+        setIsRelayActive(true);
       }
     };
 
@@ -506,7 +528,13 @@ export function OnlineCallModal({
     }
     nextAudioPlayTimeRef.current = 0;
     webrtcInboundAudioActiveRef.current = false;
+    webrtcBidirectionalAudioHealthyRef.current = false;
+    webrtcBidirectionalVideoHealthyRef.current = false;
     lastInboundAudioBytesRef.current = 0;
+    lastOutboundAudioBytesRef.current = 0;
+    lastSentVideoFramesRef.current = 0;
+    bidirectionalAudioStreakRef.current = 0;
+    bidirectionalVideoStreakRef.current = 0;
     if (relayFallbackAudioRef.current) {
       try {
         relayFallbackAudioRef.current.pause();
@@ -552,14 +580,27 @@ export function OnlineCallModal({
       screenStreamRef.current.getTracks().forEach((t) => t.stop());
       screenStreamRef.current = null;
     }
+    if (iceRestartTimerRef.current !== null) {
+      window.clearTimeout(iceRestartTimerRef.current);
+      iceRestartTimerRef.current = null;
+    }
     remoteAudioStreamRef.current = null;
     remoteVideoStreamRef.current = null;
     remoteDescSetRef.current = false;
     settingRemoteDescRef.current = false;
+    webrtcInboundVideoActiveRef.current = false;
+    lastDecodedVideoFramesRef.current = 0;
+    lastVideoAdvanceAtMsRef.current = 0;
+    lastIceRestartAtMsRef.current = 0;
+    lastAppliedOfferSdpRef.current = '';
+    lastAppliedAnswerSdpRef.current = '';
     addedIceCandidatesRef.current.clear();
     pendingIceCandidatesRef.current = [];
     isAudioPushInFlightRef.current = false;
     isVideoPushInFlightRef.current = false;
+    audioPushStartedAtRef.current = 0;
+    videoPushStartedAtRef.current = 0;
+    pendingAudioChunkDataRef.current = null;
   }, []);
 
   const attachVoiceActivityMeter = React.useCallback((stream: MediaStream) => {
@@ -621,6 +662,14 @@ export function OnlineCallModal({
     lastRenderedRemoteVideoSeqRef.current = 0;
     isAudioPushInFlightRef.current = false;
     isVideoPushInFlightRef.current = false;
+    audioPushStartedAtRef.current = 0;
+    videoPushStartedAtRef.current = 0;
+    pendingAudioChunkDataRef.current = null;
+    webrtcInboundVideoActiveRef.current = false;
+    lastDecodedVideoFramesRef.current = 0;
+    lastVideoAdvanceAtMsRef.current = 0;
+    lastAppliedOfferSdpRef.current = '';
+    lastAppliedAnswerSdpRef.current = '';
 
     // Pre-warm playback AudioContext on call modal mount
     ensurePlaybackAudioContext();
@@ -629,6 +678,7 @@ export function OnlineCallModal({
     const callId = meta.incomingSession?.callId || buildCallDocId(conversationId);
     activeCallIdRef.current = callId;
     let unsubscribeSignaling: (() => void) | null = null;
+    let unsubscribeRemoteRelay: (() => void) | null = null;
 
     const setupCall = async () => {
       await Promise.resolve();
@@ -644,15 +694,16 @@ export function OnlineCallModal({
       setHasLocalVideo(false);
       setElapsedSeconds(0);
 
-      // 0. ZERO-DELAY PRE-RING: Immediately write /calls/{callId} with status='ringing'
-      // BEFORE getUserMedia and WebRTC SDP creation so the receiver gets the Glassmorphism
-      // incoming call notification and Chrome notification with 0ms delay!
+      // 0. ZERO-DELAY PRE-RING OR INSTANT RECEIVER ACK:
+      // Track preRingPromise so initiateOutgoingCallSession awaits it before writing offerSdp!
       const initialMeta = callMetaRef.current;
       const initialParticipants = initialMeta.participantsKey
         ? initialMeta.participantsKey.split(',').filter(Boolean)
         : [];
+      let preRingPromise: Promise<unknown> = Promise.resolve();
+
       if (role === 'caller' && currentUserId && initialParticipants.length >= 2) {
-        void preRingOutgoingCallSession({
+        preRingPromise = preRingOutgoingCallSession({
           conversationId,
           callerId: currentUserId,
           callerName: initialMeta.currentUserName || 'Silica User',
@@ -661,9 +712,34 @@ export function OnlineCallModal({
           participants: initialParticipants,
           mode,
         });
+      } else if (role === 'receiver') {
+        // Immediately notify caller that receiver answered (0ms state transition while camera warms up)
+        void acknowledgeIncomingCallAccepted({
+          callId,
+          receiverId: currentUserId || 'receiver',
+        });
       }
 
-      // 1. Acquire local camera/microphone with smooth 30fps mobile-optimized constraints
+      // Subscribe immediately to isolated remote media relay shards + /api/call-relay memory stream
+      unsubscribeRemoteRelay = subscribeToRemoteRelayMedia({
+        callId,
+        role,
+        onVideoFrame: (frameDataUrl, seq) => {
+          if (cancelled || seq <= lastRenderedRemoteVideoSeqRef.current) return;
+          lastRenderedRemoteVideoSeqRef.current = seq;
+          drawIncomingRelayFrameToCanvas(frameDataUrl);
+        },
+        onAudioChunk: (audioDataUrl, seq) => {
+          if (cancelled || seq <= lastPlayedRemoteAudioSeqRef.current) return;
+          lastPlayedRemoteAudioSeqRef.current = seq;
+          if (!webrtcInboundAudioActiveRef.current && callMetaRef.current.isSpeakerOn) {
+            setIsRelayActive(true);
+            playRelayAudioChunk(audioDataUrl);
+          }
+        },
+      });
+
+      // 1. Acquire local camera/microphone with 4G-friendly hardware resolution (640x480 @ 24fps)
       let localStream: MediaStream | null = null;
       try {
         localStream = await navigator.mediaDevices.getUserMedia({
@@ -677,8 +753,8 @@ export function OnlineCallModal({
           video:
             mode === 'video'
               ? {
-                  width: { ideal: 960, max: 1280 },
-                  height: { ideal: 540, max: 720 },
+                  width: { ideal: 640, max: 960 },
+                  height: { ideal: 480, max: 720 },
                   frameRate: { ideal: 24, max: 30 },
                   facingMode: 'user',
                 }
@@ -720,7 +796,6 @@ export function OnlineCallModal({
       }
 
       if (localStream) {
-        // Apply WebRTC contentHints so Opus activates speech FEC/PLC and VP8/H264 prioritizes fluid motion framerate
         localStream.getAudioTracks().forEach((track) => {
           try {
             if ('contentHint' in track) {
@@ -750,10 +825,10 @@ export function OnlineCallModal({
         setStreamRevision((n) => n + 1);
       }
 
-      // 2. Initialize RTCPeerConnection with STUN + TURN servers
+      // 2. Initialize RTCPeerConnection with fast UDP STUN servers
       const pc = new RTCPeerConnection({
         iceServers: RTC_ICE_SERVERS,
-        iceCandidatePoolSize: 8,
+        iceCandidatePoolSize: 4,
       });
       peerConnectionRef.current = pc;
 
@@ -782,8 +857,6 @@ export function OnlineCallModal({
             .join(',');
           if (!remoteAudioStreamRef.current || currentAudioIds !== nextAudioIds) {
             remoteAudioStreamRef.current = new MediaStream(audioTracks);
-            // Also bridge remote WebRTC audio stream into the unlocked Web Audio API context
-            // so mobile Chrome/Safari play remote voice even after a 15-second ringing delay
             try {
               const ctx = ensurePlaybackAudioContext();
               if (ctx && remoteAudioStreamRef.current) {
@@ -795,7 +868,7 @@ export function OnlineCallModal({
                 }
                 const srcNode = ctx.createMediaStreamSource(remoteAudioStreamRef.current);
                 const gainNode = ctx.createGain();
-                gainNode.gain.value = callMetaRef.current.isSpeakerOn ? 1.12 : 0;
+                gainNode.gain.value = callMetaRef.current.isSpeakerOn ? 1.15 : 0;
                 const masterOut = getCallAudioMasterOutputNode(ctx);
                 srcNode.connect(gainNode);
                 gainNode.connect(masterOut);
@@ -803,7 +876,7 @@ export function OnlineCallModal({
                 remoteWebAudioGainRef.current = gainNode;
               }
             } catch {
-              // WebAudio MediaStream bridge is an enhancement fallback
+              // WebAudio MediaStream bridge fallback
             }
           }
           bindAndPlayMedia(
@@ -825,30 +898,22 @@ export function OnlineCallModal({
           if (!remoteVideoStreamRef.current || currentVideoIds !== nextVideoIds) {
             remoteVideoStreamRef.current = new MediaStream(videoTracks);
           }
-          // Remote video element stays muted=true so mobile autoplay never blocks video decoding;
-          // voice audio is played cleanly through remoteAudioRef
           bindAndPlayMedia(remoteVideoRef.current, remoteVideoStreamRef.current, true);
-
-          if (videoTracks.some((t) => t.readyState === 'live' && !t.muted)) {
-            setHasRemoteVideo(true);
-          }
         }
 
         setStreamRevision((n) => n + 1);
       };
 
       pc.ontrack = (event) => {
-        // Apply low-latency playout delay hint on incoming receiver for smooth, low-lag media playout
         try {
           const recv = event.receiver as RTCRtpReceiver & {
             playoutDelayHint?: number;
-            jitterBufferTarget?: number;
           };
           if (recv && 'playoutDelayHint' in recv) {
-            recv.playoutDelayHint = 0.04;
+            recv.playoutDelayHint = 0.035;
           }
         } catch {
-          // Ignore if playoutDelayHint is unsupported
+          // Ignore if unsupported
         }
 
         const incomingTracks =
@@ -859,17 +924,23 @@ export function OnlineCallModal({
         incomingTracks.forEach((track) => {
           remoteTracksMap.set(track.id, track);
           track.onunmute = () => {
-            if (track.kind === 'video') {
-              setHasRemoteVideo(true);
-            }
             syncRemoteTracksToDom();
+          };
+          track.onmute = () => {
+            if (track.kind === 'video') {
+              webrtcInboundVideoActiveRef.current = false;
+              setHasRemoteVideo(false);
+            }
           };
           track.onended = () => {
             remoteTracksMap.delete(track.id);
             const stillHasVideo = Array.from(remoteTracksMap.values()).some(
-              (t) => t.kind === 'video' && t.readyState === 'live'
+              (t) => t.kind === 'video' && t.readyState === 'live' && !t.muted
             );
-            setHasRemoteVideo(stillHasVideo);
+            if (!stillHasVideo) {
+              webrtcInboundVideoActiveRef.current = false;
+              setHasRemoteVideo(false);
+            }
             syncRemoteTracksToDom();
           };
         });
@@ -877,21 +948,62 @@ export function OnlineCallModal({
         syncRemoteTracksToDom();
       };
 
+      const triggerProperCallerIceRestart = async () => {
+        if (cancelled || role !== 'caller' || pc.signalingState === 'closed') return;
+        try {
+          const restartOffer = await pc.createOffer({ iceRestart: true });
+          const enhancedOffer: RTCSessionDescriptionInit = {
+            type: restartOffer.type,
+            sdp: enhanceSdpForSmoothMedia(restartOffer.sdp || ''),
+          };
+          await pc.setLocalDescription(enhancedOffer);
+          const finalOffer = pc.localDescription || enhancedOffer;
+          const offerJson = JSON.stringify(finalOffer);
+          lastAppliedOfferSdpRef.current = offerJson;
+          lastAppliedAnswerSdpRef.current = '';
+          remoteDescSetRef.current = false;
+          await publishIceRestartOffer({
+            callId,
+            offerSdp: offerJson,
+          });
+        } catch {
+          // Ignore transient ICE restart error
+        }
+      };
+
       pc.oniceconnectionstatechange = () => {
         if (cancelled) return;
         const state = pc.iceConnectionState;
+        if (iceRestartTimerRef.current !== null) {
+          window.clearTimeout(iceRestartTimerRef.current);
+          iceRestartTimerRef.current = null;
+        }
+
         if (state === 'connected' || state === 'completed') {
           setCallState('connected');
-          setIsRelayActive(false);
           syncRemoteTracksToDom();
-        } else if (state === 'failed' || state === 'disconnected') {
+        } else if (state === 'failed') {
+          // Immediately fall back to live Hybrid Relay canvas so video never holds 1 frozen frame!
+          webrtcInboundVideoActiveRef.current = false;
+          setHasRemoteVideo(false);
           setIsRelayActive(true);
-          try {
-            if (typeof pc.restartIce === 'function') {
-              pc.restartIce();
-            }
-          } catch {
-            // Ignore ICE restart error
+          if (role === 'caller') {
+            void triggerProperCallerIceRestart();
+          }
+        } else if (state === 'disconnected') {
+          // Switch to live Hybrid Relay during 4G handover; if still disconnected after 3.8s, renegotiate ICE
+          webrtcInboundVideoActiveRef.current = false;
+          setHasRemoteVideo(false);
+          setIsRelayActive(true);
+          if (role === 'caller') {
+            iceRestartTimerRef.current = window.setTimeout(() => {
+              if (
+                !cancelled &&
+                (pc.iceConnectionState === 'disconnected' || pc.iceConnectionState === 'failed')
+              ) {
+                void triggerProperCallerIceRestart();
+              }
+            }, 3800);
           }
         }
       };
@@ -910,7 +1022,7 @@ export function OnlineCallModal({
         });
       };
 
-      // Add local media tracks (or fallback recvonly transceivers so 1-way camera/mic still receives remote media)
+      // Add local media tracks (or fallback recvonly transceivers)
       const addedAudio =
         localStream &&
         localStream.getAudioTracks().length > 0 &&
@@ -919,7 +1031,7 @@ export function OnlineCallModal({
         try {
           pc.addTransceiver('audio', { direction: 'recvonly' });
         } catch {
-          // Ignore if unsupported
+          // Ignore
         }
       }
 
@@ -934,11 +1046,12 @@ export function OnlineCallModal({
             if (!params.encodings || params.encodings.length === 0) {
               params.encodings = [{}];
             }
-            params.encodings[0].maxBitrate = 750_000;
-            params.encodings[0].maxFramerate = 30;
+            // Start at 380 kbps (~47 KB/s) so 148 KB/s 4G links never drop keyframes or freeze
+            params.encodings[0].maxBitrate = 380_000;
+            params.encodings[0].maxFramerate = 24;
             void sender.setParameters(params).catch(() => {});
           } catch {
-            // Ignore if browser delays setParameters until negotiation completes
+            // Ignore if browser defers setParameters
           }
           return sender;
         });
@@ -946,7 +1059,7 @@ export function OnlineCallModal({
         try {
           pc.addTransceiver('video', { direction: 'recvonly' });
         } catch {
-          // Ignore if unsupported
+          // Ignore
         }
       }
 
@@ -997,7 +1110,57 @@ export function OnlineCallModal({
         }
       };
 
-      // 3. Branch by Role: Caller creates Offer & rings Receiver; Receiver answers Offer
+      const answerRemoteOfferSdp = async (
+        rawOfferSdp: string,
+        callerCandidates: string[]
+      ) => {
+        if (
+          !rawOfferSdp ||
+          rawOfferSdp === lastAppliedOfferSdpRef.current ||
+          settingRemoteDescRef.current ||
+          pc.signalingState === 'closed'
+        ) {
+          return;
+        }
+        settingRemoteDescRef.current = true;
+        try {
+          const offerDesc = JSON.parse(rawOfferSdp) as RTCSessionDescriptionInit;
+          await pc.setRemoteDescription(new RTCSessionDescription(offerDesc));
+          lastAppliedOfferSdpRef.current = rawOfferSdp;
+          remoteDescSetRef.current = true;
+          settingRemoteDescRef.current = false;
+
+          await applyRemoteCandidates(callerCandidates || []);
+          await flushPendingIceCandidates();
+
+          const answer = await pc.createAnswer();
+          const enhancedAnswer: RTCSessionDescriptionInit = {
+            type: answer.type,
+            sdp: enhanceSdpForSmoothMedia(answer.sdp || ''),
+          };
+          await pc.setLocalDescription(enhancedAnswer);
+
+          if (cancelled) return;
+          const finalAnswer = pc.localDescription || enhancedAnswer;
+          const initialCandidates = [...localCandidatesBuffer];
+          localCandidatesBuffer.length = 0;
+
+          await answerIncomingCallSession({
+            callId,
+            receiverId: currentUserId || 'receiver',
+            answerSdp: JSON.stringify(finalAnswer),
+            initialCandidates,
+          });
+          await flushBufferedLocalCandidates();
+          setCallState('connected');
+          syncRemoteTracksToDom();
+        } catch {
+          remoteDescSetRef.current = Boolean(pc.remoteDescription);
+          settingRemoteDescRef.current = false;
+        }
+      };
+
+      // 3. Branch by Role: Caller creates Offer & updates pre-ring doc; Receiver answers Offer
       const latestMeta = callMetaRef.current;
       const participantsList = latestMeta.participantsKey
         ? latestMeta.participantsKey.split(',').filter(Boolean)
@@ -1005,6 +1168,10 @@ export function OnlineCallModal({
 
       if (role === 'caller') {
         try {
+          // Ensure pre-ring write completed first so initiateOutgoingCallSession never races with it
+          await preRingPromise;
+          if (cancelled) return;
+
           const offer = await pc.createOffer();
           const enhancedOffer: RTCSessionDescriptionInit = {
             type: offer.type,
@@ -1014,6 +1181,8 @@ export function OnlineCallModal({
 
           if (cancelled) return;
           const finalOffer = pc.localDescription || enhancedOffer;
+          const offerJson = JSON.stringify(finalOffer);
+          lastAppliedOfferSdpRef.current = offerJson;
           const initialCandidates = [...localCandidatesBuffer];
           localCandidatesBuffer.length = 0;
 
@@ -1026,7 +1195,7 @@ export function OnlineCallModal({
               conversationTitle: latestMeta.title,
               participants: participantsList,
               mode,
-              offerSdp: JSON.stringify(finalOffer),
+              offerSdp: offerJson,
               initialCandidates,
             });
           }
@@ -1035,50 +1204,14 @@ export function OnlineCallModal({
           console.warn('Call offer initialization warning:', err);
         }
       } else {
-        // Receiver role: fetch fresh call session from Firestore to ensure all callerCandidates are loaded
         const fetchedSession = await fetchCallSession(callId);
         const sessionDoc = fetchedSession || latestMeta.incomingSession;
         if (sessionDoc?.offerSdp) {
-          try {
-            settingRemoteDescRef.current = true;
-            const offerDesc = JSON.parse(sessionDoc.offerSdp) as RTCSessionDescriptionInit;
-            await pc.setRemoteDescription(new RTCSessionDescription(offerDesc));
-            remoteDescSetRef.current = true;
-            settingRemoteDescRef.current = false;
-
-            await applyRemoteCandidates(sessionDoc.callerCandidates || []);
-            await flushPendingIceCandidates();
-
-            const answer = await pc.createAnswer();
-            const enhancedAnswer: RTCSessionDescriptionInit = {
-              type: answer.type,
-              sdp: enhanceSdpForSmoothMedia(answer.sdp || ''),
-            };
-            await pc.setLocalDescription(enhancedAnswer);
-
-            if (cancelled) return;
-            const finalAnswer = pc.localDescription || enhancedAnswer;
-            const initialCandidates = [...localCandidatesBuffer];
-            localCandidatesBuffer.length = 0;
-
-            await answerIncomingCallSession({
-              callId,
-              receiverId: currentUserId || 'receiver',
-              answerSdp: JSON.stringify(finalAnswer),
-              initialCandidates,
-            });
-            await flushBufferedLocalCandidates();
-            setCallState('connected');
-            syncRemoteTracksToDom();
-          } catch (err) {
-            remoteDescSetRef.current = Boolean(pc.remoteDescription);
-            settingRemoteDescRef.current = false;
-            console.warn('Failed to answer WebRTC offer:', err);
-          }
+          await answerRemoteOfferSdp(sessionDoc.offerSdp, sessionDoc.callerCandidates || []);
         }
       }
 
-      // 4. Subscribe to real-time call session updates in Firestore (including Hybrid Media Relay packets)
+      // 4. Subscribe to real-time call signaling updates in Firestore (/calls/{callId})
       unsubscribeSignaling = subscribeToCallSession(callId, async (session) => {
         if (!session || cancelled) return;
 
@@ -1101,7 +1234,7 @@ export function OnlineCallModal({
           }
           if (
             session.answerSdp &&
-            !remoteDescSetRef.current &&
+            session.answerSdp !== lastAppliedAnswerSdpRef.current &&
             !settingRemoteDescRef.current &&
             pc.signalingState !== 'closed'
           ) {
@@ -1109,6 +1242,7 @@ export function OnlineCallModal({
             try {
               const answerDesc = JSON.parse(session.answerSdp) as RTCSessionDescriptionInit;
               await pc.setRemoteDescription(new RTCSessionDescription(answerDesc));
+              lastAppliedAnswerSdpRef.current = session.answerSdp;
               remoteDescSetRef.current = true;
               settingRemoteDescRef.current = false;
               await flushPendingIceCandidates();
@@ -1123,88 +1257,12 @@ export function OnlineCallModal({
             await flushPendingIceCandidates();
           }
         } else {
-          // If receiver answered an instant pre-ring before caller finished getUserMedia + createOffer,
-          // answer the WebRTC offer as soon as session.offerSdp arrives!
-          if (
-            session.offerSdp &&
-            !remoteDescSetRef.current &&
-            !settingRemoteDescRef.current &&
-            pc.signalingState !== 'closed'
-          ) {
-            settingRemoteDescRef.current = true;
-            try {
-              const offerDesc = JSON.parse(session.offerSdp) as RTCSessionDescriptionInit;
-              await pc.setRemoteDescription(new RTCSessionDescription(offerDesc));
-              remoteDescSetRef.current = true;
-              settingRemoteDescRef.current = false;
-
-              await applyRemoteCandidates(session.callerCandidates || []);
-              await flushPendingIceCandidates();
-
-              const answer = await pc.createAnswer();
-              const enhancedAnswer: RTCSessionDescriptionInit = {
-                type: answer.type,
-                sdp: enhanceSdpForSmoothMedia(answer.sdp || ''),
-              };
-              await pc.setLocalDescription(enhancedAnswer);
-
-              if (!cancelled) {
-                const finalAnswer = pc.localDescription || enhancedAnswer;
-                const initialCandidates = [...localCandidatesBuffer];
-                localCandidatesBuffer.length = 0;
-
-                await answerIncomingCallSession({
-                  callId,
-                  receiverId: currentUserId || 'receiver',
-                  answerSdp: JSON.stringify(finalAnswer),
-                  initialCandidates,
-                });
-                await flushBufferedLocalCandidates();
-                setCallState('connected');
-                syncRemoteTracksToDom();
-              }
-            } catch {
-              remoteDescSetRef.current = Boolean(pc.remoteDescription);
-              settingRemoteDescRef.current = false;
-            }
+          if (session.offerSdp && session.offerSdp !== lastAppliedOfferSdpRef.current) {
+            await answerRemoteOfferSdp(session.offerSdp, session.callerCandidates || []);
           }
           if (session.callerCandidates?.length > 0) {
             await applyRemoteCandidates(session.callerCandidates);
             await flushPendingIceCandidates();
-          }
-        }
-
-        // 5. Consume incoming Hybrid Real-Time Media Relay packets (Guaranteed 2-way voice & video)
-        const incomingVideoFrame =
-          role === 'caller' ? session.calleeVideoFrame : session.callerVideoFrame;
-        const incomingVideoSeq =
-          role === 'caller' ? session.calleeVideoSeq : session.callerVideoSeq;
-        const incomingAudioChunk =
-          role === 'caller' ? session.calleeAudioChunk : session.callerAudioChunk;
-        const incomingAudioSeq =
-          role === 'caller' ? session.calleeAudioSeq : session.callerAudioSeq;
-
-        if (
-          incomingVideoFrame &&
-          incomingVideoFrame.startsWith('data:image/') &&
-          incomingVideoSeq > lastRenderedRemoteVideoSeqRef.current
-        ) {
-          lastRenderedRemoteVideoSeqRef.current = incomingVideoSeq;
-          // Paint directly onto GPU canvas with temporal blending (Zero React re-renders per frame!)
-          drawIncomingRelayFrameToCanvas(incomingVideoFrame);
-        }
-
-        if (
-          incomingAudioSeq > lastPlayedRemoteAudioSeqRef.current &&
-          incomingAudioChunk &&
-          incomingAudioChunk.startsWith('data:audio/') &&
-          callMetaRef.current.isSpeakerOn
-        ) {
-          lastPlayedRemoteAudioSeqRef.current = incomingAudioSeq;
-          // Play via Web Audio API Jitter Buffer whenever native WebRTC inbound RTP audio is not verified active
-          if (!webrtcInboundAudioActiveRef.current) {
-            setIsRelayActive(true);
-            playRelayAudioChunk(incomingAudioChunk);
           }
         }
       });
@@ -1216,6 +1274,9 @@ export function OnlineCallModal({
       cancelled = true;
       if (unsubscribeSignaling) {
         unsubscribeSignaling();
+      }
+      if (unsubscribeRemoteRelay) {
+        unsubscribeRemoteRelay();
       }
       stopAllStreams();
     };
@@ -1233,18 +1294,53 @@ export function OnlineCallModal({
     drawIncomingRelayFrameToCanvas,
   ]);
 
-  // 6. Outgoing Hybrid Real-Time Media Relay Engine (Streams compressed camera frames & full-duplex voice audio chunks when connected)
+  // 6. Outgoing Hybrid Real-Time Media Relay Engine + Real-Time WebRTC Video Liveness Watchdog
   React.useEffect(() => {
     if (!open || callState !== 'connected') return;
 
     let active = true;
     const callId = activeCallIdRef.current || buildCallDocId(conversationId);
     const canvas = document.createElement('canvas');
-    canvas.width = 220;
-    canvas.height = 290;
-    const ctx = canvas.getContext('2d');
+    canvas.width = 160;
+    canvas.height = 212;
+    const ctx = canvas.getContext('2d', { alpha: false });
 
-    // Start low-bitrate gapless voice chunk recorder on a cloned audio track so WebRTC mic track is untouched
+    const getActiveParticipants = (): string[] => {
+      const key = callMetaRef.current.participantsKey;
+      return key ? key.split(',').filter(Boolean) : currentUserId ? [currentUserId] : [];
+    };
+
+    const flushAudioChunkPacket = (audioDataUrl: string) => {
+      if (!active || !audioDataUrl.startsWith('data:audio/')) return;
+      const now = Date.now();
+      // 950ms in-flight watchdog prevents a slow 4G packet from ever blocking the audio queue
+      if (isAudioPushInFlightRef.current && now - audioPushStartedAtRef.current < 950) {
+        pendingAudioChunkDataRef.current = audioDataUrl;
+        return;
+      }
+
+      isAudioPushInFlightRef.current = true;
+      audioPushStartedAtRef.current = now;
+      localAudioSeqRef.current += 1;
+
+      void pushCallAudioRelayChunk({
+        callId,
+        role,
+        audioChunk: audioDataUrl,
+        audioSeq: localAudioSeqRef.current,
+        senderId: currentUserId,
+        participants: getActiveParticipants(),
+        mode,
+      }).finally(() => {
+        isAudioPushInFlightRef.current = false;
+        const bufferedNext = pendingAudioChunkDataRef.current;
+        if (bufferedNext && active) {
+          pendingAudioChunkDataRef.current = null;
+          flushAudioChunkPacket(bufferedNext);
+        }
+      });
+    };
+
     const rawAudioTrack = localStreamRef.current?.getAudioTracks()[0];
     let sliceTimeoutId: number | null = null;
     let retryMuteTimeoutId: number | null = null;
@@ -1266,10 +1362,15 @@ export function OnlineCallModal({
         const startNextVoiceSlice = () => {
           if (!active || !relayAudioStreamRef.current) return;
 
-          // Always transmit outgoing voice relay chunks when mic is unmuted so the remote peer
-          // receives our voice even if one-way NAT or mobile autoplay blocks their WebRTC RTP stream
-          if (callMetaRef.current.isMicMuted) {
-            retryMuteTimeoutId = window.setTimeout(startNextVoiceSlice, 350);
+          // Skip recording when mic is muted or when BOTH inbound and outbound WebRTC audio RTP have been verified flowing
+          const pc = peerConnectionRef.current;
+          const isWebRtcConnected =
+            pc && (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed');
+          if (
+            callMetaRef.current.isMicMuted ||
+            (isWebRtcConnected && webrtcBidirectionalAudioHealthyRef.current)
+          ) {
+            retryMuteTimeoutId = window.setTimeout(startNextVoiceSlice, 400);
             return;
           }
 
@@ -1277,7 +1378,7 @@ export function OnlineCallModal({
             const rec = supportedMime
               ? new MediaRecorder(relayAudioStreamRef.current, {
                   mimeType: supportedMime,
-                  audioBitsPerSecond: 16000,
+                  audioBitsPerSecond: 14000,
                 })
               : new MediaRecorder(relayAudioStreamRef.current);
             relayMediaRecorderRef.current = rec;
@@ -1288,36 +1389,18 @@ export function OnlineCallModal({
               }
             };
             rec.onstop = () => {
-              // Immediately launch the next recording slice for zero-gap voice capture
               if (active) {
                 startNextVoiceSlice();
               }
               if (!active || chunks.length === 0 || callMetaRef.current.isMicMuted) return;
-              if (isAudioPushInFlightRef.current) return;
 
               const blob = new Blob(chunks, { type: rec.mimeType || 'audio/webm' });
-              if (blob.size < 80 || blob.size > 42000) return;
+              if (blob.size < 60 || blob.size > 38000) return;
 
               const reader = new FileReader();
               reader.onloadend = () => {
-                if (
-                  !active ||
-                  typeof reader.result !== 'string' ||
-                  !reader.result.startsWith('data:audio/') ||
-                  isAudioPushInFlightRef.current
-                ) {
-                  return;
-                }
-                isAudioPushInFlightRef.current = true;
-                localAudioSeqRef.current += 1;
-                void pushCallAudioRelayChunk({
-                  callId,
-                  role,
-                  audioChunk: reader.result,
-                  audioSeq: localAudioSeqRef.current,
-                }).finally(() => {
-                  isAudioPushInFlightRef.current = false;
-                });
+                if (!active || typeof reader.result !== 'string') return;
+                flushAudioChunkPacket(reader.result);
               };
               reader.readAsDataURL(blob);
             };
@@ -1330,9 +1413,9 @@ export function OnlineCallModal({
               } catch {
                 if (active) startNextVoiceSlice();
               }
-            }, 760);
+            }, 520);
           } catch {
-            retryMuteTimeoutId = window.setTimeout(startNextVoiceSlice, 600);
+            retryMuteTimeoutId = window.setTimeout(startNextVoiceSlice, 520);
           }
         };
 
@@ -1342,12 +1425,12 @@ export function OnlineCallModal({
       }
     }
 
-    // Verify real WebRTC inbound audio RTP bytes + monitor live Network Quality & Adaptive Bitrate every 900ms
+    // Verify real WebRTC bidirectional audio & video RTP liveness every 800ms
+    // Eliminates the "1 Frame Held For 10 Seconds" bug by keeping the live relay active until BOTH inbound and outbound RTP are confirmed flowing!
     const statsCheckInterval = window.setInterval(async () => {
       if (!active) return;
       const pc = peerConnectionRef.current;
 
-      // Read browser Network Information API hint if available
       const navConn =
         typeof navigator !== 'undefined'
           ? (
@@ -1362,12 +1445,55 @@ export function OnlineCallModal({
         effectiveType === 'slow-2g' ||
         effectiveType === '2g' ||
         effectiveType === '3g' ||
-        (typeof navConn?.downlink === 'number' && navConn.downlink > 0 && navConn.downlink < 1.1);
+        (typeof navConn?.downlink === 'number' && navConn.downlink > 0 && navConn.downlink < 1.2);
 
       if (!pc || (pc.iceConnectionState !== 'connected' && pc.iceConnectionState !== 'completed')) {
         webrtcInboundAudioActiveRef.current = false;
+        webrtcBidirectionalAudioHealthyRef.current = false;
+        webrtcBidirectionalVideoHealthyRef.current = false;
+        bidirectionalAudioStreakRef.current = 0;
+        bidirectionalVideoStreakRef.current = 0;
+        if (webrtcInboundVideoActiveRef.current) {
+          webrtcInboundVideoActiveRef.current = false;
+          setHasRemoteVideo(false);
+        }
+        setIsRelayActive(true);
+
+        // Periodic 4G ICE Auto-Recovery when PeerConnection is stuck in failed/disconnected on caller
+        const nowMs = Date.now();
+        if (
+          pc &&
+          role === 'caller' &&
+          (pc.iceConnectionState === 'failed' ||
+            pc.iceConnectionState === 'disconnected' ||
+            pc.connectionState === 'failed') &&
+          pc.signalingState === 'stable' &&
+          nowMs - lastIceRestartAtMsRef.current > 4800
+        ) {
+          lastIceRestartAtMsRef.current = nowMs;
+          try {
+            const restartOffer = await pc.createOffer({ iceRestart: true });
+            const enhancedOffer: RTCSessionDescriptionInit = {
+              type: restartOffer.type,
+              sdp: enhanceSdpForSmoothMedia(restartOffer.sdp || ''),
+            };
+            await pc.setLocalDescription(enhancedOffer);
+            const finalOffer = pc.localDescription || enhancedOffer;
+            const offerJson = JSON.stringify(finalOffer);
+            lastAppliedOfferSdpRef.current = offerJson;
+            lastAppliedAnswerSdpRef.current = '';
+            remoteDescSetRef.current = false;
+            void publishIceRestartOffer({
+              callId,
+              offerSdp: offerJson,
+            });
+          } catch {
+            // Non-fatal auto-recovery attempt
+          }
+        }
+
         const fallbackQuality: 'excellent' | 'good' | 'low' =
-          isSlowRadio || (navRtt !== null && navRtt > 280) ? 'low' : 'good';
+          isSlowRadio || (navRtt !== null && navRtt > 240) ? 'low' : 'good';
         networkQualityRef.current = fallbackQuality;
         setNetworkQuality(fallbackQuality);
         if (navRtt !== null) setNetworkRttMs(navRtt);
@@ -1377,6 +1503,10 @@ export function OnlineCallModal({
       try {
         const stats = await pc.getStats();
         let currentAudioBytes = 0;
+        let currentOutboundAudioBytes = 0;
+        let currentVideoFramesDecoded = 0;
+        let currentVideoFramesSent = 0;
+        let hasSucceededCandidatePair = false;
         let measuredRttMs: number | null = navRtt;
         let totalPacketsReceived = 0;
         let totalPacketsLost = 0;
@@ -1389,6 +1519,30 @@ export function OnlineCallModal({
           ) {
             currentAudioBytes += report.bytesReceived;
           }
+          if (
+            report.type === 'outbound-rtp' &&
+            (report.kind === 'audio' || report.mediaType === 'audio') &&
+            typeof report.bytesSent === 'number'
+          ) {
+            currentOutboundAudioBytes += report.bytesSent;
+          }
+          if (
+            report.type === 'inbound-rtp' &&
+            (report.kind === 'video' || report.mediaType === 'video') &&
+            typeof report.framesDecoded === 'number'
+          ) {
+            currentVideoFramesDecoded += report.framesDecoded;
+          }
+          if (
+            report.type === 'outbound-rtp' &&
+            (report.kind === 'video' || report.mediaType === 'video')
+          ) {
+            if (typeof report.framesSent === 'number') {
+              currentVideoFramesSent += report.framesSent;
+            } else if (typeof report.packetsSent === 'number') {
+              currentVideoFramesSent += report.packetsSent;
+            }
+          }
           if (report.type === 'inbound-rtp') {
             if (typeof report.packetsReceived === 'number') {
               totalPacketsReceived += report.packetsReceived;
@@ -1399,23 +1553,66 @@ export function OnlineCallModal({
           }
           if (
             report.type === 'candidate-pair' &&
-            (report.state === 'succeeded' || report.nominated) &&
-            typeof report.currentRoundTripTime === 'number'
+            (report.state === 'succeeded' || report.nominated)
           ) {
-            measuredRttMs = Math.round(report.currentRoundTripTime * 1000);
+            hasSucceededCandidatePair = true;
+            if (typeof report.currentRoundTripTime === 'number') {
+              measuredRttMs = Math.round(report.currentRoundTripTime * 1000);
+            }
           }
         });
 
-        const delta = currentAudioBytes - lastInboundAudioBytesRef.current;
+        const nowMs = Date.now();
+        const audioDelta = currentAudioBytes - lastInboundAudioBytesRef.current;
+        const outboundAudioDelta = currentOutboundAudioBytes - lastOutboundAudioBytesRef.current;
         lastInboundAudioBytesRef.current = currentAudioBytes;
+        lastOutboundAudioBytesRef.current = currentOutboundAudioBytes;
+
         const domAudioPlaying = Boolean(
           remoteAudioRef.current &&
             !remoteAudioRef.current.paused &&
             remoteAudioRef.current.currentTime > 0
         );
-        webrtcInboundAudioActiveRef.current = delta > 450 && domAudioPlaying;
+        const inboundAudioFlowing = audioDelta > 350 && domAudioPlaying;
+        webrtcInboundAudioActiveRef.current = inboundAudioFlowing;
 
-        // Compute interval packet loss percentage
+        if (inboundAudioFlowing && outboundAudioDelta > 350 && hasSucceededCandidatePair) {
+          bidirectionalAudioStreakRef.current = Math.min(10, bidirectionalAudioStreakRef.current + 1);
+        } else {
+          bidirectionalAudioStreakRef.current = 0;
+        }
+        webrtcBidirectionalAudioHealthyRef.current = bidirectionalAudioStreakRef.current >= 3;
+
+        // Check if native WebRTC video frames are actively decoding AND sending
+        const videoFramesDelta = currentVideoFramesDecoded - lastDecodedVideoFramesRef.current;
+        const videoSentDelta = currentVideoFramesSent - lastSentVideoFramesRef.current;
+        lastDecodedVideoFramesRef.current = currentVideoFramesDecoded;
+        lastSentVideoFramesRef.current = currentVideoFramesSent;
+
+        if (videoFramesDelta > 0) {
+          lastVideoAdvanceAtMsRef.current = nowMs;
+          if (!webrtcInboundVideoActiveRef.current) {
+            webrtcInboundVideoActiveRef.current = true;
+            setHasRemoteVideo(true);
+            setIsRelayActive(false);
+          }
+        } else if (
+          webrtcInboundVideoActiveRef.current &&
+          nowMs - lastVideoAdvanceAtMsRef.current > 1500
+        ) {
+          // Native WebRTC video stalled for >1.5s on low network: immediately switch to live Hybrid Relay Canvas!
+          webrtcInboundVideoActiveRef.current = false;
+          setHasRemoteVideo(false);
+          setIsRelayActive(true);
+        }
+
+        if (videoFramesDelta > 0 && videoSentDelta > 0 && hasSucceededCandidatePair) {
+          bidirectionalVideoStreakRef.current = Math.min(10, bidirectionalVideoStreakRef.current + 1);
+        } else {
+          bidirectionalVideoStreakRef.current = 0;
+        }
+        webrtcBidirectionalVideoHealthyRef.current = bidirectionalVideoStreakRef.current >= 3;
+
         const rxDelta = Math.max(0, totalPacketsReceived - lastPacketsReceivedRef.current);
         const lostDelta = Math.max(0, totalPacketsLost - lastPacketsLostRef.current);
         lastPacketsReceivedRef.current = totalPacketsReceived;
@@ -1430,13 +1627,13 @@ export function OnlineCallModal({
         let nextQuality: 'excellent' | 'good' | 'low' = 'excellent';
         if (
           isSlowRadio ||
-          lossPct >= 5 ||
-          (measuredRttMs !== null && measuredRttMs > 260)
+          lossPct >= 4 ||
+          (measuredRttMs !== null && measuredRttMs > 240)
         ) {
           nextQuality = 'low';
         } else if (
           lossPct >= 2 ||
-          (measuredRttMs !== null && measuredRttMs > 140)
+          (measuredRttMs !== null && measuredRttMs > 130)
         ) {
           nextQuality = 'good';
         }
@@ -1445,7 +1642,6 @@ export function OnlineCallModal({
           networkQualityRef.current = nextQuality;
           setNetworkQuality(nextQuality);
 
-          // Dynamically tune WebRTC Video RTCRtpSender parameters to eliminate freeze/jitter on low bandwidth
           const videoSender = pc.getSenders().find((s) => s.track?.kind === 'video');
           if (videoSender && typeof videoSender.getParameters === 'function') {
             try {
@@ -1454,39 +1650,49 @@ export function OnlineCallModal({
                 params.encodings = [{}];
               }
               if (nextQuality === 'low') {
-                params.encodings[0].maxBitrate = 180_000;
+                params.encodings[0].maxBitrate = 140_000;
                 params.encodings[0].scaleResolutionDownBy = 2.0;
-                params.encodings[0].maxFramerate = 18;
+                params.encodings[0].maxFramerate = 16;
               } else if (nextQuality === 'good') {
-                params.encodings[0].maxBitrate = 480_000;
-                params.encodings[0].scaleResolutionDownBy = 1.25;
-                params.encodings[0].maxFramerate = 24;
+                params.encodings[0].maxBitrate = 340_000;
+                params.encodings[0].scaleResolutionDownBy = 1.35;
+                params.encodings[0].maxFramerate = 22;
               } else {
-                params.encodings[0].maxBitrate = 950_000;
+                params.encodings[0].maxBitrate = 680_000;
                 params.encodings[0].scaleResolutionDownBy = 1.0;
-                params.encodings[0].maxFramerate = 30;
+                params.encodings[0].maxFramerate = 28;
               }
               void videoSender.setParameters(params).catch(() => {});
             } catch {
-              // Ignore if browser restricts RTCRtpSendParameters mutation
+              // Ignore
             }
           }
         }
       } catch {
         webrtcInboundAudioActiveRef.current = false;
+        webrtcBidirectionalAudioHealthyRef.current = false;
+        webrtcBidirectionalVideoHealthyRef.current = false;
       }
-    }, 900);
+    }, 800);
 
-    // Backpressure-controlled adaptive video frame loop (scales down resolution & quality on Low Network)
+    // Watchdog-protected adaptive WebP/JPEG video frame relay loop (never gets stuck or holds 1 frame for 10s)
     const videoRelayInterval = window.setInterval(() => {
-      if (!active || isVideoPushInFlightRef.current) return;
+      if (!active) return;
+
+      const now = Date.now();
+      // 680ms in-flight watchdog: if a previous frame push is still waiting on a slow 4G packet, release lock
+      if (isVideoPushInFlightRef.current && now - videoPushStartedAtRef.current < 680) {
+        return;
+      }
 
       const pc = peerConnectionRef.current;
       const iceState = pc?.iceConnectionState || 'new';
-      const isDirectWebRtcHealthy =
-        (iceState === 'connected' || iceState === 'completed') && hasRemoteVideo;
+      // Only pause outgoing relay frames when BOTH inbound & outbound WebRTC video RTP have been verified healthy for 3 consecutive checks!
+      const isDirectWebRtcVideoHealthy =
+        (iceState === 'connected' || iceState === 'completed') &&
+        webrtcBidirectionalVideoHealthyRef.current;
 
-      if (isDirectWebRtcHealthy) {
+      if (isDirectWebRtcVideoHealthy) {
         return;
       }
 
@@ -1502,9 +1708,9 @@ export function OnlineCallModal({
       ) {
         try {
           const isLowNet = networkQualityRef.current === 'low';
-          const targetW = isLowNet ? 160 : 228;
-          const targetH = isLowNet ? 210 : 300;
-          const jpegQuality = isLowNet ? 0.28 : 0.4;
+          const targetW = isLowNet ? 136 : 184;
+          const targetH = isLowNet ? 180 : 244;
+          const compressQuality = isLowNet ? 0.28 : 0.38;
 
           if (canvas.width !== targetW || canvas.height !== targetH) {
             canvas.width = targetW;
@@ -1512,7 +1718,6 @@ export function OnlineCallModal({
           }
 
           ctx.drawImage(vidEl, 0, 0, canvas.width, canvas.height);
-          // Composite active AR Face Filter onto outgoing video relay frames so the remote peer sees it live
           const currentFilter = activeFaceFilterRef.current;
           if (currentFilter !== 'none' && !meta.isScreenSharing && faceTrackerRef.current) {
             const nowMs = performance.now();
@@ -1526,15 +1731,25 @@ export function OnlineCallModal({
               nowMs
             );
           }
-          const frameDataUrl = canvas.toDataURL('image/jpeg', jpegQuality);
+
+          // Hardware WebP encoding is ~45% smaller than JPEG on Chrome/Android, falling back to JPEG if unsupported
+          let frameDataUrl = canvas.toDataURL('image/webp', compressQuality);
+          if (!frameDataUrl.startsWith('data:image/webp')) {
+            frameDataUrl = canvas.toDataURL('image/jpeg', compressQuality);
+          }
+
           if (frameDataUrl && frameDataUrl.startsWith('data:image/')) {
             isVideoPushInFlightRef.current = true;
+            videoPushStartedAtRef.current = now;
             localVideoSeqRef.current += 1;
             void pushCallVideoRelayFrame({
               callId,
               role,
               videoFrame: frameDataUrl,
               videoSeq: localVideoSeqRef.current,
+              senderId: currentUserId,
+              participants: getActiveParticipants(),
+              mode,
             }).finally(() => {
               isVideoPushInFlightRef.current = false;
             });
@@ -1543,7 +1758,7 @@ export function OnlineCallModal({
           isVideoPushInFlightRef.current = false;
         }
       }
-    }, 310);
+    }, 220);
 
     return () => {
       active = false;
@@ -1570,7 +1785,7 @@ export function OnlineCallModal({
         relayAudioStreamRef.current = null;
       }
     };
-  }, [open, callState, conversationId, role, hasRemoteVideo, streamRevision]);
+  }, [open, callState, conversationId, currentUserId, mode, role, streamRevision]);
 
   // Keep media elements bound and playing whenever stream/layout state changes
   React.useEffect(() => {
@@ -1866,14 +2081,13 @@ export function OnlineCallModal({
             onLoadedMetadata={(e) => {
               e.currentTarget.play().catch(() => {});
             }}
-            onLoadedData={(e) => {
-              if (e.currentTarget.videoWidth > 0) {
-                setHasRemoteVideo(true);
-              }
-            }}
-            onPlaying={(e) => {
-              if (e.currentTarget.videoWidth > 0) {
-                setHasRemoteVideo(true);
+            onTimeUpdate={(e) => {
+              if (e.currentTarget.videoWidth > 0 && e.currentTarget.currentTime > 0) {
+                lastVideoAdvanceAtMsRef.current = Date.now();
+                if (!webrtcInboundVideoActiveRef.current) {
+                  webrtcInboundVideoActiveRef.current = true;
+                  setHasRemoteVideo(true);
+                }
               }
             }}
             className={`h-full w-full object-cover transform-gpu will-change-transform ${
@@ -2072,6 +2286,11 @@ export function OnlineCallModal({
           localVideoRef={localVideoRef}
           remoteVideoRef={remoteVideoRef}
           remoteAudioRef={remoteAudioRef}
+          remoteRelayCanvasRef={remoteRelayCanvasRef}
+          relayAudioRxSeqRef={lastPlayedRemoteAudioSeqRef}
+          relayAudioTxSeqRef={localAudioSeqRef}
+          relayVideoRxSeqRef={lastRenderedRemoteVideoSeqRef}
+          relayVideoTxSeqRef={localVideoSeqRef}
           onForcePlayMedia={() => {
             ensurePlaybackAudioContext();
             const activeLocalStream = screenStreamRef.current || localStreamRef.current;

@@ -23,6 +23,7 @@ import { toIsoString as tsToIso } from '@/lib/services/user-service';
 import {
   uploadAttachmentToStorage,
   cleanupOrphanedStorageFile,
+  getCachedSignedAttachmentUrl,
   getSignedAttachmentUrl,
 } from '@/lib/services/attachment-service';
 import type {
@@ -589,24 +590,106 @@ export function subscribeActiveStories(
         })
         .filter((item) => !Number.isNaN(item.expiresMs) && item.expiresMs > nowMs);
 
-      // Hydrate R2 signed URLs (or inline fallback) for photo & video stories, view counts for own stories, and view receipts once per session
+      const buildStoryGroups = (items: StoryItem[]): StoryGroup[] => {
+        const byAuthor = new Map<string, StoryGroup>();
+        items.forEach((story) => {
+          const existing = byAuthor.get(story.author_id);
+          if (!existing) {
+            byAuthor.set(story.author_id, {
+              author_id: story.author_id,
+              author_name: story.author_name,
+              author_username: story.author_username,
+              author_avatar_url: story.author_avatar_url,
+              stories: [story],
+              has_unseen: !story.has_viewed,
+              latest_at: story.created_at,
+              total_views: story.view_count ?? 0,
+            });
+          } else {
+            existing.stories.push(story);
+            if (!story.has_viewed) existing.has_unseen = true;
+            existing.total_views = (existing.total_views || 0) + (story.view_count ?? 0);
+            if (
+              new Date(story.created_at).getTime() > new Date(existing.latest_at).getTime()
+            ) {
+              existing.latest_at = story.created_at;
+            }
+          }
+        });
+
+        const groups = Array.from(byAuthor.values()).map((group) => ({
+          ...group,
+          stories: [...group.stories].sort(
+            (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+          ),
+        }));
+
+        groups.sort((a, b) => {
+          if (a.author_id === currentUserId) return -1;
+          if (b.author_id === currentUserId) return 1;
+          if (a.has_unseen !== b.has_unseen) return a.has_unseen ? -1 : 1;
+          return new Date(b.latest_at).getTime() - new Date(a.latest_at).getTime();
+        });
+
+        return groups;
+      };
+
+      // Emit instant 0ms story groups using inline_data or cached R2 signed URLs
+      const initialItems: StoryItem[] = rawItems.map((item) => ({
+        id: item.id,
+        author_id: item.author_id,
+        author_name: item.author_name,
+        author_username: item.author_username,
+        author_avatar_url: item.author_avatar_url,
+        media_type: item.media_type,
+        text_content: item.text_content,
+        background_style: item.background_style,
+        storage_path: item.storage_path,
+        inline_data: item.inline_data,
+        duration_seconds: item.duration_seconds,
+        view_count: undefined,
+        signed_url:
+          item.inline_data ||
+          (item.storage_path ? getCachedSignedAttachmentUrl(item.storage_path) : null),
+        created_at: item.created_at,
+        expires_at: item.expires_at,
+        has_viewed: item.has_viewed,
+      }));
+
+      onData(buildStoryGroups(initialItems));
+
+      // Background hydration for uncached R2 URLs, own viewer counts, and first-time view receipt checks
+      const needsBackgroundHydration = initialItems.some(
+        (item) =>
+          (!item.signed_url &&
+            (item.media_type === 'image' || item.media_type === 'video') &&
+            Boolean(item.storage_path)) ||
+          item.author_id === currentUserId ||
+          (!item.has_viewed && !checkedReceiptCache.has(item.id))
+      );
+
+      if (!needsBackgroundHydration) return;
+
+      let anyHydratedChange = false;
       const hydratedItems: StoryItem[] = await Promise.all(
-        rawItems.map(async (item) => {
-          let signedUrl: string | null = item.inline_data || null;
+        initialItems.map(async (item) => {
+          let signedUrl: string | null = item.signed_url || null;
           if (
             !signedUrl &&
             (item.media_type === 'image' || item.media_type === 'video') &&
             item.storage_path
           ) {
             signedUrl = await getSignedAttachmentUrl(item.storage_path);
+            if (signedUrl) anyHydratedChange = true;
           }
 
-          let viewCount: number | undefined = undefined;
+          let viewCount: number | undefined = item.view_count;
           let hasViewed = item.has_viewed;
 
           if (item.author_id === currentUserId) {
             const ownViewers = await fetchStoryViewers(item.id, currentUserId);
             viewCount = ownViewers.length;
+            anyHydratedChange = true;
           } else if (!hasViewed && !checkedReceiptCache.has(item.id)) {
             try {
               const viewSnap = await getDoc(
@@ -616,6 +699,7 @@ export function subscribeActiveStories(
               checkedReceiptCache.set(item.id, exists);
               if (exists) {
                 hasViewed = true;
+                anyHydratedChange = true;
                 saveLocallyViewedId(item.id);
               }
             } catch {
@@ -624,69 +708,17 @@ export function subscribeActiveStories(
           }
 
           return {
-            id: item.id,
-            author_id: item.author_id,
-            author_name: item.author_name,
-            author_username: item.author_username,
-            author_avatar_url: item.author_avatar_url,
-            media_type: item.media_type,
-            text_content: item.text_content,
-            background_style: item.background_style,
-            storage_path: item.storage_path,
-            inline_data: item.inline_data,
-            duration_seconds: item.duration_seconds,
+            ...item,
             view_count: viewCount,
             signed_url: signedUrl,
-            created_at: item.created_at,
-            expires_at: item.expires_at,
             has_viewed: hasViewed,
           };
         })
       );
 
-      // Group stories by author chronologically
-      const byAuthor = new Map<string, StoryGroup>();
-      hydratedItems.forEach((story) => {
-        const existing = byAuthor.get(story.author_id);
-        if (!existing) {
-          byAuthor.set(story.author_id, {
-            author_id: story.author_id,
-            author_name: story.author_name,
-            author_username: story.author_username,
-            author_avatar_url: story.author_avatar_url,
-            stories: [story],
-            has_unseen: !story.has_viewed,
-            latest_at: story.created_at,
-            total_views: story.view_count ?? 0,
-          });
-        } else {
-          existing.stories.push(story);
-          if (!story.has_viewed) existing.has_unseen = true;
-          existing.total_views = (existing.total_views || 0) + (story.view_count ?? 0);
-          if (
-            new Date(story.created_at).getTime() > new Date(existing.latest_at).getTime()
-          ) {
-            existing.latest_at = story.created_at;
-          }
-        }
-      });
-
-      const groups = Array.from(byAuthor.values()).map((group) => ({
-        ...group,
-        stories: [...group.stories].sort(
-          (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
-        ),
-      }));
-
-      // Sort: current user first, then unseen contacts, then newest story first
-      groups.sort((a, b) => {
-        if (a.author_id === currentUserId) return -1;
-        if (b.author_id === currentUserId) return 1;
-        if (a.has_unseen !== b.has_unseen) return a.has_unseen ? -1 : 1;
-        return new Date(b.latest_at).getTime() - new Date(a.latest_at).getTime();
-      });
-
-      onData(groups);
+      if (anyHydratedChange) {
+        onData(buildStoryGroups(hydratedItems));
+      }
     },
     (err) => {
       try {

@@ -31,9 +31,10 @@ import {
   OnlineCallModal,
   type OnlineCallMode,
 } from '@/components/chat/call/online-call-modal';
+import { ContactProfileModal } from '@/components/profile/contact-profile-modal';
 import { unlockCallAudioOutput } from '@/lib/services/call-service';
 import type { ConversationSummary, ExtendedMessage } from '@/types/chat.types';
-import type { DisappearingTimerSeconds } from '@/types/database.types';
+import type { DisappearingTimerSeconds, UserProfile } from '@/types/database.types';
 import {
   Lock,
   ArrowLeft,
@@ -145,6 +146,7 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
   const [isExportModalOpen, setIsExportModalOpen] = React.useState(false);
   const [forwardingMessage, setForwardingMessage] = React.useState<ExtendedMessage | null>(null);
   const [activeCallMode, setActiveCallMode] = React.useState<OnlineCallMode | null>(null);
+  const [inspectedProfile, setInspectedProfile] = React.useState<UserProfile | null>(null);
   const [showScrollBottom, setShowScrollBottom] = React.useState(false);
   const [showDetailsPanel, setShowDetailsPanel] = React.useState(true);
   const [mobileDetailsOpen, setMobileDetailsOpen] = React.useState(false);
@@ -695,7 +697,22 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
               </button>
             )}
 
-            <div className="rounded-full p-[0.125rem] bg-[#242235] shadow-xs shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                if (!isGroup && otherUser) {
+                  setInspectedProfile(otherUser);
+                } else {
+                  handleToggleDetails();
+                }
+              }}
+              title={
+                !isGroup
+                  ? `View ${displayName}'s profile & full-screen DP`
+                  : 'View group details'
+              }
+              className="rounded-full p-[0.125rem] bg-[#242235] shadow-xs shrink-0 transition-transform hover:scale-105 active:scale-95 cursor-pointer focus:outline-none"
+            >
               {isGroup && !conversation.avatar_url ? (
                 <div className="flex h-[2.375rem] w-[2.375rem] sm:h-[2.5rem] sm:w-[2.5rem] items-center justify-center rounded-full bg-gradient-to-br from-[#6D5CE7] to-[#A78BFA] text-white">
                   <Users className="h-[1rem] w-[1rem]" />
@@ -708,11 +725,26 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
                   status={!isGroup ? status : null}
                 />
               )}
-            </div>
+            </button>
 
-            <div className="flex-1 min-w-0 text-left overflow-hidden">
+            <button
+              type="button"
+              onClick={() => {
+                if (!isGroup && otherUser) {
+                  setInspectedProfile(otherUser);
+                } else {
+                  handleToggleDetails();
+                }
+              }}
+              className="flex-1 min-w-0 text-left overflow-hidden cursor-pointer group/hdr focus:outline-none"
+              title={
+                !isGroup
+                  ? `View ${displayName}'s profile & last seen`
+                  : 'View group members'
+              }
+            >
               <div className="flex items-center gap-[0.375rem] min-w-0">
-                <h2 className="text-[0.90625rem] font-bold tracking-tight text-[#1D1B2B] dark:text-white truncate">
+                <h2 className="text-[0.90625rem] font-bold tracking-tight text-[#1D1B2B] group-hover/hdr:text-[#6D5CE7] dark:text-white dark:group-hover/hdr:text-[#D9F99D] truncate transition-colors">
                   {displayName}
                 </h2>
                 {conversation.is_pinned && (
@@ -792,7 +824,7 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
                   </>
                 )}
               </div>
-            </div>
+            </button>
           </div>
 
           {/* Right Dark Circular Action Buttons */}
@@ -1372,6 +1404,7 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
                         onDeleteForMe={handleDeleteMessageForMe}
                         onToggleReaction={handleToggleMessageReaction}
                         onJumpToMessage={handleJumpToMessage}
+                        onInspectProfile={setInspectedProfile}
                         searchHighlight={isSearchOpen ? trimmedSearchQuery : undefined}
                         isActiveSearchMatch={Boolean(
                           activeSearchMatchId && activeSearchMatchId === msg.id
@@ -1526,6 +1559,7 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
             onAddGroupMembers={onAddGroupMembers}
             onRemoveGroupMember={onRemoveGroupMember}
             onLeaveGroup={onLeaveGroup}
+            onInspectProfile={setInspectedProfile}
           />
         </div>
       )}
@@ -1561,11 +1595,37 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
                 if (ok) setMobileDetailsOpen(false);
                 return Boolean(ok);
               }}
+              onInspectProfile={(p) => {
+                setMobileDetailsOpen(false);
+                setInspectedProfile(p);
+              }}
               onClose={() => setMobileDetailsOpen(false)}
             />
           </div>
         </div>
       )}
+
+      <ContactProfileModal
+        open={inspectedProfile !== null}
+        profile={inspectedProfile}
+        onClose={() => setInspectedProfile(null)}
+        onStartVoiceCall={
+          !isGroup
+            ? () => {
+                unlockCallAudioOutput();
+                setActiveCallMode('audio');
+              }
+            : undefined
+        }
+        onStartVideoCall={
+          !isGroup
+            ? () => {
+                unlockCallAudioOutput();
+                setActiveCallMode('video');
+              }
+            : undefined
+        }
+      />
 
       <ChatThemePickerModal
         open={isThemePickerOpen}
