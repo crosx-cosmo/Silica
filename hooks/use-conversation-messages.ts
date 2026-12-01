@@ -30,6 +30,7 @@ import { resolveAttachmentsSignedUrls } from '@/lib/services/attachment-service'
 import {
   getLocalReadReceiptsPreference,
 } from '@/lib/services/user-service';
+import { touchUserPresenceActivity } from '@/lib/services/presence-service';
 import type {
   ExtendedMessage,
   MessageReactionGroup,
@@ -862,6 +863,7 @@ export function useConversationMessages({
 
   const notifyTyping = React.useCallback(() => {
     if (!conversationId || !currentUserId) return;
+    touchUserPresenceActivity(currentUserId);
     const now = Date.now();
     if (!isLocallyTypingRef.current || now - lastTypingSentAtRef.current >= 2000) {
       isLocallyTypingRef.current = true;
@@ -989,6 +991,34 @@ export function useConversationMessages({
       };
 
       setOptimisticMessages((prev) => [...prev, optimisticEntry]);
+      touchUserPresenceActivity(currentUserId);
+
+      if (typeof window !== 'undefined') {
+        const snippetText =
+          trimmed ||
+          (resolvedType === 'image'
+            ? '📷 Photo'
+            : resolvedType === 'video'
+            ? '🎬 Video'
+            : resolvedType === 'audio'
+            ? '🎙️ Voice message'
+            : '📎 Attachment');
+        window.dispatchEvent(
+          new CustomEvent('silica:conversation-snippet-update', {
+            detail: {
+              conversationId,
+              lastMessage: {
+                id: tempId,
+                content: snippetText,
+                created_at: nowIso,
+                sender_id: currentUserId,
+                message_type: resolvedType,
+                is_read: false,
+              },
+            },
+          })
+        );
+      }
 
       const result = await serviceSendMessage({
         conversationId,
@@ -1067,6 +1097,28 @@ export function useConversationMessages({
         };
       });
       setEditingMessageId(null);
+      touchUserPresenceActivity(currentUserId);
+
+      if (typeof window !== 'undefined') {
+        const latestMsg = allMessagesRef.current[allMessagesRef.current.length - 1];
+        if (!latestMsg || latestMsg.id === messageId) {
+          window.dispatchEvent(
+            new CustomEvent('silica:conversation-snippet-update', {
+              detail: {
+                conversationId: activeConvId,
+                lastMessage: {
+                  id: messageId,
+                  content: trimmed,
+                  created_at: nowIso,
+                  sender_id: currentUserId,
+                  message_type: 'text',
+                  is_read: false,
+                },
+              },
+            })
+          );
+        }
+      }
 
       const res = await serviceEditMessage(activeConvId, messageId, currentUserId, trimmed);
       if (!res.success) {

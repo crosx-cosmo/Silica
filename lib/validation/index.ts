@@ -42,7 +42,3 @@ export function isValidPassword(password: string): {
   }
   return { isValid: true };
 }
-
-export function sanitizeMessageContent(content: string): string {
-  return content ? content.trim() : '';
-}

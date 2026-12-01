@@ -84,11 +84,14 @@ export function useOwnPresence(userId: string | null, emailVerified: boolean) {
 
     const handleOffline = () => {
       setIsBrowserOnline(false);
+      if (!appearOfflineRef.current) {
+        void markUserOffline(userId);
+      }
     };
 
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible' && !appearOfflineRef.current) {
-        publishHeartbeat(false);
+        publishHeartbeat(true);
       }
     };
 

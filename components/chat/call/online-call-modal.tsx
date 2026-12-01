@@ -23,6 +23,7 @@ import {
   Expand,
   Shrink,
   Sparkles,
+  CircleDot,
   X,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
@@ -53,10 +54,15 @@ import {
   subscribeToCallSession,
   subscribeToRemoteRelayMedia,
   unlockCallAudioOutput,
+  updateCallRecordingStatus,
   updateCallSessionStatus,
   type CallSessionDoc,
   type OnlineCallMode,
 } from '@/lib/services/call-service';
+import {
+  announceCallRecordingState,
+  playOutgoingRingSfx,
+} from '@/lib/services/sound-fx';
 import { toast } from 'sonner';
 
 export type { OnlineCallMode };
@@ -129,6 +135,9 @@ export function OnlineCallModal({
   const [isBrowserFullscreen, setIsBrowserFullscreen] = React.useState(false);
   const [activeFaceFilter, setActiveFaceFilter] = React.useState<VideoFaceFilterId>('none');
   const [showFilterTray, setShowFilterTray] = React.useState(false);
+  const [isCallRecording, setIsCallRecording] = React.useState(false);
+  const [recordingActorLabel, setRecordingActorLabel] = React.useState<string>('');
+  const prevRecordingStateRef = React.useRef<boolean>(false);
 
   const callStageContainerRef = React.useRef<HTMLDivElement | null>(null);
   const acousticPulseRingRef = React.useRef<HTMLDivElement | null>(null);
@@ -693,6 +702,9 @@ export function OnlineCallModal({
       setIsRelayActive(false);
       setHasLocalVideo(false);
       setElapsedSeconds(0);
+      setIsCallRecording(false);
+      setRecordingActorLabel('');
+      prevRecordingStateRef.current = false;
 
       // 0. ZERO-DELAY PRE-RING OR INSTANT RECEIVER ACK:
       // Track preRingPromise so initiateOutgoingCallSession awaits it before writing offerSdp!
@@ -1214,6 +1226,18 @@ export function OnlineCallModal({
       // 4. Subscribe to real-time call signaling updates in Firestore (/calls/{callId})
       unsubscribeSignaling = subscribeToCallSession(callId, async (session) => {
         if (!session || cancelled) return;
+
+        // Mandatory Call Recording Disclosure Sync (Notifies BOTH participants immediately)
+        const nextRecording = Boolean(session.isRecording);
+        const incomingActor = session.recordingActorName || '';
+        if (nextRecording !== prevRecordingStateRef.current) {
+          prevRecordingStateRef.current = nextRecording;
+          setIsCallRecording(nextRecording);
+          setRecordingActorLabel(incomingActor);
+          announceCallRecordingState(nextRecording);
+        } else if (nextRecording) {
+          setRecordingActorLabel((prev) => (prev === incomingActor ? prev : incomingActor));
+        }
 
         if (session.status === 'declined' || session.status === 'ended') {
           if (!closedByRemoteRef.current) {
@@ -1826,6 +1850,36 @@ export function OnlineCallModal({
     return () => window.clearInterval(interval);
   }, [open, callState]);
 
+  // Subtle outgoing dual-tone ringing pulse while waiting for recipient to answer
+  React.useEffect(() => {
+    if (!open || callState !== 'ringing' || role !== 'caller') return;
+    playOutgoingRingSfx();
+    const ringTimer = window.setInterval(() => {
+      playOutgoingRingSfx();
+    }, 2800);
+    return () => window.clearInterval(ringTimer);
+  }, [open, callState, role]);
+
+  const toggleCallRecording = () => {
+    const callId = activeCallIdRef.current || buildCallDocId(conversationId);
+    const nextRec = !isCallRecording;
+    const actor = currentUserName || 'Participant';
+    prevRecordingStateRef.current = nextRec;
+    setIsCallRecording(nextRec);
+    setRecordingActorLabel(nextRec ? actor : '');
+    announceCallRecordingState(nextRec);
+    void updateCallRecordingStatus({
+      callId,
+      isRecording: nextRec,
+      actorName: actor,
+    });
+    if (nextRec) {
+      toast.warning('🔴 Call Recording Active — Both participants have been notified.');
+    } else {
+      toast.info('Call recording stopped.');
+    }
+  };
+
   const toggleMic = () => {
     const nextMuted = !isMicMuted;
     setIsMicMuted(nextMuted);
@@ -2262,6 +2316,28 @@ export function OnlineCallModal({
             </div>
           </div>
 
+          {/* Mandatory Transparent Call Recording Disclosure Banner (Shown on BOTH participants' screens) */}
+          <AnimatePresence>
+            {isCallRecording && (
+              <motion.div
+                key="call-recording-disclosure-banner"
+                initial={{ opacity: 0, y: -10, scale: 0.96 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: -10, scale: 0.96 }}
+                transition={{ duration: 0.2 }}
+                role="status"
+                aria-live="assertive"
+                className="mx-auto flex items-center gap-2.5 rounded-full border border-red-400/70 bg-red-600/90 px-4 py-1.5 text-xs font-bold text-white shadow-[0_0_24px_rgba(239,68,68,0.75)] backdrop-blur-md animate-pulse"
+              >
+                <span className="h-2.5 w-2.5 rounded-full bg-white shadow-[0_0_8px_#fff]" />
+                <span>
+                  🔴 Call Recording Active
+                  {recordingActorLabel ? ` • Started by ${recordingActorLabel}` : ''}
+                </span>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
           {/* Low Network Adaptive Optimization Alert Banner */}
           {networkQuality === 'low' && callState === 'connected' && (
             <div className="mx-auto flex items-center gap-2 rounded-full border border-amber-400/40 bg-amber-950/75 px-3.5 py-1 text-[11px] font-medium text-amber-200 shadow-lg backdrop-blur-md">
@@ -2520,6 +2596,28 @@ export function OnlineCallModal({
               ) : (
                 <Monitor className="h-5 w-5" />
               )}
+            </button>
+
+            {/* Toggle Transparent Call Recording (With Mandatory Two-Way Disclosure) */}
+            <button
+              type="button"
+              onClick={(e) => {
+                triggerDockButtonPulse(e.currentTarget);
+                toggleCallRecording();
+              }}
+              className={`flex h-12 w-12 items-center justify-center rounded-full transition-all cursor-pointer ${
+                isCallRecording
+                  ? 'bg-red-600 text-white ring-2 ring-red-300 shadow-[0_0_20px_rgba(239,68,68,0.85)] animate-pulse'
+                  : 'bg-white/12 text-white hover:bg-white/20'
+              }`}
+              title={
+                isCallRecording
+                  ? 'Stop Call Recording'
+                  : 'Record Call (Notifies both participants)'
+              }
+              aria-label={isCallRecording ? 'Stop Call Recording' : 'Record Call'}
+            >
+              <CircleDot className="h-5 w-5" />
             </button>
 
             {/* Toggle Speaker */}

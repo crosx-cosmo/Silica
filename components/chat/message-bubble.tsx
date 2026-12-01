@@ -77,10 +77,12 @@ const FormattedMessageText = React.memo(function FormattedMessageText({
   text,
   searchHighlight,
   hasAttachments,
+  isCurrentUser,
 }: {
   text: string;
   searchHighlight?: string;
   hasAttachments: boolean;
+  isCurrentUser?: boolean;
 }) {
   const renderedNodes = React.useMemo(() => {
     const parts = text.split(/(@[a-zA-Z0-9_.-]+)/g);
@@ -90,9 +92,9 @@ const FormattedMessageText = React.memo(function FormattedMessageText({
           <span
             key={idx}
             className={
-              idx % 2 === 1 && idx > 2
-                ? 'font-medium text-[#FCD34D]'
-                : 'font-medium text-[#8EC5FF]'
+              isCurrentUser
+                ? 'font-semibold text-[#FDE68A] underline decoration-white/30'
+                : 'font-semibold text-violet-600 dark:text-violet-300'
             }
           >
             {highlightSearchTerm(part, searchHighlight)}
@@ -105,7 +107,7 @@ const FormattedMessageText = React.memo(function FormattedMessageText({
         </React.Fragment>
       );
     });
-  }, [text, searchHighlight]);
+  }, [text, searchHighlight, isCurrentUser]);
 
   return (
     <p className={`whitespace-pre-wrap break-words ${hasAttachments ? 'mt-1.5' : ''}`}>
@@ -1215,25 +1217,31 @@ function MessageBubbleComponent({
           </div>
         )}
 
-        {/* Signature Message Bubble Card (Light / Reading Editorial Parchment / Premium Dark) */}
+        {/* Signature Message Bubble Card (Harmonized Sent Gradient & Clean Received Surface) */}
         <div
-          className={`relative rounded-2xl px-4 py-2.5 text-[12.5px] leading-relaxed shadow-xs transition-all ${
+          className={`relative rounded-2xl px-4 py-2.5 text-[12.5px] leading-relaxed transition-all ${
             isDeleted
-              ? 'border border-[#E6E3F3] bg-[#F5F4FB] text-[#8E89A6] dark:border-[#2A283D] dark:bg-[#1B1A28] dark:text-[#7D7896] reading:border-[#DFD1B9] reading:bg-[#F2E9D8] reading:text-[#86725B]'
+              ? 'border border-slate-200 bg-slate-100/80 text-slate-500 dark:border-slate-700/70 dark:bg-slate-800/60 dark:text-slate-400 reading:border-[#DFD1B9] reading:bg-[#F2E9D8] reading:text-[#86725B]'
               : isCurrentUser
               ? isError
                 ? 'border border-red-300 bg-red-50 text-red-950 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-200 rounded-tr-sm'
-                : 'bg-[#35314C] text-[#F7F6FC] dark:bg-[#463E74] dark:text-white reading:bg-[#5E4325] reading:text-[#FFFBF4] rounded-tr-sm'
-              : 'bg-[#3E3B52] text-[#F7F6FC] dark:bg-[#2A283D] dark:text-[#F4F3FA] reading:bg-[#473726] reading:text-[#FBF6EE] rounded-tl-sm'
+                : 'bg-gradient-to-r from-violet-600 to-indigo-600 text-white shadow-sm reading:from-[#7A542E] reading:to-[#5E3F1F] reading:text-[#FFFBF4] rounded-tr-sm'
+              : 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm border border-slate-100 dark:border-slate-700/60 reading:bg-[#FCF8F0] reading:text-[#2B231A] reading:border-[#E5D7BF] rounded-tl-sm'
           } ${
             isActiveSearchMatch
-              ? 'ring-2 ring-[#D9F99D] ring-offset-2 ring-offset-white dark:ring-offset-[#13131D]'
+              ? 'ring-2 ring-[#D9F99D] ring-offset-2 ring-offset-white dark:ring-offset-[#0F172A]'
               : ''
           }`}
         >
           {/* WhatsApp-Style Forwarded Message Indicator */}
           {message.is_forwarded && !isDeleted && (
-            <div className="mb-1 flex items-center gap-1 text-[10.5px] italic text-[#CFCAE6] dark:text-[#D9F99D]/90 select-none">
+            <div
+              className={`mb-1 flex items-center gap-1 text-[10.5px] italic select-none ${
+                isCurrentUser
+                  ? 'text-white/80'
+                  : 'text-slate-500 dark:text-slate-400'
+              }`}
+            >
               <Forward className="h-3 w-3 shrink-0" />
               <span>Forwarded</span>
             </div>
@@ -1251,14 +1259,30 @@ function MessageBubbleComponent({
                   onJumpToMessage?.(message.reply_to!.id);
                 }
               }}
-              className="mb-2 cursor-pointer rounded-xl border border-white/12 bg-white/8 px-3 py-1.5 text-[11px] text-[#DCD8EE] transition-colors hover:bg-white/14 select-none"
+              className={`mb-2 cursor-pointer rounded-xl border px-3 py-1.5 text-[11px] transition-colors select-none ${
+                isCurrentUser
+                  ? 'border-white/20 bg-white/12 text-white/90 hover:bg-white/20'
+                  : 'border-slate-200/80 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900/60 dark:text-slate-200 dark:hover:bg-slate-900/90'
+              }`}
               title="Click to view quoted message"
             >
-              <div className="flex items-center gap-1 font-semibold text-[10.5px] text-[#D9F99D]">
+              <div
+                className={`flex items-center gap-1 font-semibold text-[10.5px] ${
+                  isCurrentUser
+                    ? 'text-[#D9F99D]'
+                    : 'text-violet-600 dark:text-violet-300'
+                }`}
+              >
                 <CornerDownRight className="h-2.5 w-2.5" />
                 <span>{message.reply_to.sender_name || 'Encrypted User'}</span>
               </div>
-              <p className="line-clamp-2 mt-0.5 text-[#C8C3DC]">
+              <p
+                className={`line-clamp-2 mt-0.5 ${
+                  isCurrentUser
+                    ? 'text-white/80'
+                    : 'text-slate-500 dark:text-slate-400'
+                }`}
+              >
                 {message.reply_to.deleted_at
                   ? "Deleted From Everyone's"
                   : message.reply_to.content || '[Encrypted attachment]'}
@@ -1288,23 +1312,41 @@ function MessageBubbleComponent({
                 />
               )}
               {ephemeralStoryReaction ? (
-                <div className="flex items-center gap-3 rounded-xl border border-white/15 bg-black/20 px-3 py-2">
+                <div
+                  className={`flex items-center gap-3 rounded-xl border px-3 py-2 ${
+                    isCurrentUser
+                      ? 'border-white/20 bg-black/20 text-white'
+                      : 'border-slate-200 bg-slate-50 text-slate-900 dark:border-slate-700 dark:bg-slate-900/60 dark:text-white'
+                  }`}
+                >
                   <motion.div
                     initial={{ scale: 0.6, rotate: -12 }}
                     animate={{ scale: 1, rotate: 0 }}
                     transition={{ type: 'spring', stiffness: 420, damping: 18 }}
-                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-white/12 text-2xl shadow-inner ring-1 ring-white/20"
+                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-violet-500/15 text-2xl shadow-inner ring-1 ring-violet-500/25"
                   >
                     {ephemeralStoryReaction.payload.emoji}
                   </motion.div>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5">
-                      <Sparkles className="h-3 w-3 text-[#D9F99D] shrink-0" />
-                      <span className="text-[11px] font-bold tracking-tight text-[#D9F99D]">
+                      <Sparkles
+                        className={`h-3 w-3 shrink-0 ${
+                          isCurrentUser
+                            ? 'text-[#D9F99D]'
+                            : 'text-violet-600 dark:text-[#D9F99D]'
+                        }`}
+                      />
+                      <span
+                        className={`text-[11px] font-bold tracking-tight ${
+                          isCurrentUser
+                            ? 'text-[#D9F99D]'
+                            : 'text-violet-600 dark:text-[#D9F99D]'
+                        }`}
+                      >
                         Ephemeral Story Reaction · 24h
                       </span>
                     </div>
-                    <p className="mt-0.5 truncate text-[11.5px] font-medium text-white/90">
+                    <p className="mt-0.5 truncate text-[11.5px] font-medium opacity-90">
                       {ephemeralStoryReaction.payload.storyExcerpt ||
                         `${ephemeralStoryReaction.payload.mediaType.toUpperCase()} Story`}
                     </p>
@@ -1316,6 +1358,7 @@ function MessageBubbleComponent({
                     text={message.content}
                     searchHighlight={searchHighlight}
                     hasAttachments={hasAttachments}
+                    isCurrentUser={isCurrentUser}
                   />
                 )
               )}
@@ -1326,13 +1369,13 @@ function MessageBubbleComponent({
                   className="mt-1 flex items-center justify-end gap-1 select-none text-[0.625rem]"
                   title={readStatusTitle}
                 >
-                  <span className="font-mono opacity-70">{formattedTimestamp}</span>
+                  <span className="font-mono text-white/75">{formattedTimestamp}</span>
                   {isSending ? (
-                    <Clock className="h-3 w-3 animate-pulse text-white/70" />
+                    <Clock className="h-3 w-3 animate-pulse text-white/75" />
                   ) : isSeen ? (
                     <span
                       key="seen-double-check"
-                      className="inline-flex items-center gap-0.5 text-[#38BDF8] dark:text-[#D9F99D] transition-transform duration-150 ease-out"
+                      className="inline-flex items-center gap-0.5 text-[#D9F99D] transition-transform duration-150 ease-out"
                     >
                       <CheckCheck className="h-3.5 w-3.5 stroke-[2.5]" />
                       {isLatestReadMessage && (
@@ -1342,7 +1385,7 @@ function MessageBubbleComponent({
                   ) : (
                     <span
                       key="sent-single-check"
-                      className="inline-flex items-center text-white/75"
+                      className="inline-flex items-center text-white/80"
                     >
                       <Check className="h-3.5 w-3.5 stroke-[2.3]" />
                     </span>

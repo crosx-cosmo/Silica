@@ -29,10 +29,7 @@ export function AuthCard({
       {/* Signature Pastel Lavender-Orchid Top Accent Header */}
       <div className="bg-gradient-to-r from-[#FAF9FF] via-[#F2EAFF] to-[#E5C5FA] px-[1.5rem] pt-[1.75rem] pb-[1.5rem] text-center dark:from-[#1C1B2B] dark:via-[#25203C] dark:to-[#322249]">
         <div className="mx-auto mb-[0.75rem] flex items-center justify-center">
-          <SilicaLogo
-            size="lg"
-            className="ring-4 ring-white/80 dark:ring-white/10"
-          />
+          <SilicaLogo size="lg" />
         </div>
         <h1 className="text-[1.25rem] font-bold tracking-tight text-[#1D1B2B] dark:text-white">
           {title}

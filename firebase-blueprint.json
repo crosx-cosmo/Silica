@@ -751,8 +751,13 @@
         },
         "status": {
           "type": "string",
-          "enum": ["pending", "accepted"],
-          "description": "Current status of the friend request."
+          "enum": ["pending", "accepted", "blocked"],
+          "description": "Current status of the relationship (pending request, accepted friend, or blocked contact)."
+        },
+        "previousStatus": {
+          "type": "string",
+          "enum": ["pending", "accepted", "none"],
+          "description": "Optional previous friendship status before blocking, used to restore friendship upon unblocking."
         },
         "createdAt": {
           "type": "string",

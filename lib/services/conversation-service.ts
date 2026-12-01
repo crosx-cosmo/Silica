@@ -115,6 +115,35 @@ async function resolvePartnerProfile(uid: string): Promise<UserProfile | null> {
   return profile;
 }
 
+// In-memory map of the latest local read timestamp (epoch ms) per `${userId}:${conversationId}`
+// Prevents race conditions where a parent conversation snapshot arrives before the member sub-doc write completes.
+const localConversationReadMsMap = new Map<string, number>();
+
+export function recordLocalConversationRead(conversationId: string, userId: string, readMs = Date.now()): void {
+  if (!conversationId || !userId) return;
+  const key = `${userId}:${conversationId}`;
+  const prev = localConversationReadMsMap.get(key) ?? 0;
+  if (readMs > prev) {
+    localConversationReadMsMap.set(key, readMs);
+  }
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('silica:conversation-read-update', (event: Event) => {
+    const custom = event as CustomEvent<{
+      conversationId?: string;
+      userId?: string;
+      readAt?: string;
+    }>;
+    const convId = custom.detail?.conversationId;
+    const uid = custom.detail?.userId;
+    if (convId && uid) {
+      const parsedMs = custom.detail?.readAt ? Date.parse(custom.detail.readAt) : Date.now();
+      recordLocalConversationRead(convId, uid, Number.isNaN(parsedMs) ? Date.now() : parsedMs);
+    }
+  });
+}
+
 /**
  * Atomically creates or retrieves the deterministic 1:1 direct conversation between two users.
  */
@@ -614,6 +643,14 @@ async function buildConversationSummaries(
       const myLastReadIso = memberData?.lastReadAt
         ? tsToIso(memberData.lastReadAt)
         : null;
+      const firestoreLastReadMs = myLastReadIso ? new Date(myLastReadIso).getTime() : 0;
+      const localLastReadMs =
+        localConversationReadMsMap.get(`${currentUserId}:${id}`) ?? 0;
+      const effectiveMyLastReadMs = Math.max(
+        Number.isNaN(firestoreLastReadMs) ? 0 : firestoreLastReadMs,
+        localLastReadMs
+      );
+      const lastMessageAtMs = new Date(lastMessageAtIso).getTime();
 
       const isPinned = Boolean(memberData?.isPinned);
       const isMuted = Boolean(memberData?.isMuted);
@@ -626,8 +663,8 @@ async function buildConversationSummaries(
         lastMessageText &&
           lastMessageSenderId &&
           lastMessageSenderId !== currentUserId &&
-          (!myLastReadIso ||
-            new Date(lastMessageAtIso).getTime() > new Date(myLastReadIso).getTime() + 1000)
+          (effectiveMyLastReadMs === 0 ||
+            (!Number.isNaN(lastMessageAtMs) && lastMessageAtMs > effectiveMyLastReadMs + 1000))
       );
 
       if (isGroup) {

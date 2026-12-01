@@ -260,6 +260,8 @@ export function UserSearchDialog({
               const relation: FriendshipRelationState =
                 relationByUserId[profile.id] || 'none';
               const isConfirmedFriend = relation === 'friends';
+              const isBlockedByThem = relation === 'blocked_by_them';
+              const isBlockedByMe = relation === 'blocked_by_me';
               const isSelectingThis =
                 (isStartingConversation && selectedUserId === profile.id) ||
                 actionUserId === profile.id;
@@ -274,7 +276,7 @@ export function UserSearchDialog({
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     <Avatar
-                      src={profile.avatar_url}
+                      src={isBlockedByThem ? null : profile.avatar_url}
                       fallbackText={profile.display_name || profile.username}
                       size="md"
                       status={liveStatus}
@@ -302,6 +304,20 @@ export function UserSearchDialog({
                               {liveStatus === 'online'
                                 ? 'Online now • Confirmed Friend'
                                 : 'Confirmed Friend'}
+                            </span>
+                          </>
+                        ) : isBlockedByThem ? (
+                          <>
+                            <Lock className="h-2.5 w-2.5 shrink-0 text-red-500" />
+                            <span className="text-red-500 font-semibold">
+                              This user has blocked you
+                            </span>
+                          </>
+                        ) : isBlockedByMe ? (
+                          <>
+                            <Lock className="h-2.5 w-2.5 shrink-0 text-amber-500" />
+                            <span className="text-amber-600 dark:text-amber-400 font-semibold">
+                              Blocked by you
                             </span>
                           </>
                         ) : (
@@ -372,6 +388,13 @@ export function UserSearchDialog({
                         )}
                         <span>Message</span>
                       </Button>
+                    )}
+
+                    {(isBlockedByMe || isBlockedByThem) && (
+                      <span className="inline-flex items-center gap-1 rounded-xl border border-red-500/30 bg-red-500/10 px-2.5 py-1.5 text-[11px] font-bold text-red-600 dark:text-red-300">
+                        <Lock className="h-3 w-3" />
+                        <span>{isBlockedByMe ? 'Blocked' : 'Unavailable'}</span>
+                      </span>
                     )}
                   </div>
                 </div>

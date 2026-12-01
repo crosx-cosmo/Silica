@@ -1146,7 +1146,7 @@ service cloud.firestore {
     }
 
     // =========================================================
-    // 7. Friend Requests & Confirmed Friendships (/friendships/{friendshipId})
+    // 7. Friend Requests, Confirmed Friendships & Contact Blocking (/friendships/{friendshipId})
     // =========================================================
     match /friendships/{friendshipId} {
       allow get: if isSignedIn()
@@ -1164,7 +1164,8 @@ service cloud.firestore {
         && incoming().requesterId == request.auth.uid
         && incoming().receiverId in incoming().participants
         && incoming().requesterId != incoming().receiverId
-        && incoming().status == 'pending'
+        && incoming().status in ['pending', 'blocked']
+        && (!('previousStatus' in incoming()) || incoming().previousStatus in ['pending', 'accepted', 'none'])
         && incoming().createdAt is timestamp
         && incoming().updatedAt is timestamp;
       allow update: if isSignedIn()
@@ -1173,22 +1174,41 @@ service cloud.firestore {
         && incoming().participantA == existing().participantA
         && incoming().participantB == existing().participantB
         && incoming().participants == existing().participants
-        && incoming().status in ['pending', 'accepted']
+        && incoming().status in ['pending', 'accepted', 'blocked']
+        && (!('previousStatus' in incoming()) || incoming().previousStatus in ['pending', 'accepted', 'none'])
         && (
-          // 2nd Person confirms pending friend request
+          // Action 1: 1st Person blocks 2nd Person (sets status='blocked' and requesterId=blocker UID)
           (
-            existing().receiverId == request.auth.uid
+            incoming().status == 'blocked'
+            && incoming().requesterId == request.auth.uid
+            && incoming().receiverId in existing().participants
+            && incoming().requesterId != incoming().receiverId
+          )
+          ||
+          // Action 2: Blocker (1st Person) unblocks 2nd Person and restores 'accepted' friendship
+          (
+            existing().status == 'blocked'
+            && existing().requesterId == request.auth.uid
             && incoming().status == 'accepted'
           )
           ||
-          // Or requester updates pending request
+          // Action 3: 2nd Person confirms pending friend request (when not blocked)
           (
-            incoming().requesterId == request.auth.uid
+            existing().status == 'pending'
+            && existing().receiverId == request.auth.uid
+            && incoming().status == 'accepted'
+          )
+          ||
+          // Action 4: Requester updates pending request (when not blocked)
+          (
+            existing().status != 'blocked'
+            && incoming().requesterId == request.auth.uid
           )
         );
       allow delete: if isSignedIn()
         && isValidId(friendshipId)
-        && request.auth.uid in existing().participants;
+        && request.auth.uid in existing().participants
+        && (existing().status != 'blocked' || existing().requesterId == request.auth.uid);
     }
   }
 }

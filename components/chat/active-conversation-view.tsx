@@ -1,6 +1,7 @@
 'use client';
 
 import * as React from 'react';
+import { createPortal } from 'react-dom';
 import { useAuth } from '@/hooks/use-auth';
 import { useConversationMessages } from '@/hooks/use-conversation-messages';
 import {
@@ -63,6 +64,11 @@ import {
   Download,
   Timer,
   Check,
+  Trash2,
+  FolderOpen,
+  Ban,
+  Unlock,
+  ShieldAlert,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { toast } from 'sonner';
@@ -76,6 +82,8 @@ interface ActiveConversationViewProps {
   onTogglePin?: (nextPinned: boolean) => void;
   onToggleMute?: (nextMuted: boolean) => void;
   onToggleArchive?: (nextArchived: boolean) => void;
+  onBlockUser?: (targetUserId: string) => Promise<void>;
+  onUnblockUser?: (targetUserId: string) => Promise<void>;
   onUpdateDisappearingTimer?: (
     conversationId: string,
     timerSeconds: DisappearingTimerSeconds
@@ -104,6 +112,8 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
   onTogglePin,
   onToggleMute,
   onToggleArchive,
+  onBlockUser,
+  onUnblockUser,
   onUpdateDisappearingTimer,
   onUpdateGroup,
   onAddGroupMembers,
@@ -114,15 +124,25 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
   const currentUserId = user?.id || null;
   const isGroup = conversation.type === 'group';
   const otherUser = conversation.other_participant;
+  const blockStatus = !isGroup ? conversation.block_status || 'none' : 'none';
+  const isBlockedByThem = blockStatus === 'blocked_by_them';
+  const isBlockedByMe = blockStatus === 'blocked_by_me';
+  const isAnyBlocked = isBlockedByThem || isBlockedByMe;
   const displayName = conversation.title || otherUser?.display_name || 'Private Chat';
   const handle = !isGroup && otherUser?.username ? `@${otherUser.username}` : '';
-  const status = otherUser?.status || 'offline';
-  const presenceLabel =
-    status === 'online'
-      ? 'Online'
-      : status === 'away'
-      ? 'Away'
-      : formatLastSeen(otherUser?.last_seen_at);
+  const status = isAnyBlocked ? 'offline' : otherUser?.status || 'offline';
+  const presenceLabel = isBlockedByThem
+    ? 'Presence & status hidden'
+    : isBlockedByMe
+    ? 'Blocked by you • Status paused'
+    : status === 'online'
+    ? 'Active now'
+    : status === 'away'
+    ? 'Away'
+    : formatLastSeen(otherUser?.last_seen_at);
+  const effectiveHeaderAvatarUrl = isBlockedByThem
+    ? null
+    : conversation.avatar_url || otherUser?.avatar_url;
 
   const groupMemberCount =
     conversation.participants?.length || conversation.participant_profiles?.length || 2;
@@ -135,12 +155,21 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
   const participantProfilesMap = React.useMemo(() => {
     const map: Record<string, typeof profile> = {};
     if (profile) map[profile.id] = profile;
-    if (otherUser) map[otherUser.id] = otherUser;
+    if (otherUser) {
+      map[otherUser.id] = isBlockedByThem
+        ? { ...otherUser, avatar_url: null, status: 'offline' }
+        : otherUser;
+    }
     (conversation.participant_profiles || []).forEach((p) => {
-      if (p?.id) map[p.id] = p;
+      if (p?.id) {
+        map[p.id] =
+          isBlockedByThem && otherUser && p.id === otherUser.id
+            ? { ...p, avatar_url: null, status: 'offline' }
+            : p;
+      }
     });
     return map;
-  }, [profile, otherUser, conversation.participant_profiles]);
+  }, [profile, otherUser, conversation.participant_profiles, isBlockedByThem]);
 
   const [isThemePickerOpen, setIsThemePickerOpen] = React.useState(false);
   const [isExportModalOpen, setIsExportModalOpen] = React.useState(false);
@@ -154,8 +183,18 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
   const [showActionsMenu, setShowActionsMenu] = React.useState(false);
   const [showTimerMenu, setShowTimerMenu] = React.useState(false);
   const [isSavingTimer, setIsSavingTimer] = React.useState(false);
+  const [actionsMenuCoords, setActionsMenuCoords] = React.useState<{ top: number; right: number }>({
+    top: 64,
+    right: 16,
+  });
+  const [timerMenuCoords, setTimerMenuCoords] = React.useState<{ top: number; right: number }>({
+    top: 64,
+    right: 56,
+  });
   const actionsMenuRef = React.useRef<HTMLDivElement>(null);
+  const actionsPopoverRef = React.useRef<HTMLDivElement>(null);
   const timerMenuRef = React.useRef<HTMLDivElement>(null);
+  const timerPopoverRef = React.useRef<HTMLDivElement>(null);
 
   const activeDisappearingTimer = normalizeDisappearingTimerSeconds(
     conversation.disappearing_timer_seconds
@@ -249,17 +288,20 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
   React.useEffect(() => {
     if (!showActionsMenu && !showTimerMenu) return;
     const onDown = (e: MouseEvent) => {
+      const target = e.target as Node;
       if (
         showActionsMenu &&
         actionsMenuRef.current &&
-        !actionsMenuRef.current.contains(e.target as Node)
+        !actionsMenuRef.current.contains(target) &&
+        (!actionsPopoverRef.current || !actionsPopoverRef.current.contains(target))
       ) {
         setShowActionsMenu(false);
       }
       if (
         showTimerMenu &&
         timerMenuRef.current &&
-        !timerMenuRef.current.contains(e.target as Node)
+        !timerMenuRef.current.contains(target) &&
+        (!timerPopoverRef.current || !timerPopoverRef.current.contains(target))
       ) {
         setShowTimerMenu(false);
       }
@@ -620,8 +662,10 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
     [toggleReaction]
   );
 
+  const [windowStartIdx, setWindowStartIdx] = React.useState(0);
+
   const feedRenderItems = React.useMemo(() => {
-    return messages.map((msg, index) => {
+    const fullItems = messages.map((msg, index) => {
       const isCurrentUser = msg.sender_id === currentUserId;
       const prevMsg = messages[index - 1];
       const showDate =
@@ -643,7 +687,21 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
         otherParticipantName: resolvedSenderProfile?.display_name || displayName,
       };
     });
-  }, [messages, currentUserId, participantProfilesMap, profile, otherUser, displayName]);
+    if (fullItems.length <= 80 || isSearchOpen) {
+      return fullItems;
+    }
+    const safeStart = Math.max(0, Math.min(windowStartIdx, fullItems.length - 60));
+    return fullItems.slice(safeStart);
+  }, [
+    messages,
+    currentUserId,
+    participantProfilesMap,
+    profile,
+    otherUser,
+    displayName,
+    isSearchOpen,
+    windowStartIdx,
+  ]);
 
   const handleQuickPrompt = async (text: string) => {
     await sendMessage(text);
@@ -723,6 +781,7 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
                   fallbackText={displayName}
                   size="md"
                   status={!isGroup ? status : null}
+                  layoutId={!isGroup && otherUser?.id ? `avatar-${otherUser.id}` : undefined}
                 />
               )}
             </button>
@@ -776,14 +835,14 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
                   <span
                     className={`inline-flex items-center gap-[0.375rem] font-semibold truncate ${
                       status === 'online'
-                        ? 'text-[#7E22CE] dark:text-[#E9D5FF]'
+                        ? 'text-emerald-700 dark:text-emerald-400'
                         : 'text-[#736D8E] dark:text-[#A49EC0]'
                     }`}
                   >
                     <span
                       className={`h-[0.5rem] w-[0.5rem] shrink-0 rounded-full ${
                         status === 'online'
-                          ? 'bg-[#A855F7] shadow-[0_0_9px_2px_rgba(168,85,247,0.9)] animate-pulse'
+                          ? 'bg-[#10B981] shadow-[0_0_9px_2px_rgba(16,185,129,0.9)] animate-pulse'
                           : status === 'away'
                           ? 'bg-amber-400'
                           : 'bg-[#A8A3BD] dark:bg-[#615C7C]'
@@ -828,144 +887,154 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
           </div>
 
           {/* Right Dark Circular Action Buttons */}
-          <div className="flex items-center gap-[0.375rem] shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
             {/* Encrypted Online Voice Call */}
-            <motion.button
+            <button
               type="button"
-              whileHover={{ scale: 1.08 }}
-              whileTap={{ scale: 0.91 }}
               onClick={() => {
                 unlockCallAudioOutput();
                 setActiveCallMode('audio');
               }}
-              className="flex h-[2rem] w-[2rem] items-center justify-center rounded-full bg-[#252336] text-white transition-colors hover:bg-[#A855F7] hover:shadow-[0_0_12px_rgba(168,85,247,0.65)] dark:bg-[#191727] dark:hover:bg-[#A855F7] cursor-pointer"
+              className="flex h-8 w-8 items-center justify-center rounded-full bg-[#252336] text-white transition-all hover:bg-[#A855F7] hover:shadow-[0_0_12px_rgba(168,85,247,0.65)] active:scale-95 dark:bg-[#191727] dark:hover:bg-[#A855F7] cursor-pointer"
               title={`Start encrypted voice call with ${displayName}`}
               aria-label="Start encrypted voice call"
             >
-              <Phone className="h-[0.875rem] w-[0.875rem]" />
-            </motion.button>
+              <Phone className="h-3.5 w-3.5" />
+            </button>
 
             {/* Encrypted Online Video Call */}
-            <motion.button
+            <button
               type="button"
-              whileHover={{ scale: 1.08 }}
-              whileTap={{ scale: 0.91 }}
               onClick={() => {
                 unlockCallAudioOutput();
                 setActiveCallMode('video');
               }}
-              className="flex h-[2rem] w-[2rem] items-center justify-center rounded-full bg-[#252336] text-white transition-colors hover:bg-[#A855F7] hover:shadow-[0_0_12px_rgba(168,85,247,0.65)] dark:bg-[#191727] dark:hover:bg-[#A855F7] cursor-pointer"
+              className="flex h-8 w-8 items-center justify-center rounded-full bg-[#252336] text-white transition-all hover:bg-[#A855F7] hover:shadow-[0_0_12px_rgba(168,85,247,0.65)] active:scale-95 dark:bg-[#191727] dark:hover:bg-[#A855F7] cursor-pointer"
               title={`Start encrypted video call with ${displayName}`}
               aria-label="Start encrypted video call"
             >
-              <Video className="h-[0.875rem] w-[0.875rem]" />
-            </motion.button>
+              <Video className="h-3.5 w-3.5" />
+            </button>
 
             {/* Disappearing Messages Auto-Delete Timer Selector */}
             <div className="relative" ref={timerMenuRef}>
-              <motion.button
+              <button
                 type="button"
-                whileHover={{ scale: 1.08 }}
-                whileTap={{ scale: 0.91 }}
-                onClick={() => setShowTimerMenu((prev) => !prev)}
-                className={`relative flex h-[2rem] items-center justify-center gap-1 rounded-full transition-colors cursor-pointer ${
+                onClick={() => {
+                  if (!showTimerMenu && timerMenuRef.current) {
+                    const rect = timerMenuRef.current.getBoundingClientRect();
+                    setTimerMenuCoords({
+                      top: rect.bottom + 8,
+                      right: Math.max(12, window.innerWidth - rect.right),
+                    });
+                  }
+                  setShowTimerMenu((prev) => !prev);
+                }}
+                className={`relative flex h-8 items-center justify-center gap-1 rounded-full transition-all active:scale-95 cursor-pointer ${
                   activeDisappearingTimer > 0
                     ? 'bg-[#231F3A] px-2.5 text-[#D9F99D] ring-1 ring-[#D9F99D]/55 shadow-[0_0_10px_rgba(217,249,157,0.28)] hover:bg-[#2E294D]'
                     : showTimerMenu
-                    ? 'w-[2rem] bg-[#6D5CE7] text-white'
-                    : 'w-[2rem] bg-[#252336] text-white hover:bg-[#37334F] dark:bg-[#191727] dark:hover:bg-[#2C2845]'
+                    ? 'w-8 bg-[#6D5CE7] text-white'
+                    : 'w-8 bg-[#252336] text-white hover:bg-[#37334F] dark:bg-[#191727] dark:hover:bg-[#2C2845]'
                 }`}
                 title={`Disappearing messages timer (${formatDisappearingTimerLabel(
                   activeDisappearingTimer
                 )})`}
                 aria-label="Configure disappearing messages auto-delete timer"
               >
-                <Timer className="h-[0.875rem] w-[0.875rem]" />
+                <Timer className="h-3.5 w-3.5" />
                 {activeDisappearingTimer > 0 && (
-                  <span className="font-mono text-[0.65rem] font-bold">
+                  <span className="font-mono text-[0.65rem] font-bold tabular-nums">
                     {activeDisappearingOpt.shortLabel}
                   </span>
                 )}
-              </motion.button>
+              </button>
 
-              <AnimatePresence>
-                {showTimerMenu && (
-                  <motion.div
-                    initial={{ opacity: 0, y: 6, scale: 0.95 }}
-                    animate={{ opacity: 1, y: 0, scale: 1 }}
-                    exit={{ opacity: 0, y: 6, scale: 0.95 }}
-                    transition={{ duration: 0.14 }}
-                    className="absolute right-0 top-[2.5rem] z-40 w-[15.5rem] rounded-[1rem] border border-[#E6E3F4] bg-white p-2.5 shadow-xl dark:border-[#2E2B44] dark:bg-[#1D1B2E]"
-                  >
-                    <div className="mb-2 flex items-center justify-between px-1">
-                      <div>
-                        <p className="text-xs font-bold text-[#1D1B2B] dark:text-white">
-                          Disappearing Messages
-                        </p>
-                        <p className="text-[10.5px] text-[#7D7896] dark:text-[#9D98B5]">
-                          Auto-delete new messages for everyone
-                        </p>
-                      </div>
-                      <Timer className="h-4 w-4 text-[#6D5CE7] dark:text-[#D9F99D]" />
-                    </div>
+              {typeof document !== 'undefined' &&
+                createPortal(
+                  <AnimatePresence>
+                    {showTimerMenu && (
+                      <motion.div
+                        ref={timerPopoverRef}
+                        initial={{ opacity: 0, y: 6, scale: 0.95 }}
+                        animate={{ opacity: 1, y: 0, scale: 1 }}
+                        exit={{ opacity: 0, y: 6, scale: 0.95 }}
+                        transition={{ duration: 0.14 }}
+                        style={{
+                          top: timerMenuCoords.top,
+                          right: timerMenuCoords.right,
+                        }}
+                        className="fixed z-[100] w-[15.5rem] rounded-2xl border border-slate-200 bg-white p-2.5 shadow-2xl dark:border-slate-800 dark:bg-slate-900"
+                      >
+                        <div className="mb-2 flex items-center justify-between px-1">
+                          <div>
+                            <p className="text-xs font-bold text-[#1D1B2B] dark:text-white">
+                              Disappearing Messages
+                            </p>
+                            <p className="text-[10.5px] text-[#7D7896] dark:text-[#9D98B5]">
+                              Auto-delete new messages for everyone
+                            </p>
+                          </div>
+                          <Timer className="h-4 w-4 text-[#6D5CE7] dark:text-[#D9F99D]" />
+                        </div>
 
-                    <div className="space-y-1">
-                      {DISAPPEARING_TIMER_OPTIONS.map((opt) => {
-                        const isSelected = activeDisappearingTimer === opt.seconds;
-                        return (
-                          <button
-                            key={opt.seconds}
-                            type="button"
-                            disabled={isSavingTimer || !onUpdateDisappearingTimer}
-                            onClick={async () => {
-                              if (!onUpdateDisappearingTimer) return;
-                              if (isSelected) {
-                                setShowTimerMenu(false);
-                                return;
-                              }
-                              setIsSavingTimer(true);
-                              try {
-                                await onUpdateDisappearingTimer(conversation.id, opt.seconds);
-                                setShowTimerMenu(false);
-                              } finally {
-                                setIsSavingTimer(false);
-                              }
-                            }}
-                            className={`flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-left text-xs transition-colors cursor-pointer disabled:opacity-50 ${
-                              isSelected
-                                ? 'bg-[#6D5CE7] font-bold text-white dark:bg-[#D9F99D] dark:text-[#1A2E05]'
-                                : 'font-medium text-[#2A2740] hover:bg-[#F4F1FF] dark:text-[#E5E2F5] dark:hover:bg-[#2A2742]'
-                            }`}
-                          >
-                            <div className="flex flex-col">
-                              <span>{opt.label}</span>
-                              <span
-                                className={`text-[10px] ${
+                        <div className="space-y-1">
+                          {DISAPPEARING_TIMER_OPTIONS.map((opt) => {
+                            const isSelected = activeDisappearingTimer === opt.seconds;
+                            return (
+                              <button
+                                key={opt.seconds}
+                                type="button"
+                                disabled={isSavingTimer || !onUpdateDisappearingTimer}
+                                onClick={async () => {
+                                  if (!onUpdateDisappearingTimer) return;
+                                  if (isSelected) {
+                                    setShowTimerMenu(false);
+                                    return;
+                                  }
+                                  setIsSavingTimer(true);
+                                  try {
+                                    await onUpdateDisappearingTimer(conversation.id, opt.seconds);
+                                    setShowTimerMenu(false);
+                                  } finally {
+                                    setIsSavingTimer(false);
+                                  }
+                                }}
+                                className={`flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-left text-xs transition-colors cursor-pointer disabled:opacity-50 ${
                                   isSelected
-                                    ? 'text-white/85 dark:text-[#1A2E05]/80'
-                                    : 'text-[#8A85A5] dark:text-[#9A95B5]'
+                                    ? 'bg-[#6D5CE7] font-bold text-white dark:bg-[#D9F99D] dark:text-[#1A2E05]'
+                                    : 'font-medium text-[#2A2740] hover:bg-[#F4F1FF] dark:text-[#E5E2F5] dark:hover:bg-slate-800'
                                 }`}
                               >
-                                {opt.description}
-                              </span>
-                            </div>
-                            {isSelected && <Check className="h-3.5 w-3.5 shrink-0" />}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </motion.div>
+                                <div className="flex flex-col">
+                                  <span>{opt.label}</span>
+                                  <span
+                                    className={`text-[10px] ${
+                                      isSelected
+                                        ? 'text-white/85 dark:text-[#1A2E05]/80'
+                                        : 'text-[#8A85A5] dark:text-[#9A95B5]'
+                                    }`}
+                                  >
+                                    {opt.description}
+                                  </span>
+                                </div>
+                                {isSelected && <Check className="h-3.5 w-3.5 shrink-0" />}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>,
+                  document.body
                 )}
-              </AnimatePresence>
             </div>
 
             {/* Custom Chat Theme & Device Wallpaper Upload (Desktop/Tablet inline, Mobile in menu) */}
-            <motion.button
+            <button
               type="button"
-              whileHover={{ scale: 1.08 }}
-              whileTap={{ scale: 0.91 }}
               onClick={() => setIsThemePickerOpen(true)}
-              className={`hidden md:flex h-[2rem] w-[2rem] items-center justify-center rounded-full transition-colors cursor-pointer ${
+              className={`hidden md:flex h-8 w-8 items-center justify-center rounded-full transition-all active:scale-95 cursor-pointer ${
                 activeChatTheme.presetId !== 'default' || activeChatTheme.customImageUrl
                   ? 'bg-[#A855F7] text-white shadow-[0_0_10px_rgba(168,85,247,0.6)] hover:bg-[#9333EA]'
                   : 'bg-[#252336] text-white hover:bg-[#37334F] dark:bg-[#191727] dark:hover:bg-[#2C2845]'
@@ -973,19 +1042,17 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
               title="Custom Chat Theme & Upload Wallpaper from Device"
               aria-label="Custom Chat Theme & Wallpaper"
             >
-              <Palette className="h-[0.875rem] w-[0.875rem]" />
-            </motion.button>
+              <Palette className="h-3.5 w-3.5" />
+            </button>
 
             <div className="hidden md:flex">
               <ThemeToggle />
             </div>
 
-            <motion.button
+            <button
               type="button"
-              whileHover={{ scale: 1.08 }}
-              whileTap={{ scale: 0.91 }}
               onClick={handleToggleSearch}
-              className={`hidden sm:flex h-[2rem] w-[2rem] items-center justify-center rounded-full transition-colors cursor-pointer ${
+              className={`hidden sm:flex h-8 w-8 items-center justify-center rounded-full transition-all active:scale-95 cursor-pointer ${
                 isSearchOpen
                   ? 'bg-[#6D5CE7] text-white hover:bg-[#5E4CD9]'
                   : 'bg-[#252336] text-white hover:bg-[#37334F] dark:bg-[#191727] dark:hover:bg-[#2C2845]'
@@ -993,16 +1060,23 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
               title="Search messages (Ctrl+F)"
               aria-label="Search messages in conversation"
             >
-              <Search className="h-[0.875rem] w-[0.875rem]" />
-            </motion.button>
+              <Search className="h-3.5 w-3.5" />
+            </button>
 
             <div className="relative" ref={actionsMenuRef}>
-              <motion.button
+              <button
                 type="button"
-                whileHover={{ scale: 1.08 }}
-                whileTap={{ scale: 0.91 }}
-                onClick={() => setShowActionsMenu((prev) => !prev)}
-                className={`flex h-[2rem] w-[2rem] items-center justify-center rounded-full transition-colors cursor-pointer ${
+                onClick={() => {
+                  if (!showActionsMenu && actionsMenuRef.current) {
+                    const rect = actionsMenuRef.current.getBoundingClientRect();
+                    setActionsMenuCoords({
+                      top: rect.bottom + 8,
+                      right: Math.max(12, window.innerWidth - rect.right),
+                    });
+                  }
+                  setShowActionsMenu((prev) => !prev);
+                }}
+                className={`flex h-8 w-8 items-center justify-center rounded-full transition-all active:scale-95 cursor-pointer ${
                   showActionsMenu
                     ? 'bg-[#6D5CE7] text-white'
                     : 'bg-[#252336] text-white hover:bg-[#37334F] dark:bg-[#191727] dark:hover:bg-[#2C2845]'
@@ -1010,135 +1084,216 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
                 title="Conversation actions"
                 aria-label="Conversation actions"
               >
-                <MoreVertical className="h-[0.875rem] w-[0.875rem]" />
-              </motion.button>
+                <MoreVertical className="h-3.5 w-3.5" />
+              </button>
 
-              <AnimatePresence>
-                {showActionsMenu && (
-                  <motion.div
-                    initial={{ opacity: 0, y: 6, scale: 0.96 }}
-                    animate={{ opacity: 1, y: 0, scale: 1 }}
-                    exit={{ opacity: 0, y: 6, scale: 0.96 }}
-                    transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
-                    className="absolute right-0 top-[2.5rem] z-40 w-[14.5rem] rounded-[1rem] border border-[#E6E3F4] bg-white p-[0.375rem] shadow-xl dark:border-[#2E2B44] dark:bg-[#1D1B2E]"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowActionsMenu(false);
-                        handleToggleSearch();
-                      }}
-                      className="flex sm:hidden w-full items-center gap-[0.625rem] rounded-[0.75rem] px-[0.75rem] py-[0.5rem] text-left text-[0.75rem] font-medium text-[#2A2740] hover:bg-[#F4F1FF] active:scale-[0.98] transition-[background-color,transform] duration-150 dark:text-[#E5E2F5] dark:hover:bg-[#2A2742] cursor-pointer"
-                    >
-                      <Search className="h-[0.875rem] w-[0.875rem] text-[#6D5CE7] dark:text-[#C5BAFF]" />
-                      <span>Search in Conversation</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowActionsMenu(false);
-                        setIsExportModalOpen(true);
-                      }}
-                      className="flex w-full items-center gap-[0.625rem] rounded-[0.75rem] px-[0.75rem] py-[0.5rem] text-left text-[0.75rem] font-semibold text-[#2A2740] hover:bg-[#F4F1FF] active:scale-[0.98] transition-[background-color,transform] duration-150 dark:text-[#E5E2F5] dark:hover:bg-[#2A2742] cursor-pointer"
-                    >
-                      <Download className="h-[0.875rem] w-[0.875rem] text-[#6D5CE7] dark:text-[#D9F99D]" />
-                      <span>Export Encrypted JSON / PDF</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowActionsMenu(false);
-                        setIsThemePickerOpen(true);
-                      }}
-                      className="flex w-full items-center gap-[0.625rem] rounded-[0.75rem] px-[0.75rem] py-[0.5rem] text-left text-[0.75rem] font-medium text-[#2A2740] hover:bg-[#F4F1FF] active:scale-[0.98] transition-[background-color,transform] duration-150 dark:text-[#E5E2F5] dark:hover:bg-[#2A2742] cursor-pointer"
-                    >
-                      <Palette className="h-[0.875rem] w-[0.875rem] text-[#A855F7]" />
-                      <span>Chat Theme / Upload Wallpaper</span>
-                    </button>
-
-                    {onTogglePin && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowActionsMenu(false);
-                          onTogglePin(!conversation.is_pinned);
+              {typeof document !== 'undefined' &&
+                createPortal(
+                  <AnimatePresence>
+                    {showActionsMenu && (
+                      <motion.div
+                        ref={actionsPopoverRef}
+                        initial={{ opacity: 0, y: 6, scale: 0.96 }}
+                        animate={{ opacity: 1, y: 0, scale: 1 }}
+                        exit={{ opacity: 0, y: 6, scale: 0.96 }}
+                        transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
+                        style={{
+                          top: actionsMenuCoords.top,
+                          right: actionsMenuCoords.right,
                         }}
-                        className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-[#2A2740] hover:bg-[#F4F1FF] active:scale-[0.98] transition-[background-color,transform] duration-150 dark:text-[#E5E2F5] dark:hover:bg-[#2A2742] cursor-pointer"
+                        className="fixed z-[100] min-w-[220px] rounded-2xl border border-slate-200 bg-white p-1.5 shadow-2xl dark:border-slate-800 dark:bg-slate-900"
                       >
-                        <Pin className="h-3.5 w-3.5 text-[#6D5CE7] dark:text-[#C5BAFF]" />
-                        <span>{conversation.is_pinned ? 'Unpin chat' : 'Pin chat'}</span>
-                      </button>
-                    )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowActionsMenu(false);
+                            handleToggleSearch();
+                          }}
+                          className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-slate-800 hover:bg-violet-50 active:scale-[0.98] transition-all dark:text-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                        >
+                          <Search className="h-3.5 w-3.5 text-violet-600 dark:text-violet-400" />
+                          <span>Search in Conversation</span>
+                        </button>
 
-                    {onToggleMute && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowActionsMenu(false);
-                          onToggleMute(!conversation.is_muted);
-                        }}
-                        className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-[#2A2740] hover:bg-[#F4F1FF] active:scale-[0.98] transition-[background-color,transform] duration-150 dark:text-[#E5E2F5] dark:hover:bg-[#2A2742] cursor-pointer"
-                      >
-                        {conversation.is_muted ? (
-                          <Volume2 className="h-3.5 w-3.5 text-emerald-500" />
-                        ) : (
-                          <VolumeX className="h-3.5 w-3.5 text-[#8A85A5]" />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowActionsMenu(false);
+                            handleToggleDetails();
+                          }}
+                          className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-slate-800 hover:bg-violet-50 active:scale-[0.98] transition-all dark:text-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                        >
+                          <FolderOpen className="h-3.5 w-3.5 text-violet-600 dark:text-violet-400" />
+                          <span>Media & Links</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowActionsMenu(false);
+                            if (timerMenuRef.current) {
+                              const rect = timerMenuRef.current.getBoundingClientRect();
+                              setTimerMenuCoords({
+                                top: rect.bottom + 8,
+                                right: Math.max(12, window.innerWidth - rect.right),
+                              });
+                            }
+                            setShowTimerMenu(true);
+                          }}
+                          className="flex w-full items-center justify-between gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-slate-800 hover:bg-violet-50 active:scale-[0.98] transition-all dark:text-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                        >
+                          <span className="flex items-center gap-2.5">
+                            <Timer className="h-3.5 w-3.5 text-violet-600 dark:text-lime-300" />
+                            <span>Disappearing Messages</span>
+                          </span>
+                          <span className="rounded-full bg-violet-100 px-1.5 py-0.5 font-mono text-[10px] font-bold tabular-nums text-violet-700 dark:bg-slate-800 dark:text-lime-300">
+                            {activeDisappearingOpt.shortLabel}
+                          </span>
+                        </button>
+
+                        {onToggleMute && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowActionsMenu(false);
+                              onToggleMute(!conversation.is_muted);
+                            }}
+                            className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-slate-800 hover:bg-violet-50 active:scale-[0.98] transition-all dark:text-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                          >
+                            {conversation.is_muted ? (
+                              <Volume2 className="h-3.5 w-3.5 text-emerald-500" />
+                            ) : (
+                              <VolumeX className="h-3.5 w-3.5 text-slate-500" />
+                            )}
+                            <span>
+                              {conversation.is_muted
+                                ? 'Unmute Notifications'
+                                : 'Mute Notifications'}
+                            </span>
+                          </button>
                         )}
-                        <span>
-                          {conversation.is_muted ? 'Unmute alerts' : 'Mute alerts'}
-                        </span>
-                      </button>
-                    )}
 
-                    {onToggleArchive && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowActionsMenu(false);
-                          onToggleArchive(!conversation.is_archived);
-                        }}
-                        className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-[#2A2740] hover:bg-[#F4F1FF] active:scale-[0.98] transition-[background-color,transform] duration-150 dark:text-[#E5E2F5] dark:hover:bg-[#2A2742] cursor-pointer"
-                      >
-                        {conversation.is_archived ? (
-                          <ArchiveRestore className="h-3.5 w-3.5 text-[#6D5CE7] dark:text-[#D9F99D]" />
-                        ) : (
-                          <Archive className="h-3.5 w-3.5 text-[#8A85A5]" />
+                        {onTogglePin && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowActionsMenu(false);
+                              onTogglePin(!conversation.is_pinned);
+                            }}
+                            className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-slate-800 hover:bg-violet-50 active:scale-[0.98] transition-all dark:text-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                          >
+                            <Pin className="h-3.5 w-3.5 text-violet-600 dark:text-violet-400" />
+                            <span>{conversation.is_pinned ? 'Unpin Chat' : 'Pin Chat'}</span>
+                          </button>
                         )}
-                        <span>
-                          {conversation.is_archived ? 'Unarchive chat' : 'Archive chat'}
-                        </span>
-                      </button>
+
+                        {onToggleArchive && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowActionsMenu(false);
+                              onToggleArchive(!conversation.is_archived);
+                            }}
+                            className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-slate-800 hover:bg-violet-50 active:scale-[0.98] transition-all dark:text-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                          >
+                            {conversation.is_archived ? (
+                              <ArchiveRestore className="h-3.5 w-3.5 text-violet-600 dark:text-lime-300" />
+                            ) : (
+                              <Archive className="h-3.5 w-3.5 text-slate-500" />
+                            )}
+                            <span>
+                              {conversation.is_archived ? 'Unarchive Chat' : 'Archive Chat'}
+                            </span>
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowActionsMenu(false);
+                            setIsThemePickerOpen(true);
+                          }}
+                          className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-slate-800 hover:bg-violet-50 active:scale-[0.98] transition-all dark:text-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                        >
+                          <Palette className="h-3.5 w-3.5 text-violet-500" />
+                          <span>Chat Theme / Wallpaper</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowActionsMenu(false);
+                            setIsExportModalOpen(true);
+                          }}
+                          className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium text-slate-800 hover:bg-violet-50 active:scale-[0.98] transition-all dark:text-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                        >
+                          <Download className="h-3.5 w-3.5 text-violet-600 dark:text-lime-300" />
+                          <span>Export Encrypted JSON / PDF</span>
+                        </button>
+
+                        <div className="my-1 h-px bg-slate-100 dark:bg-slate-800" />
+
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            setShowActionsMenu(false);
+                            const visibleIds = messages
+                              .filter((m) => !m.id.startsWith('temp_'))
+                              .map((m) => m.id);
+                            await Promise.all(visibleIds.map((id) => deleteMessageForMe(id)));
+                            toast.success('Chat history cleared for you');
+                          }}
+                          className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-amber-600 hover:bg-amber-50 active:scale-[0.98] transition-all dark:text-amber-400 dark:hover:bg-amber-950/40 cursor-pointer"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          <span>Clear Chat</span>
+                        </button>
+
+                        {!isGroup && otherUser && !isBlockedByThem && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowActionsMenu(false);
+                              if (isBlockedByMe) {
+                                void onUnblockUser?.(otherUser.id);
+                              } else {
+                                void onBlockUser?.(otherUser.id);
+                              }
+                            }}
+                            className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-rose-600 hover:bg-rose-50 active:scale-[0.98] transition-all dark:text-rose-400 dark:hover:bg-rose-950/40 cursor-pointer"
+                          >
+                            <Ban className="h-3.5 w-3.5" />
+                            <span>
+                              {isBlockedByMe ? `Unblock ${displayName}` : `Block ${displayName}`}
+                            </span>
+                          </button>
+                        )}
+                      </motion.div>
                     )}
-                  </motion.div>
+                  </AnimatePresence>,
+                  document.body
                 )}
-              </AnimatePresence>
             </div>
 
-            <motion.button
+            <button
               type="button"
-              whileHover={{ scale: 1.08 }}
-              whileTap={{ scale: 0.91 }}
               onClick={() => setIsExportModalOpen(true)}
-              className="hidden sm:flex h-[2rem] w-[2rem] items-center justify-center rounded-full bg-[#252336] text-white transition-colors hover:bg-[#A855F7] hover:shadow-[0_0_12px_rgba(168,85,247,0.65)] dark:bg-[#191727] dark:hover:bg-[#A855F7] cursor-pointer"
+              className="hidden sm:flex h-8 w-8 items-center justify-center rounded-full bg-[#252336] text-white transition-all hover:bg-[#A855F7] hover:shadow-[0_0_12px_rgba(168,85,247,0.65)] active:scale-95 dark:bg-[#191727] dark:hover:bg-[#A855F7] cursor-pointer"
               title="Export Encrypted Chat History (JSON or PDF)"
               aria-label="Export Encrypted Chat History (JSON or PDF)"
             >
-              <Download className="h-[0.875rem] w-[0.875rem]" />
-            </motion.button>
+              <Download className="h-3.5 w-3.5" />
+            </button>
 
-            <motion.button
+            <button
               type="button"
-              whileHover={{ scale: 1.08 }}
-              whileTap={{ scale: 0.91 }}
               onClick={handleToggleDetails}
-              className="flex h-8 w-8 items-center justify-center rounded-full bg-[#252336] text-white transition-colors hover:bg-[#37334F] dark:bg-[#191727] dark:hover:bg-[#2C2845] cursor-pointer"
+              className="flex h-8 w-8 items-center justify-center rounded-full bg-[#252336] text-white transition-all hover:bg-[#37334F] active:scale-95 dark:bg-[#191727] dark:hover:bg-[#2C2845] cursor-pointer"
               title="Toggle conversation details"
               aria-label="Toggle conversation details"
             >
               <PanelRight className="h-3.5 w-3.5" />
-            </motion.button>
+            </button>
           </div>
         </div>
 
@@ -1456,13 +1611,13 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
                       />
                     )}
                   </div>
-                  <div className="flex items-center gap-2.5 rounded-2xl rounded-tl-sm bg-[#3E3B52] px-3.5 py-2.5 text-[#F7F6FC] shadow-xs dark:bg-[#2A283D] reading:bg-[#473726]">
+                  <div className="flex items-center gap-2.5 rounded-2xl rounded-tl-sm border border-slate-100 bg-white px-3.5 py-2.5 text-slate-900 shadow-sm dark:border-slate-700/60 dark:bg-slate-800 dark:text-slate-100 reading:bg-[#FAF3E3]">
                     <span className="inline-flex items-center gap-1">
-                      <span className="h-1.5 w-1.5 rounded-full bg-[#D9F99D] animate-bounce [animation-delay:-0.3s]" />
-                      <span className="h-1.5 w-1.5 rounded-full bg-[#D9F99D] animate-bounce [animation-delay:-0.15s]" />
-                      <span className="h-1.5 w-1.5 rounded-full bg-[#D9F99D] animate-bounce" />
+                      <span className="h-1.5 w-1.5 rounded-full bg-violet-600 dark:bg-[#D9F99D] animate-bounce [animation-delay:-0.3s]" />
+                      <span className="h-1.5 w-1.5 rounded-full bg-violet-600 dark:bg-[#D9F99D] animate-bounce [animation-delay:-0.15s]" />
+                      <span className="h-1.5 w-1.5 rounded-full bg-violet-600 dark:bg-[#D9F99D] animate-bounce" />
                     </span>
-                    <span className="text-[11.5px] font-medium text-[#E4E0F5] reading:text-[#FBF5EA]">
+                    <span className="text-[11.5px] font-medium text-slate-700 dark:text-slate-200 reading:text-[#47321B]">
                       {typingDisplayText}...
                     </span>
                   </div>
@@ -1493,7 +1648,7 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
 
         {/* Docked Real-Time Typing Status Pill Above Composer (always visible even when scrolled up) */}
         <AnimatePresence>
-          {isOtherTyping && (
+          {!isAnyBlocked && isOtherTyping && (
             <motion.div
               initial={{ height: 0, opacity: 0 }}
               animate={{ height: 'auto', opacity: 1 }}
@@ -1527,22 +1682,70 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
           )}
         </AnimatePresence>
 
-        {/* 3. Signature Dark Obsidian Bottom Composer Dock */}
-        <MessageComposer
-          composerRef={composerRef}
-          conversationId={conversation.id}
-          onSendMessage={sendMessage}
-          replyingTo={replyingTo}
-          onCancelReply={() => setReplyingTo(null)}
-          onTyping={notifyTyping}
-          onStopTyping={clearTyping}
-          disabled={!user || migrationNeeded}
-          placeholder={
-            migrationNeeded
-              ? 'Check Firebase & R2 diagnostics to enable messaging...'
-              : 'Type a Message'
-          }
-        />
+        {/* 3. Signature Dark Obsidian Bottom Composer Dock OR Bi-Directional Block Warning Banner */}
+        {isBlockedByThem ? (
+          <div className="shrink-0 border-t border-rose-500/25 bg-gradient-to-r from-[#2A121B] via-[#23111B] to-[#1A101A] px-4 py-3.5 text-white shadow-inner">
+            <div className="mx-auto flex max-w-2xl items-center gap-3.5">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-rose-500/20 text-rose-400 ring-1 ring-rose-500/35">
+                <ShieldAlert className="h-5 w-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className="text-xs sm:text-[13px] font-bold tracking-tight text-rose-200">
+                  You Have Been Blocked by {displayName}
+                </p>
+                <p className="mt-0.5 text-[11px] leading-snug text-rose-200/75">
+                  Encrypted messaging, voice &amp; video calls, stories, profile photo, and live
+                  online / last-seen activity are unavailable in this conversation.
+                </p>
+              </div>
+            </div>
+          </div>
+        ) : isBlockedByMe ? (
+          <div className="shrink-0 border-t border-amber-500/25 bg-gradient-to-r from-[#271F14] via-[#211B16] to-[#19161E] px-4 py-3.5 text-white shadow-inner">
+            <div className="mx-auto flex max-w-2xl flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/35">
+                  <Ban className="h-5 w-5" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs sm:text-[13px] font-bold tracking-tight text-amber-200">
+                    You Blocked {displayName} • Unblock to Send a Message or Call
+                  </p>
+                  <p className="mt-0.5 text-[11px] leading-snug text-amber-100/75">
+                    Please unblock {displayName} to resume encrypted messaging and voice or video
+                    calls.
+                  </p>
+                </div>
+              </div>
+              {otherUser && onUnblockUser && (
+                <button
+                  type="button"
+                  onClick={() => void onUnblockUser(otherUser.id)}
+                  className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[#D9F99D] px-3.5 py-2 text-xs font-bold text-[#1A2E05] shadow-sm transition-transform hover:bg-[#CCF582] active:scale-95 cursor-pointer"
+                >
+                  <Unlock className="h-3.5 w-3.5" />
+                  <span>Unblock Contact</span>
+                </button>
+              )}
+            </div>
+          </div>
+        ) : (
+          <MessageComposer
+            composerRef={composerRef}
+            conversationId={conversation.id}
+            onSendMessage={sendMessage}
+            replyingTo={replyingTo}
+            onCancelReply={() => setReplyingTo(null)}
+            onTyping={notifyTyping}
+            onStopTyping={clearTyping}
+            disabled={!user || migrationNeeded}
+            placeholder={
+              migrationNeeded
+                ? 'Check Firebase & R2 diagnostics to enable messaging...'
+                : 'Type a Message'
+            }
+          />
+        )}
       </div>
 
       {/* Column 4: Desktop Right Info & Shared Vault Panel */}
@@ -1559,7 +1762,23 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
             onAddGroupMembers={onAddGroupMembers}
             onRemoveGroupMember={onRemoveGroupMember}
             onLeaveGroup={onLeaveGroup}
-            onInspectProfile={setInspectedProfile}
+            onInspectProfile={(p) =>
+              setInspectedProfile(
+                isBlockedByThem && otherUser && p.id === otherUser.id
+                  ? { ...p, avatar_url: null, status: 'offline' }
+                  : p
+              )
+            }
+            onBlockUser={
+              !isGroup && otherUser && onBlockUser
+                ? () => void onBlockUser(otherUser.id)
+                : undefined
+            }
+            onUnblockUser={
+              !isGroup && otherUser && onUnblockUser
+                ? () => void onUnblockUser(otherUser.id)
+                : undefined
+            }
           />
         </div>
       )}
@@ -1597,8 +1816,28 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
               }}
               onInspectProfile={(p) => {
                 setMobileDetailsOpen(false);
-                setInspectedProfile(p);
+                setInspectedProfile(
+                  isBlockedByThem && otherUser && p.id === otherUser.id
+                    ? { ...p, avatar_url: null, status: 'offline' }
+                    : p
+                );
               }}
+              onBlockUser={
+                !isGroup && otherUser && onBlockUser
+                  ? () => {
+                      setMobileDetailsOpen(false);
+                      void onBlockUser(otherUser.id);
+                    }
+                  : undefined
+              }
+              onUnblockUser={
+                !isGroup && otherUser && onUnblockUser
+                  ? () => {
+                      setMobileDetailsOpen(false);
+                      void onUnblockUser(otherUser.id);
+                    }
+                  : undefined
+              }
               onClose={() => setMobileDetailsOpen(false)}
             />
           </div>
@@ -1608,9 +1847,24 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
       <ContactProfileModal
         open={inspectedProfile !== null}
         profile={inspectedProfile}
+        blockStatus={
+          inspectedProfile && otherUser && inspectedProfile.id === otherUser.id
+            ? blockStatus
+            : 'none'
+        }
+        onBlockUser={
+          inspectedProfile && otherUser && inspectedProfile.id === otherUser.id && onBlockUser
+            ? () => void onBlockUser(otherUser.id)
+            : undefined
+        }
+        onUnblockUser={
+          inspectedProfile && otherUser && inspectedProfile.id === otherUser.id && onUnblockUser
+            ? () => void onUnblockUser(otherUser.id)
+            : undefined
+        }
         onClose={() => setInspectedProfile(null)}
         onStartVoiceCall={
-          !isGroup
+          !isGroup && !isAnyBlocked
             ? () => {
                 unlockCallAudioOutput();
                 setActiveCallMode('audio');
@@ -1618,7 +1872,7 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
             : undefined
         }
         onStartVideoCall={
-          !isGroup
+          !isGroup && !isAnyBlocked
             ? () => {
                 unlockCallAudioOutput();
                 setActiveCallMode('video');

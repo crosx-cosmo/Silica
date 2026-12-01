@@ -6,7 +6,7 @@ const nextConfig: NextConfig = {
   compress: true,
   productionBrowserSourceMaps: false,
   experimental: {
-    optimizePackageImports: ['lucide-react', 'motion', 'gsap'],
+    optimizePackageImports: ['lucide-react', 'motion'],
     workerThreads: false,
     cpus: 1,
   },

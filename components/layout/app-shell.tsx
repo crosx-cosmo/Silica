@@ -17,11 +17,14 @@ import { AuthContainer } from '@/components/auth/auth-container';
 import { BiometricVaultGate } from '@/components/auth/biometric-vault-gate';
 import { ProfileSetupDialog } from '@/components/auth/profile-setup-dialog';
 import { ProfileSettingsDialog } from '@/components/profile/profile-settings-dialog';
+import { ContactProfileModal } from '@/components/profile/contact-profile-modal';
+import { AboutCreditsCard } from '@/components/profile/about-credits-card';
 import { EmailSupportDialog } from '@/components/support/email-support-dialog';
 import { SilicaLogo } from '@/components/ui/silica-logo';
 import {
   NavigationTab,
   ConversationSummary,
+  ContactBlockStatus,
   StoryGroup,
   StoryItem,
 } from '@/types/chat.types';
@@ -43,7 +46,10 @@ import {
   removeGroupMember,
   leaveGroupConversation,
 } from '@/lib/services/conversation-service';
-import { sendMessage as sendFirestoreMessage } from '@/lib/services/message-service';
+import {
+  sendMessage as sendFirestoreMessage,
+  markConversationAsRead,
+} from '@/lib/services/message-service';
 import {
   subscribeActiveStories,
   buildEphemeralStoryReactionContent,
@@ -69,9 +75,15 @@ import {
   notifyIncomingCall,
 } from '@/lib/services/notification-service';
 import {
+  playMessageReceivedSfx,
+  playStoryReactionSfx,
+} from '@/lib/services/sound-fx';
+import {
   sendFriendRequest,
   confirmFriendRequest,
   removeOrCancelFriendship,
+  blockUser,
+  unblockUser,
   subscribeUserFriendships,
   type FriendshipsSnapshot,
 } from '@/lib/services/friend-service';
@@ -109,6 +121,10 @@ import {
   Trash2,
   Mail,
   LifeBuoy,
+  MessageSquare,
+  Users,
+  Archive,
+  Settings,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 
@@ -132,6 +148,7 @@ export function AppShell() {
   const [isCreateGroupOpen, setIsCreateGroupOpen] = React.useState(false);
   const [isAddStoryOpen, setIsAddStoryOpen] = React.useState(false);
   const [viewerStoryGroupIndex, setViewerStoryGroupIndex] = React.useState<number | null>(null);
+  const [inspectedListProfile, setInspectedListProfile] = React.useState<UserProfile | null>(null);
   const [storiesState, setStoriesState] = React.useState<{
     userId: string | null;
     groups: StoryGroup[];
@@ -152,6 +169,8 @@ export function AppShell() {
   const [friendshipsState, setFriendshipsState] = React.useState<FriendshipsSnapshot>({
     records: [],
     friendIds: new Set<string>(),
+    blockedByMeIds: new Set<string>(),
+    blockedByThemIds: new Set<string>(),
     incomingRequests: [],
     outgoingRequests: [],
     relationByUserId: {},
@@ -224,50 +243,117 @@ export function AppShell() {
     [user, conversationsState]
   );
 
-  // STRICT FRIENDS-ONLY STORY PRIVACY:
-  // If someone is NOT your confirmed friend, they cannot see your Story and you cannot see theirs.
+  // STRICT FRIENDS-ONLY & BLOCK-AWARE STORY PRIVACY:
+  // If someone is NOT your confirmed friend or either person has blocked the other, they cannot see your Story and you cannot see theirs.
   const storyGroups = React.useMemo(() => {
     if (!user || storiesState.userId !== user.id) return [];
     return storiesState.groups.filter(
-      (g) => g.author_id === user.id || friendshipsState.friendIds.has(g.author_id)
+      (g) =>
+        g.author_id === user.id ||
+        (friendshipsState.friendIds.has(g.author_id) &&
+          !friendshipsState.blockedByMeIds.has(g.author_id) &&
+          !friendshipsState.blockedByThemIds.has(g.author_id))
     );
-  }, [user, storiesState, friendshipsState.friendIds]);
+  }, [
+    user,
+    storiesState,
+    friendshipsState.friendIds,
+    friendshipsState.blockedByMeIds,
+    friendshipsState.blockedByThemIds,
+  ]);
 
-  // STRICT FRIENDS-ONLY STATUS / PRESENCE PRIVACY:
-  // Only query and expose live online status for confirmed friends!
+  // Subscribe to live online status for all confirmed friends AND all unblocked active conversation participants
   const partnerIds = React.useMemo(() => {
     const ids = new Set<string>();
-    friendshipsState.friendIds.forEach((fid) => ids.add(fid));
+    const isBlockedId = (targetId: string) =>
+      friendshipsState.blockedByMeIds.has(targetId) ||
+      friendshipsState.blockedByThemIds.has(targetId);
+
+    friendshipsState.friendIds.forEach((fid) => {
+      if (!isBlockedId(fid)) {
+        ids.add(fid);
+      }
+    });
     rawConversations.forEach((c) => {
       if (
         c.other_participant?.id &&
-        friendshipsState.friendIds.has(c.other_participant.id)
+        c.other_participant.id !== user?.id &&
+        !isBlockedId(c.other_participant.id)
       ) {
         ids.add(c.other_participant.id);
       }
       (c.participant_profiles || []).forEach((p) => {
-        if (p?.id && p.id !== user?.id && friendshipsState.friendIds.has(p.id)) {
+        if (p?.id && p.id !== user?.id && !isBlockedId(p.id)) {
           ids.add(p.id);
+        }
+      });
+      (c.participants || []).forEach((pid) => {
+        if (pid && pid !== user?.id && !isBlockedId(pid)) {
+          ids.add(pid);
         }
       });
     });
     return Array.from(ids);
-  }, [rawConversations, user?.id, friendshipsState.friendIds]);
+  }, [
+    rawConversations,
+    user?.id,
+    friendshipsState.friendIds,
+    friendshipsState.blockedByMeIds,
+    friendshipsState.blockedByThemIds,
+  ]);
 
-  // Real-time Firestore presence subscription strictly for confirmed friends
+  // Real-time Firestore presence subscription for all conversation partners & friends
   const { presenceMap } = useUsersPresence(partnerIds);
+  const [presenceClockMs, setPresenceClockMs] = React.useState<number>(() => Date.now());
+
+  React.useEffect(() => {
+    const id = window.setInterval(() => {
+      setPresenceClockMs(Date.now());
+    }, 15_000);
+    return () => window.clearInterval(id);
+  }, []);
 
   const conversations = React.useMemo(() => {
     return rawConversations.map((conv) => {
+      const lastMsgTimeMs = conv.last_message?.created_at
+        ? new Date(conv.last_message.created_at).getTime()
+        : 0;
+      const isRecentPartnerMessage = (targetUid: string) =>
+        Boolean(
+          conv.last_message?.sender_id === targetUid &&
+            !Number.isNaN(lastMsgTimeMs) &&
+            presenceClockMs - lastMsgTimeMs < 55_000
+        );
+
       const hydratedParticipantProfiles = (conv.participant_profiles || []).map((p) => {
         if (p.id === user?.id) {
           return { ...p, status: ownStatus };
         }
-        const isFriend = friendshipsState.friendIds.has(p.id);
-        const live = isFriend ? presenceMap[p.id] : undefined;
-        const fallbackLastSeen = isFriend
-          ? p.last_seen_at || p.updated_at || p.created_at
-          : undefined;
+        if (friendshipsState.blockedByThemIds.has(p.id)) {
+          return {
+            ...p,
+            avatar_url: null,
+            status: 'offline' as const,
+            last_seen_at: undefined,
+          };
+        }
+        if (friendshipsState.blockedByMeIds.has(p.id)) {
+          return {
+            ...p,
+            status: 'offline' as const,
+            last_seen_at: undefined,
+          };
+        }
+        const live = presenceMap[p.id];
+        const recentlyActive = isRecentPartnerMessage(p.id);
+        const fallbackLastSeen = p.last_seen_at || p.updated_at || p.created_at;
+        if (live?.isOnline || recentlyActive) {
+          return {
+            ...p,
+            status: 'online' as const,
+            last_seen_at: live?.lastSeenAtIso || conv.last_message?.created_at || fallbackLastSeen,
+          };
+        }
         return live
           ? {
               ...p,
@@ -276,7 +362,7 @@ export function AppShell() {
             }
           : {
               ...p,
-              status: 'offline' as const,
+              status: (p.status === 'online' ? 'online' : 'offline') as 'online' | 'offline',
               ...(fallbackLastSeen ? { last_seen_at: fallbackLastSeen } : {}),
             };
       });
@@ -285,27 +371,91 @@ export function AppShell() {
       if (!partner) {
         return {
           ...conv,
+          block_status: 'none' as ContactBlockStatus,
+          unread_count: conv.id === selectedConversationId ? 0 : conv.unread_count,
           participant_profiles: hydratedParticipantProfiles,
         };
       }
-      const isPartnerFriend = friendshipsState.friendIds.has(partner.id);
-      const livePresence = isPartnerFriend ? presenceMap[partner.id] : undefined;
-      const fallbackPartnerLastSeen = isPartnerFriend
-        ? partner.last_seen_at || partner.updated_at || partner.created_at
-        : undefined;
-      if (!livePresence) {
+
+      const isBlockedByMe = friendshipsState.blockedByMeIds.has(partner.id);
+      const isBlockedByThem = friendshipsState.blockedByThemIds.has(partner.id);
+      const blockStatus: ContactBlockStatus = isBlockedByMe
+        ? 'blocked_by_me'
+        : isBlockedByThem
+        ? 'blocked_by_them'
+        : 'none';
+
+      // When the other person blocked the current user: hide DP, Online, and Last Seen
+      if (isBlockedByThem) {
         return {
           ...conv,
+          block_status: blockStatus,
+          avatar_url: null,
+          unread_count: conv.id === selectedConversationId ? 0 : conv.unread_count,
+          participant_profiles: hydratedParticipantProfiles,
+          other_participant: {
+            ...partner,
+            avatar_url: null,
+            status: 'offline' as const,
+            last_seen_at: undefined,
+          },
+        };
+      }
+
+      // When the current user blocked the other person: hide Online and Last Seen
+      if (isBlockedByMe) {
+        return {
+          ...conv,
+          block_status: blockStatus,
+          unread_count: conv.id === selectedConversationId ? 0 : conv.unread_count,
           participant_profiles: hydratedParticipantProfiles,
           other_participant: {
             ...partner,
             status: 'offline' as const,
+            last_seen_at: undefined,
+          },
+        };
+      }
+
+      const livePresence = presenceMap[partner.id];
+      const partnerRecentlySent = isRecentPartnerMessage(partner.id);
+      const fallbackPartnerLastSeen =
+        partner.last_seen_at || partner.updated_at || partner.created_at;
+
+      if (livePresence?.isOnline || partnerRecentlySent) {
+        return {
+          ...conv,
+          block_status: blockStatus,
+          unread_count: conv.id === selectedConversationId ? 0 : conv.unread_count,
+          participant_profiles: hydratedParticipantProfiles,
+          other_participant: {
+            ...partner,
+            status: 'online' as const,
+            last_seen_at:
+              livePresence?.lastSeenAtIso ||
+              conv.last_message?.created_at ||
+              fallbackPartnerLastSeen,
+          },
+        };
+      }
+
+      if (!livePresence) {
+        return {
+          ...conv,
+          block_status: blockStatus,
+          unread_count: conv.id === selectedConversationId ? 0 : conv.unread_count,
+          participant_profiles: hydratedParticipantProfiles,
+          other_participant: {
+            ...partner,
+            status: (partner.status === 'online' ? 'online' : 'offline') as 'online' | 'offline',
             ...(fallbackPartnerLastSeen ? { last_seen_at: fallbackPartnerLastSeen } : {}),
           },
         };
       }
       return {
         ...conv,
+        block_status: blockStatus,
+        unread_count: conv.id === selectedConversationId ? 0 : conv.unread_count,
         participant_profiles: hydratedParticipantProfiles,
         other_participant: {
           ...partner,
@@ -314,7 +464,16 @@ export function AppShell() {
         },
       };
     });
-  }, [rawConversations, presenceMap, user?.id, ownStatus, friendshipsState.friendIds]);
+  }, [
+    rawConversations,
+    presenceMap,
+    user?.id,
+    ownStatus,
+    presenceClockMs,
+    selectedConversationId,
+    friendshipsState.blockedByMeIds,
+    friendshipsState.blockedByThemIds,
+  ]);
 
   const activeConversations = React.useMemo(
     () => conversations.filter((c) => !c.is_archived),
@@ -405,6 +564,9 @@ export function AppShell() {
                   setActiveTab(conv.is_archived ? 'archive' : 'chats');
                 },
               });
+              if (!conv.is_muted) {
+                playMessageReceivedSfx();
+              }
             }
 
             if (!Number.isNaN(ms) && ms > prevMs) {
@@ -413,7 +575,25 @@ export function AppShell() {
           });
         }
 
-        setConversationsState({ userId: uid, items: updated, error: null });
+        const isTabCurrentlyVisible =
+          typeof document === 'undefined' || document.visibilityState === 'visible';
+        const activeSelectedId = selectedConversationIdRef.current;
+
+        const normalizedItems = updated.map((conv) => {
+          if (isTabCurrentlyVisible && activeSelectedId && conv.id === activeSelectedId && conv.unread_count > 0) {
+            void markConversationAsRead(conv.id, uid, conv.participants);
+            return {
+              ...conv,
+              unread_count: 0,
+              last_message: conv.last_message
+                ? { ...conv.last_message, is_read: true }
+                : null,
+            };
+          }
+          return conv;
+        });
+
+        setConversationsState({ userId: uid, items: normalizedItems, error: null });
       },
       (errMessage) => {
         setConversationsState({ userId: uid, items: [], error: errMessage });
@@ -424,6 +604,80 @@ export function AppShell() {
       unsubscribe();
     };
   }, [user, needsEmailVerification, isVaultBiometricallyUnlocked]);
+
+  // Instant 0ms local conversation snippet, timestamp, and read-badge sync
+  React.useEffect(() => {
+    if (typeof window === 'undefined' || !user) return;
+    const handleSnippetUpdate = (event: Event) => {
+      const custom = event as CustomEvent<{
+        conversationId?: string;
+        lastMessage?: ConversationSummary['last_message'];
+      }>;
+      const convId = custom.detail?.conversationId;
+      const lastMessage = custom.detail?.lastMessage;
+      if (!convId || !lastMessage) return;
+
+      setConversationsState((prev) => {
+        if (prev.userId !== user.id) return prev;
+        const nextItems = sortConversationSummaries(
+          prev.items.map((item) =>
+            item.id === convId
+              ? {
+                  ...item,
+                  unread_count: 0,
+                  last_message: lastMessage,
+                  last_message_at: lastMessage.created_at,
+                  updated_at: lastMessage.created_at,
+                }
+              : item
+          )
+        );
+        return { ...prev, items: nextItems };
+      });
+    };
+
+    const handleReadUpdate = (event: Event) => {
+      const custom = event as CustomEvent<{
+        conversationId?: string;
+        userId?: string;
+      }>;
+      const convId = custom.detail?.conversationId;
+      if (!convId) return;
+
+      setConversationsState((prev) => {
+        if (prev.userId !== user.id) return prev;
+        let changed = false;
+        const nextItems = prev.items.map((item) => {
+          if (item.id !== convId) return item;
+          if (item.unread_count === 0 && (!item.last_message || item.last_message.is_read)) {
+            return item;
+          }
+          changed = true;
+          return {
+            ...item,
+            unread_count: 0,
+            last_message: item.last_message
+              ? { ...item.last_message, is_read: true }
+              : null,
+          };
+        });
+        return changed ? { ...prev, items: nextItems } : prev;
+      });
+    };
+
+    window.addEventListener('silica:conversation-snippet-update', handleSnippetUpdate);
+    window.addEventListener('silica:conversation-read-update', handleReadUpdate);
+    return () => {
+      window.removeEventListener('silica:conversation-snippet-update', handleSnippetUpdate);
+      window.removeEventListener('silica:conversation-read-update', handleReadUpdate);
+    };
+  }, [user]);
+
+  // Persist lastReadAt in Firestore and trigger silica:conversation-read-update whenever a conversation is selected
+  React.useEffect(() => {
+    if (!user || !selectedConversationId) return;
+    void markConversationAsRead(selectedConversationId, user.id);
+  }, [user, selectedConversationId]);
 
   // Real-time Firestore subscription for active 24-hour Stories
   React.useEffect(() => {
@@ -445,6 +699,17 @@ export function AppShell() {
     const uid = user.id;
 
     const unsubscribe = subscribeToIncomingCalls(uid, (ringingCall) => {
+      // Automatically ignore & decline incoming calls from blocked contacts
+      if (
+        ringingCall &&
+        (friendshipsState.blockedByMeIds.has(ringingCall.callerId) ||
+          friendshipsState.blockedByThemIds.has(ringingCall.callerId))
+      ) {
+        void updateCallSessionStatus(ringingCall.callId, 'declined');
+        setIncomingCall(null);
+        return;
+      }
+
       if (
         ringingCall &&
         acceptedIncomingCall?.callId !== ringingCall.callId &&
@@ -479,7 +744,14 @@ export function AppShell() {
     return () => {
       unsubscribe();
     };
-  }, [user, needsEmailVerification, isVaultBiometricallyUnlocked, acceptedIncomingCall?.callId]);
+  }, [
+    user,
+    needsEmailVerification,
+    isVaultBiometricallyUnlocked,
+    acceptedIncomingCall?.callId,
+    friendshipsState.blockedByMeIds,
+    friendshipsState.blockedByThemIds,
+  ]);
 
   const handleToggleConversationPref = React.useCallback(
     async (
@@ -662,6 +934,35 @@ export function AppShell() {
         return;
       }
       toast.info('Friend request removed.');
+    },
+    [user]
+  );
+
+  // Bi-directional Contact Block & Unblock handlers
+  const handleBlockUser = React.useCallback(
+    async (targetUserId: string) => {
+      if (!user || !targetUserId || targetUserId === user.id) return;
+      const res = await blockUser(user.id, targetUserId);
+      if (!res.success) {
+        toast.error(res.error || 'Could not block contact.');
+        return;
+      }
+      toast.success(
+        'Contact blocked. They can no longer see your Story, DP, Online status, or Last Seen, and calls/messages are paused.'
+      );
+    },
+    [user]
+  );
+
+  const handleUnblockUser = React.useCallback(
+    async (targetUserId: string) => {
+      if (!user || !targetUserId || targetUserId === user.id) return;
+      const res = await unblockUser(user.id, targetUserId);
+      if (!res.success) {
+        toast.error(res.error || 'Could not unblock contact.');
+        return;
+      }
+      toast.success('Contact unblocked. Encrypted messaging and calls are now restored.');
     },
     [user]
   );
@@ -874,6 +1175,7 @@ export function AppShell() {
         toast.error(sendRes.error);
         return;
       }
+      playStoryReactionSfx();
       toast.success(`Sent ${emoji} reaction to ${story.author_name.split(' ')[0]}'s story`);
     },
     [user]
@@ -1060,6 +1362,31 @@ export function AppShell() {
         onOpenChange={setIsSupportDialogOpen}
       />
 
+      <ContactProfileModal
+        open={inspectedListProfile !== null}
+        profile={inspectedListProfile}
+        blockStatus={
+          inspectedListProfile
+            ? friendshipsState.blockedByMeIds.has(inspectedListProfile.id)
+              ? 'blocked_by_me'
+              : friendshipsState.blockedByThemIds.has(inspectedListProfile.id)
+              ? 'blocked_by_them'
+              : 'none'
+            : 'none'
+        }
+        onClose={() => setInspectedListProfile(null)}
+        onBlockUser={
+          inspectedListProfile
+            ? () => handleBlockUser(inspectedListProfile.id)
+            : undefined
+        }
+        onUnblockUser={
+          inspectedListProfile
+            ? () => handleUnblockUser(inspectedListProfile.id)
+            : undefined
+        }
+      />
+
       <UserSearchDialog
         open={isSearchDialogOpen}
         onOpenChange={setIsSearchDialogOpen}
@@ -1134,24 +1461,27 @@ export function AppShell() {
 
       {/* Floating Rounded-3xl Workspace Frame */}
       <div className="flex flex-1 min-h-0 w-full flex-col overflow-hidden bg-white dark:bg-[#151520] md:rounded-[1.625rem] md:border md:border-[#E5E2F5] md:dark:border-[#242236] md:shadow-[0_24px_60px_-20px_rgba(44,39,88,0.16)]">
-        {/* Mobile-only Compact Header */}
-        <Header
-          activeSectionTitle={
-            activeTab === 'chats'
-              ? 'My chats'
-              : activeTab === 'contacts'
-              ? 'Contacts'
-              : activeTab === 'archive'
-              ? 'Archive'
-              : 'Settings'
-          }
-          onMobileMenuToggle={() => setIsMobileNavOpen((prev) => !prev)}
-          onOpenSupport={() => setIsSupportDialogOpen(true)}
-        />
+        {/* Mobile-only Compact Header (hidden when inside an active mobile chat thread so chat header takes full top space) */}
+        {(!isMobile || !selectedConversationId) && (
+          <Header
+            activeSectionTitle={
+              activeTab === 'chats'
+                ? 'My chats'
+                : activeTab === 'contacts'
+                ? 'Contacts'
+                : activeTab === 'archive'
+                ? 'Archive'
+                : 'Settings'
+            }
+            onMobileMenuToggle={() => setIsMobileNavOpen((prev) => !prev)}
+            onStartNewChat={() => setIsSearchDialogOpen(true)}
+            onOpenSupport={() => setIsSupportDialogOpen(true)}
+          />
+        )}
 
         {/* Main 4-Column Workspace */}
         <div className="relative flex flex-1 min-h-0 overflow-hidden">
-          {/* Column 1: Left Navigation Sidebar (Desktop) */}
+          {/* Column 1: Left Navigation Sidebar (Desktop & Tablet) */}
           <SidebarNav
             activeTab={activeTab}
             onTabChange={(tab) => {
@@ -1183,7 +1513,7 @@ export function AppShell() {
             className="hidden md:flex"
           />
 
-          {/* Mobile Navigation Drawer with Smooth Framer Motion Spring Transition */}
+          {/* Mobile Navigation Drawer */}
           <AnimatePresence>
             {isMobileNavOpen && (
               <motion.div
@@ -1191,17 +1521,17 @@ export function AppShell() {
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0 }}
-                transition={{ duration: 0.2 }}
+                transition={{ duration: 0.16 }}
                 className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs md:hidden"
                 onClick={() => setIsMobileNavOpen(false)}
               >
                 <motion.div
                   key="mobile-nav-panel"
-                  initial={{ x: '-100%', opacity: 0.85 }}
-                  animate={{ x: 0, opacity: 1 }}
-                  exit={{ x: '-100%', opacity: 0.85 }}
-                  transition={{ type: 'spring', stiffness: 380, damping: 32 }}
-                  className="relative h-full w-[15.625rem] bg-white shadow-2xl dark:bg-[#151520]"
+                  initial={{ x: '-100%' }}
+                  animate={{ x: 0 }}
+                  exit={{ x: '-100%' }}
+                  transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+                  className="relative h-full w-[16rem] bg-white shadow-2xl dark:bg-[#151520]"
                   onClick={(e) => e.stopPropagation()}
                 >
                   <SidebarNav
@@ -1286,6 +1616,7 @@ export function AppShell() {
                 onToggleArchive={(id, next) =>
                   void handleToggleConversationPref(id, 'isArchived', next)
                 }
+                onInspectProfile={(p) => setInspectedListProfile(p)}
                 isLoading={isLoadingConversations}
                 error={conversationsError}
                 onRetry={loadConversations}
@@ -1297,12 +1628,15 @@ export function AppShell() {
                 onStartConversation={handleStartDirectConversation}
                 isStartingConversation={isStartingChat}
                 friendIds={friendshipsState.friendIds}
+                blockedByMeIds={friendshipsState.blockedByMeIds}
                 incomingRequests={friendshipsState.incomingRequests}
                 outgoingRequests={friendshipsState.outgoingRequests}
                 relationByUserId={friendshipsState.relationByUserId}
                 onOpenUserSearch={() => setIsSearchDialogOpen(true)}
                 onConfirmFriendRequest={handleConfirmFriendRequest}
                 onDeclineOrCancelRequest={handleDeclineOrCancelFriendRequest}
+                onBlockUser={handleBlockUser}
+                onUnblockUser={handleUnblockUser}
               />
             )}
 
@@ -1320,6 +1654,7 @@ export function AppShell() {
                 onToggleArchive={(id, next) =>
                   void handleToggleConversationPref(id, 'isArchived', next)
                 }
+                onInspectProfile={(p) => setInspectedListProfile(p)}
                 isLoading={isLoadingConversations}
                 error={conversationsError}
                 onRetry={loadConversations}
@@ -1331,9 +1666,7 @@ export function AppShell() {
                 <h2 className="mb-3 text-[17px] font-bold tracking-tight text-[#1D1B2B] dark:text-white">
                   Settings
                 </h2>
-                <motion.div
-                  whileHover={{ y: -2, scale: 1.01 }}
-                  whileTap={{ scale: 0.985 }}
+                <div
                   onClick={() => setIsProfileSettingsOpen(true)}
                   role="button"
                   tabIndex={0}
@@ -1344,7 +1677,7 @@ export function AppShell() {
                     }
                   }}
                   title="Click to upload DP or edit profile"
-                  className="flex items-center gap-3 p-3.5 rounded-2xl border border-[#ECEAF7] bg-[#F8F7FD] hover:border-[#A855F7]/50 transition-colors cursor-pointer dark:border-[#27253B] dark:bg-[#1C1B2B] mb-4"
+                  className="mb-4 flex items-center gap-3 rounded-2xl border border-[#ECEAF7] bg-[#F8F7FD] p-3.5 transition-colors hover:border-[#A855F7]/50 dark:border-[#27253B] dark:bg-[#1C1B2B] cursor-pointer"
                 >
                   <Avatar
                     size="lg"
@@ -1363,7 +1696,7 @@ export function AppShell() {
                       {user.email}
                     </p>
                   </div>
-                </motion.div>
+                </div>
 
                 {/* Luxury Theme Studio Section */}
                 <div className="mb-4 rounded-2xl border border-[#ECEAF7] bg-[#FAF9FF] p-3 dark:border-[#27253B] dark:bg-[#1B1A2A]">
@@ -1380,9 +1713,7 @@ export function AppShell() {
 
                 <div className="space-y-2 text-left">
                   {/* Read Receipts (Double-Checkmark Status) Privacy Setting */}
-                  <motion.div
-                    whileHover={{ scale: 1.01 }}
-                    whileTap={{ scale: 0.985 }}
+                  <div
                     onClick={() => {
                       const nextEnabled = !readReceiptsEnabled;
                       void setReadReceiptsEnabled(nextEnabled);
@@ -1428,12 +1759,10 @@ export function AppShell() {
                       size="sm"
                       ariaLabel="Toggle message read receipts (double-checkmark status)"
                     />
-                  </motion.div>
+                  </div>
 
                   {/* Presence Status Toggle */}
-                  <motion.div
-                    whileHover={{ scale: 1.01 }}
-                    whileTap={{ scale: 0.985 }}
+                  <div
                     onClick={() => {
                       const nextOffline = !appearOffline;
                       void setAppearOffline(nextOffline);
@@ -1452,7 +1781,7 @@ export function AppShell() {
                         void setAppearOffline(nextOffline);
                       }
                     }}
-                    className="flex w-full items-center justify-between gap-2.5 rounded-xl border border-[#ECEAF7] bg-white px-3 h-10 text-xs transition-colors hover:border-[#CFC8F4] dark:border-[#27253B] dark:bg-[#1B1A2A] dark:hover:border-[#3A3656] cursor-pointer"
+                    className="flex h-10 w-full items-center justify-between gap-2.5 rounded-xl border border-[#ECEAF7] bg-white px-3 text-xs transition-colors hover:border-[#CFC8F4] dark:border-[#27253B] dark:bg-[#1B1A2A] dark:hover:border-[#3A3656] cursor-pointer"
                   >
                     <span className="flex items-center gap-2.5 font-medium text-[#1D1B2B] dark:text-white">
                       <Radio
@@ -1486,12 +1815,10 @@ export function AppShell() {
                         ariaLabel="Toggle online presence visibility"
                       />
                     </div>
-                  </motion.div>
+                  </div>
 
                   {/* Message Sounds Toggle */}
-                  <motion.div
-                    whileHover={{ scale: 1.01 }}
-                    whileTap={{ scale: 0.985 }}
+                  <div
                     onClick={() => {
                       const nextSound = !notificationPrefs.soundEnabled;
                       saveNotificationPreferences({ soundEnabled: nextSound });
@@ -1511,7 +1838,7 @@ export function AppShell() {
                         saveNotificationPreferences({ soundEnabled: nextSound });
                       }
                     }}
-                    className="flex w-full items-center justify-between gap-2.5 rounded-xl border border-[#ECEAF7] bg-white px-3 h-10 text-xs transition-colors hover:border-[#CFC8F4] dark:border-[#27253B] dark:bg-[#1B1A2A] dark:hover:border-[#3A3656] cursor-pointer"
+                    className="flex h-10 w-full items-center justify-between gap-2.5 rounded-xl border border-[#ECEAF7] bg-white px-3 text-xs transition-colors hover:border-[#CFC8F4] dark:border-[#27253B] dark:bg-[#1B1A2A] dark:hover:border-[#3A3656] cursor-pointer"
                   >
                     <span className="flex items-center gap-2.5 font-medium text-[#1D1B2B] dark:text-white">
                       {notificationPrefs.soundEnabled ? (
@@ -1519,14 +1846,14 @@ export function AppShell() {
                       ) : (
                         <VolumeX className="h-4 w-4 text-[#8D89A3]" />
                       )}
-                      <span>Message Sounds</span>
+                      <span>App Sounds</span>
                     </span>
                     <PremiumSwitch
                       checked={notificationPrefs.soundEnabled}
                       size="sm"
-                      ariaLabel="Toggle message sound effects"
+                      ariaLabel="Toggle app sound effects"
                     />
-                  </motion.div>
+                  </div>
 
                   {/* Custom Subtle Notification Chime Selector */}
                   <div className="rounded-2xl border border-[#ECEAF7] bg-[#FAF9FF] p-3 dark:border-[#27253B] dark:bg-[#1B1A2A]">
@@ -1541,11 +1868,9 @@ export function AppShell() {
                       {NOTIFICATION_SOUNDS.map((chime) => {
                         const isChosen = notificationPrefs.soundId === chime.id;
                         return (
-                          <motion.button
+                          <button
                             key={chime.id}
                             type="button"
-                            whileHover={{ x: 2, scale: 1.01 }}
-                            whileTap={{ scale: 0.98 }}
                             onClick={() => {
                               saveNotificationPreferences({
                                 soundId: chime.id,
@@ -1578,16 +1903,14 @@ export function AppShell() {
                                 <Play className="h-2.5 w-2.5 ml-0.5" />
                               )}
                             </span>
-                          </motion.button>
+                          </button>
                         );
                       })}
                     </div>
                   </div>
 
                   {/* Desktop Alerts Toggle */}
-                  <motion.div
-                    whileHover={{ scale: 1.01 }}
-                    whileTap={{ scale: 0.985 }}
+                  <div
                     onClick={async () => {
                       const nextDesktop = !notificationPrefs.desktopEnabled;
                       if (nextDesktop) {
@@ -1612,7 +1935,7 @@ export function AppShell() {
                     }}
                     role="button"
                     tabIndex={0}
-                    className="flex w-full items-center justify-between gap-2.5 rounded-xl border border-[#ECEAF7] bg-white px-3 h-10 text-xs transition-colors hover:border-[#CFC8F4] dark:border-[#27253B] dark:bg-[#1B1A2A] dark:hover:border-[#3A3656] cursor-pointer"
+                    className="flex h-10 w-full items-center justify-between gap-2.5 rounded-xl border border-[#ECEAF7] bg-white px-3 text-xs transition-colors hover:border-[#CFC8F4] dark:border-[#27253B] dark:bg-[#1B1A2A] dark:hover:border-[#3A3656] cursor-pointer"
                   >
                     <span className="flex items-center gap-2.5 font-medium text-[#1D1B2B] dark:text-white">
                       {notificationPrefs.desktopEnabled ? (
@@ -1627,19 +1950,17 @@ export function AppShell() {
                       size="sm"
                       ariaLabel="Toggle desktop notifications"
                     />
-                  </motion.div>
+                  </div>
 
-                  <motion.div whileHover={{ scale: 1.01 }} whileTap={{ scale: 0.985 }}>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => setIsProfileSettingsOpen(true)}
-                      className="w-full justify-start gap-2.5 text-xs h-10 rounded-xl cursor-pointer"
-                    >
-                      <User className="h-4 w-4 text-[#7A68F0]" />
-                      <span>Edit Profile & Handle</span>
-                    </Button>
-                  </motion.div>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setIsProfileSettingsOpen(true)}
+                    className="w-full justify-start gap-2.5 text-xs h-10 rounded-xl cursor-pointer"
+                  >
+                    <User className="h-4 w-4 text-[#7A68F0]" />
+                    <span>Edit Profile & Handle</span>
+                  </Button>
 
                   {/* WebAuthn Biometric Passkey & Vault Security Card */}
                   <div className="mt-3 rounded-2xl border border-[#ECEAF7] bg-[#FAF9FF] p-3 dark:border-[#27253B] dark:bg-[#1B1A2A] space-y-2.5">
@@ -1756,69 +2077,76 @@ export function AppShell() {
                   </div>
 
                   {/* Email-Only Contact Support Button in Settings */}
-                  <motion.div whileHover={{ scale: 1.01 }} whileTap={{ scale: 0.985 }}>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => setIsSupportDialogOpen(true)}
-                      className="w-full justify-between gap-2.5 text-xs h-10 rounded-xl mt-2 border-[#DDD6FA] bg-[#F8F6FF] hover:bg-[#EFEAFF] dark:border-[#322C50] dark:bg-[#1D1A30] dark:hover:bg-[#26223E] cursor-pointer"
-                    >
-                      <span className="flex items-center gap-2.5">
-                        <LifeBuoy className="h-4 w-4 text-[#7A68F0] dark:text-[#D9F99D]" />
-                        <span className="font-semibold">Contact Support (Email Only)</span>
-                      </span>
-                      <span className="inline-flex items-center gap-1 rounded-full bg-[#EFEAFF] px-2 py-0.5 text-[10px] font-bold text-[#5E4FD4] dark:bg-[#2A2644] dark:text-[#D9F99D]">
-                        <Mail className="h-3 w-3" />
-                        <span>Email</span>
-                      </span>
-                    </Button>
-                  </motion.div>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setIsSupportDialogOpen(true)}
+                    className="w-full justify-between gap-2.5 text-xs h-10 rounded-xl mt-2 border-[#DDD6FA] bg-[#F8F6FF] hover:bg-[#EFEAFF] dark:border-[#322C50] dark:bg-[#1D1A30] dark:hover:bg-[#26223E] cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <LifeBuoy className="h-4 w-4 text-[#7A68F0] dark:text-[#D9F99D]" />
+                      <span className="font-semibold">Contact Support (Email Only)</span>
+                    </span>
+                    <span className="inline-flex items-center gap-1 rounded-full bg-[#EFEAFF] px-2 py-0.5 text-[10px] font-bold text-[#5E4FD4] dark:bg-[#2A2644] dark:text-[#D9F99D]">
+                      <Mail className="h-3 w-3" />
+                      <span>Email</span>
+                    </span>
+                  </Button>
 
-                  <motion.div whileHover={{ scale: 1.01 }} whileTap={{ scale: 0.985 }}>
-                    <Button
-                      variant="destructive"
-                      size="sm"
-                      onClick={() => signOut()}
-                      className="w-full justify-start gap-2.5 text-xs h-10 rounded-xl mt-3 cursor-pointer"
-                    >
-                      <LogOut className="h-4 w-4" />
-                      <span>Sign Out</span>
-                    </Button>
-                  </motion.div>
+                  {/* Settings -> About -> Credits & Eagle Tier Diagnostics */}
+                  <AboutCreditsCard />
+
+                  <Button
+                    variant="destructive"
+                    size="sm"
+                    onClick={() => signOut()}
+                    className="w-full justify-start gap-2.5 text-xs h-10 rounded-xl mt-3 cursor-pointer"
+                  >
+                    <LogOut className="h-4 w-4" />
+                    <span>Sign Out</span>
+                  </Button>
                 </div>
               </div>
             )}
           </section>
 
-          {/* Columns 3 & 4: Active Chat Card + Right Details Panel */}
+          {/* Columns 3 & 4: Active Chat Card + Right Details Panel (Zero-Latency SPA Stage) */}
           <main
-            className={`relative flex h-full flex-1 min-w-0 overflow-hidden bg-[#FAF9FF] p-2.5 lg:p-3 dark:bg-[#10101A] ${
+            className={`relative flex h-full flex-1 min-w-0 overflow-hidden bg-[#FAF9FF] p-2 sm:p-2.5 lg:p-3 dark:bg-[#10101A] ${
               isMobile && !selectedConversationId ? 'hidden md:flex' : 'flex'
             }`}
             aria-label="Active conversation stage"
           >
             {selectedConversation ? (
-              <ActiveConversationView
-                conversation={selectedConversation}
-                conversations={conversations}
-                onBack={() => setSelectedConversationId(null)}
-                isMobile={isMobile}
-                onStartNewChat={() => setIsSearchDialogOpen(true)}
-                onTogglePin={(next) =>
-                  void handleToggleConversationPref(selectedConversation.id, 'isPinned', next)
-                }
-                onToggleMute={(next) =>
-                  void handleToggleConversationPref(selectedConversation.id, 'isMuted', next)
-                }
-                onToggleArchive={(next) =>
-                  void handleToggleConversationPref(selectedConversation.id, 'isArchived', next)
-                }
-                onUpdateDisappearingTimer={handleUpdateDisappearingTimer}
-                onUpdateGroup={handleUpdateGroup}
-                onAddGroupMembers={handleAddGroupMembers}
-                onRemoveGroupMember={handleRemoveGroupMember}
-                onLeaveGroup={handleLeaveGroup}
-              />
+              <div key={selectedConversation.id} className="flex h-full w-full min-w-0">
+                <ActiveConversationView
+                  conversation={selectedConversation}
+                  conversations={conversations}
+                  onBack={() => setSelectedConversationId(null)}
+                  isMobile={isMobile}
+                  onStartNewChat={() => setIsSearchDialogOpen(true)}
+                  onTogglePin={(next) =>
+                    void handleToggleConversationPref(selectedConversation.id, 'isPinned', next)
+                  }
+                  onToggleMute={(next) =>
+                    void handleToggleConversationPref(selectedConversation.id, 'isMuted', next)
+                  }
+                  onToggleArchive={(next) =>
+                    void handleToggleConversationPref(
+                      selectedConversation.id,
+                      'isArchived',
+                      next
+                    )
+                  }
+                  onUpdateDisappearingTimer={handleUpdateDisappearingTimer}
+                  onUpdateGroup={handleUpdateGroup}
+                  onAddGroupMembers={handleAddGroupMembers}
+                  onRemoveGroupMember={handleRemoveGroupMember}
+                  onLeaveGroup={handleLeaveGroup}
+                  onBlockUser={handleBlockUser}
+                  onUnblockUser={handleUnblockUser}
+                />
+              </div>
             ) : (
               <div className="flex h-full w-full gap-3 overflow-hidden">
                 <div className="flex-1 min-w-0 h-full">
@@ -1840,9 +2168,80 @@ export function AppShell() {
           </main>
         </div>
 
-        {/* Luxury Global Footer Watermark Bar */}
-        <footer className="flex items-center justify-between border-t border-[#EEECF7] bg-[#FDFCFF] px-[1rem] py-[0.375rem] text-[0.6875rem] text-[#6E698A] shrink-0 dark:border-[#242236] dark:bg-[#12121C] dark:text-[#A29DC0]">
-          <div className="flex items-center gap-[0.5rem] min-w-0">
+        {/* Mobile Bottom Thumb-Zone Navigation Bar (1-Tap SPA Switching on Mobile) */}
+        {(!isMobile || !selectedConversationId) && (
+          <nav
+            aria-label="Mobile Bottom Navigation"
+            className="flex h-[3.5rem] w-full shrink-0 items-center justify-around border-t border-[#EEECF7] bg-white px-2 md:hidden dark:border-[#242236] dark:bg-[#151520]"
+          >
+            {(
+              [
+                {
+                  id: 'chats' as NavigationTab,
+                  label: 'Chats',
+                  icon: MessageSquare,
+                  badge: totalUnreadCount > 0 ? totalUnreadCount : undefined,
+                },
+                {
+                  id: 'contacts' as NavigationTab,
+                  label: 'Contacts',
+                  icon: Users,
+                  badge:
+                    friendshipsState.incomingRequests.length > 0
+                      ? friendshipsState.incomingRequests.length
+                      : undefined,
+                },
+                {
+                  id: 'archive' as NavigationTab,
+                  label: 'Archive',
+                  icon: Archive,
+                  badge:
+                    archivedConversations.length > 0
+                      ? archivedConversations.length
+                      : undefined,
+                },
+                {
+                  id: 'settings' as NavigationTab,
+                  label: 'Settings',
+                  icon: Settings,
+                  badge: undefined,
+                },
+              ] as const
+            ).map((item) => {
+              const Icon = item.icon;
+              const isActive = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    setActiveTab(item.id);
+                    setIsMobileNavOpen(false);
+                  }}
+                  className={`relative flex min-h-[2.75rem] min-w-[3.75rem] flex-col items-center justify-center gap-0.5 rounded-xl px-2.5 py-1 transition-colors cursor-pointer ${
+                    isActive
+                      ? 'bg-[#F3F0FF] text-[#5E4FD4] font-bold dark:bg-[#242138] dark:text-[#D9F99D]'
+                      : 'text-[#6A6680] font-medium hover:text-[#1D1B2B] dark:text-[#9C98B4] dark:hover:text-white'
+                  }`}
+                >
+                  <div className="relative flex items-center justify-center">
+                    <Icon className="h-4 w-4" strokeWidth={isActive ? 2.3 : 1.9} />
+                    {item.badge !== undefined && (
+                      <span className="absolute -right-3 -top-1.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[#6D5CE7] px-1 font-mono text-[9.5px] font-bold tabular-nums text-white dark:bg-[#D9F99D] dark:text-[#1A2E05]">
+                        {item.badge}
+                      </span>
+                    )}
+                  </div>
+                  <span className="text-[10.5px] leading-none">{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+        )}
+
+        {/* Luxury Global Footer Watermark Bar (Desktop & Tablet) */}
+        <footer className="hidden md:flex items-center justify-between border-t border-[#EEECF7] bg-[#FDFCFF] px-4 py-1.5 text-[0.6875rem] text-[#6E698A] shrink-0 dark:border-[#242236] dark:bg-[#12121C] dark:text-[#A29DC0]">
+          <div className="flex items-center gap-2 min-w-0">
             <SilicaLogo size="xs" interactive={false} />
             <span className="font-bold text-[#1D1B2B] dark:text-white">Silica</span>
             <span aria-hidden="true" className="opacity-45">·</span>
@@ -1851,15 +2250,12 @@ export function AppShell() {
             </span>
           </div>
 
-          <motion.div
-            whileHover={{ scale: 1.02 }}
-            className="inline-flex items-center gap-[0.375rem] rounded-full border border-[#E5E0FA] bg-[#F6F3FF] px-[0.6875rem] py-[0.1875rem] text-[0.65rem] font-semibold tracking-wide text-[#4D4382] shadow-2xs dark:border-white/10 dark:bg-[#1E1C30] dark:text-[#D5CEFF]"
-          >
-            <Sparkles className="h-[0.6875rem] w-[0.6875rem] text-[#A855F7] dark:text-[#D9F99D]" />
+          <div className="inline-flex items-center gap-1.5 rounded-full border border-[#E5E0FA] bg-[#F6F3FF] px-2.5 py-0.5 text-[0.65rem] font-semibold tracking-wide text-[#4D4382] shadow-2xs dark:border-white/10 dark:bg-[#1E1C30] dark:text-[#D5CEFF]">
+            <Sparkles className="h-2.5 w-2.5 text-[#A855F7] dark:text-[#D9F99D]" />
             <span>
               Powerd By <strong className="font-bold text-[#1D1B2B] dark:text-white">CrosX Dev Studio</strong>
             </span>
-          </motion.div>
+          </div>
         </footer>
       </div>
     </div>

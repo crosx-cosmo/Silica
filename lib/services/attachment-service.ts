@@ -2,9 +2,7 @@ import { auth } from '@/lib/firebase/client';
 import type { MessageAttachment, NewAttachmentPayload } from '@/types/chat.types';
 
 export const MAX_IMAGE_SIZE = 15 * 1024 * 1024;
-export const MAX_AUDIO_SIZE = 25 * 1024 * 1024;
 export const MAX_VIDEO_SIZE = 100 * 1024 * 1024;
-export const MAX_DOCUMENT_SIZE = 25 * 1024 * 1024;
 export const MAX_FILE_SIZE = 25 * 1024 * 1024;
 
 // Vercel Serverless Function payload ceiling (~4.5 MB)

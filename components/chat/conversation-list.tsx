@@ -26,6 +26,8 @@ import { ConversationListSkeleton } from '@/components/ui/chat-skeletons';
 import { ConversationSummary } from '@/types/chat.types';
 import type { ResolvedPresence } from '@/lib/services/presence-service';
 import type { ConversationTypingInfo } from '@/hooks/use-conversations-typing';
+import { formatTimestamp } from '@/lib/services/conversation-service';
+import type { UserProfile } from '@/types/database.types';
 import { useAuth } from '@/hooks/use-auth';
 import { cn } from '@/lib/utils';
 
@@ -69,6 +71,7 @@ interface ConversationListProps {
   onTogglePin?: (conversationId: string, nextPinned: boolean) => void;
   onToggleMute?: (conversationId: string, nextMuted: boolean) => void;
   onToggleArchive?: (conversationId: string, nextArchived: boolean) => void;
+  onInspectProfile?: (profile: UserProfile) => void;
   isLoading?: boolean;
   error?: string | null;
   onRetry?: () => void;
@@ -93,6 +96,7 @@ export const ConversationList = React.memo(function ConversationList({
   onTogglePin,
   onToggleMute,
   onToggleArchive,
+  onInspectProfile,
   isLoading = false,
   error = null,
   onRetry,
@@ -308,9 +312,9 @@ export const ConversationList = React.memo(function ConversationList({
                 className={cn(
                   'inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold transition-all shrink-0 cursor-pointer',
                   activeFilter === 'online'
-                    ? 'bg-[#A855F7]/20 text-[#7E22CE] ring-1 ring-[#A855F7]/40 dark:bg-[#A855F7]/25 dark:text-[#E9D5FF]'
+                    ? 'bg-emerald-500/20 text-emerald-700 ring-1 ring-emerald-500/40 dark:bg-emerald-500/25 dark:text-emerald-300'
                     : onlineCount > 0
-                    ? 'bg-[#FAF5FF] text-[#7E22CE] hover:bg-[#F3E8FF] dark:bg-[#2A1B3D]/70 dark:text-[#E9D5FF] dark:hover:bg-[#35214D]'
+                    ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100/80 dark:bg-emerald-950/60 dark:text-emerald-300 dark:hover:bg-emerald-900/50'
                     : 'bg-[#F4F3FA] text-[#8A85A1] hover:bg-[#ECEAF7] dark:bg-[#222033] dark:text-[#9691B0]'
                 )}
               >
@@ -318,7 +322,7 @@ export const ConversationList = React.memo(function ConversationList({
                   className={cn(
                     'h-2 w-2 rounded-full',
                     onlineCount > 0
-                      ? 'bg-[#A855F7] shadow-[0_0_8px_2px_rgba(168,85,247,0.9)] animate-pulse'
+                      ? 'bg-[#10B981] shadow-[0_0_8px_2px_rgba(16,185,129,0.9)] animate-pulse'
                       : 'bg-[#B4B0C8] dark:bg-[#5A5675]'
                   )}
                 />
@@ -447,11 +451,23 @@ export const ConversationList = React.memo(function ConversationList({
               ? `@${chat.other_participant.username}`
               : '';
             const partnerId = chat.other_participant?.id;
-            const resolvedPresence = partnerId ? presenceMap[partnerId] : undefined;
-            const status =
-              resolvedPresence?.status || chat.other_participant?.status || 'offline';
-            const presenceLabel =
-              resolvedPresence?.label || (status === 'online' ? 'Online' : 'Offline');
+            const blockStatus = !isGroup ? chat.block_status || 'none' : 'none';
+            const isBlockedByThem = blockStatus === 'blocked_by_them';
+            const isBlockedByMe = blockStatus === 'blocked_by_me';
+            const isAnyBlocked = isBlockedByThem || isBlockedByMe;
+            const resolvedPresence =
+              partnerId && !isAnyBlocked ? presenceMap[partnerId] : undefined;
+            const status = isAnyBlocked
+              ? 'offline'
+              : resolvedPresence?.status || chat.other_participant?.status || 'offline';
+            const presenceLabel = isBlockedByThem
+              ? 'Blocked you'
+              : isBlockedByMe
+              ? 'Blocked'
+              : resolvedPresence?.label || (status === 'online' ? 'Active now' : 'Offline');
+            const effectiveAvatarUrl = isBlockedByThem
+              ? null
+              : chat.avatar_url || chat.other_participant?.avatar_url;
             const groupMemberCount =
               chat.participants?.length || chat.participant_profiles?.length || 2;
             const isOutgoingLastMessage = Boolean(
@@ -460,7 +476,8 @@ export const ConversationList = React.memo(function ConversationList({
                 chat.last_message.sender_id === currentUserId
             );
             const partnerReadReceiptsEnabled =
-              isGroup || chat.other_participant?.read_receipts_enabled !== false;
+              isGroup ||
+              (!isAnyBlocked && chat.other_participant?.read_receipts_enabled !== false);
             const isOutgoingSeen = Boolean(
               myReadReceiptsEnabled &&
                 partnerReadReceiptsEnabled &&
@@ -498,12 +515,58 @@ export const ConversationList = React.memo(function ConversationList({
                     <Users className="h-4 w-4" />
                   </div>
                 ) : (
-                  <Avatar
-                    src={chat.avatar_url || chat.other_participant?.avatar_url}
-                    fallbackText={displayName}
-                    size="md"
-                    status={!isGroup ? status : null}
-                  />
+                  <div
+                    role={
+                      onInspectProfile && !isGroup && !isBlockedByThem && chat.other_participant
+                        ? 'button'
+                        : undefined
+                    }
+                    tabIndex={
+                      onInspectProfile && !isGroup && !isBlockedByThem && chat.other_participant
+                        ? 0
+                        : undefined
+                    }
+                    onClick={(e) => {
+                      if (
+                        onInspectProfile &&
+                        !isGroup &&
+                        !isBlockedByThem &&
+                        chat.other_participant
+                      ) {
+                        e.stopPropagation();
+                        onInspectProfile(chat.other_participant);
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (
+                        (e.key === 'Enter' || e.key === ' ') &&
+                        onInspectProfile &&
+                        !isGroup &&
+                        !isBlockedByThem &&
+                        chat.other_participant
+                      ) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        onInspectProfile(chat.other_participant);
+                      }
+                    }}
+                    className="shrink-0 rounded-full transition-transform hover:scale-105 active:scale-95"
+                    title={
+                      !isGroup
+                        ? isBlockedByThem
+                          ? 'Profile photo hidden'
+                          : `Tap to view ${displayName}'s full-screen DP`
+                        : undefined
+                    }
+                  >
+                    <Avatar
+                      src={effectiveAvatarUrl}
+                      fallbackText={displayName}
+                      size="md"
+                      status={!isGroup && !isAnyBlocked ? status : null}
+                      showStatus={!isGroup && !isAnyBlocked}
+                    />
+                  </div>
                 )}
 
                 <div className="flex-1 min-w-0">
@@ -535,17 +598,19 @@ export const ConversationList = React.memo(function ConversationList({
                           title={presenceLabel}
                           className={cn(
                             'shrink-0 inline-flex items-center gap-1 text-[10px] font-medium max-w-[135px] truncate',
-                            status === 'online'
-                              ? 'text-[#9333EA] dark:text-[#D8B4FE]'
+                            isAnyBlocked
+                              ? 'text-rose-600 dark:text-rose-400 font-semibold'
+                              : status === 'online'
+                              ? 'text-emerald-600 dark:text-emerald-400'
                               : isSelected
                               ? 'text-[#5C8668] dark:text-[#7BB08A]'
                               : 'text-[#9F9BB3] dark:text-[#726E8A]'
                           )}
                         >
-                          {status === 'online' ? (
+                          {status === 'online' && !isAnyBlocked ? (
                             <>
-                              <span className="h-1.5 w-1.5 rounded-full bg-[#A855F7] shadow-[0_0_8px_2px_rgba(168,85,247,0.85)]" />
-                              <span>Online</span>
+                              <span className="h-1.5 w-1.5 rounded-full bg-[#10B981]" />
+                              <span>Active now</span>
                             </>
                           ) : (
                             <span className="truncate">• {presenceLabel}</span>
@@ -562,7 +627,7 @@ export const ConversationList = React.memo(function ConversationList({
                             : 'text-[#9F9BB3] dark:text-[#787491]'
                         )}
                       >
-                        {chat.last_message.created_at}
+                        {formatTimestamp(chat.last_message.created_at)}
                       </span>
                     )}
                   </div>

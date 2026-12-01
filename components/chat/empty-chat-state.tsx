@@ -2,7 +2,6 @@
 
 import * as React from 'react';
 import { Lock, MessageSquarePlus, UserCheck, KeyRound, Sparkles } from 'lucide-react';
-import { motion } from 'motion/react';
 import { Button } from '@/components/ui/button';
 import { SilicaLogo } from '@/components/ui/silica-logo';
 
@@ -11,15 +10,36 @@ interface EmptyChatStateProps {
   onOpenContacts?: () => void;
 }
 
-export function EmptyChatState({ onStartNewChat, onOpenContacts }: EmptyChatStateProps) {
+const SECURITY_PILLARS = [
+  {
+    icon: KeyRound,
+    title: 'Zero Leakage',
+    desc: 'SubtleCrypto E2EE & participant isolation enforced at the database layer.',
+  },
+  {
+    icon: UserCheck,
+    title: 'Direct 1:1 & Calls',
+    desc: 'Verified handle discovery with instant real-time sync & encrypted calls.',
+  },
+  {
+    icon: Lock,
+    title: 'Media & Archives',
+    desc: 'Private R2 media vault plus encrypted JSON & PDF local archival.',
+  },
+] as const;
+
+export const EmptyChatState = React.memo(function EmptyChatState({
+  onStartNewChat,
+  onOpenContacts,
+}: EmptyChatStateProps) {
   return (
-    <div className="flex h-full w-full flex-col overflow-hidden rounded-[1rem] border border-[#ECEAF7] bg-white shadow-xs dark:border-[#242236] dark:bg-[#13131D]">
-      {/* Pastel Lavender-Orchid Top Accent Bar matching Active Chat Header */}
-      <div className="flex h-[4rem] items-center justify-between bg-gradient-to-r from-[#FAF9FF] via-[#F2EAFF] to-[#E2C0FA] px-[1.25rem] shrink-0 border-b border-[#EDE6FA] dark:from-[#1B1A2B] dark:via-[#241F3B] dark:to-[#32214A] dark:border-white/8">
-        <div className="flex items-center gap-[0.75rem]">
+    <div className="flex h-full w-full flex-col overflow-hidden rounded-2xl border border-[#ECEAF7] bg-white shadow-xs dark:border-[#242236] dark:bg-[#13131D]">
+      {/* Pastel Lavender-Orchid Top Accent Bar matching Active Chat Header height (h-[4rem]) */}
+      <div className="flex h-[4rem] shrink-0 items-center justify-between border-b border-[#EDE6FA] bg-gradient-to-r from-[#FAF9FF] via-[#F2EAFF] to-[#E2C0FA] px-5 dark:border-white/8 dark:from-[#1B1A2B] dark:via-[#241F3B] dark:to-[#32214A]">
+        <div className="flex items-center gap-3">
           <SilicaLogo size="md" />
           <div className="text-left">
-            <p className="text-[0.875rem] font-bold tracking-tight text-[#1D1B2B] dark:text-white">
+            <p className="text-sm font-bold tracking-tight text-[#1D1B2B] dark:text-white">
               Silica Workspace
             </p>
             <p className="text-[0.6875rem] font-medium text-[#665F85] dark:text-[#BDB6DC]">
@@ -30,113 +50,77 @@ export function EmptyChatState({ onStartNewChat, onOpenContacts }: EmptyChatStat
       </div>
 
       {/* Main Geometric Lattice Body */}
-      <div className="bg-chat-lattice flex flex-1 flex-col items-center justify-between p-[1.5rem] sm:p-[2.25rem] text-center select-none overflow-y-auto">
-        <div />
+      <div className="bg-chat-lattice flex flex-1 flex-col items-center justify-between overflow-y-auto p-6 sm:p-8 text-center select-none">
+        <div aria-hidden="true" />
 
-        <motion.div
-          initial={{ opacity: 0, y: 14 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
-          className="mx-auto flex max-w-[28rem] flex-col items-center"
-        >
-          <div className="relative mb-[1.25rem] inline-flex items-center justify-center">
-            <SilicaLogo
-              size="hero"
-              className="ring-4 ring-white shadow-md dark:ring-[#13131D]"
-            />
-            <div className="absolute -bottom-[0.375rem] -right-[0.375rem] z-20 flex h-[1.5rem] w-[1.5rem] items-center justify-center rounded-full bg-[#242235] text-[#D9F99D] shadow-xs ring-2 ring-white dark:ring-[#13131D]">
-              <Lock className="h-[0.75rem] w-[0.75rem]" strokeWidth={2.3} />
-            </div>
+        <div className="mx-auto flex max-w-[30rem] flex-col items-center">
+          <div className="relative mb-5 inline-flex items-center justify-center">
+            <SilicaLogo size="hero" />
           </div>
 
-          <h2 className="text-[1.25rem] font-bold tracking-tight text-[#1D1B2B] dark:text-white">
+          <h2 className="text-xl font-bold tracking-tight text-[#1D1B2B] dark:text-white">
             Silica Private &amp; Encrypted Messaging
           </h2>
 
-          <p className="mt-[0.5rem] text-[0.75rem] sm:text-[0.875rem] leading-relaxed text-[#6E6987] dark:text-[#9D98B5]">
+          <p className="mt-2 max-w-[26rem] text-xs sm:text-sm leading-relaxed text-[#6E6987] dark:text-[#9D98B5]">
             Select an existing conversation from your list or start a new direct 1:1 thread protected by SubtleCrypto AES-256-GCM encryption and strict Row Level Security.
           </p>
 
-          {/* Compact Security Pillars with Hover Micro-Animations */}
-          <div className="mt-[1.75rem] grid w-full grid-cols-1 gap-[0.625rem] sm:grid-cols-3 text-left">
-            {[
-              {
-                icon: KeyRound,
-                title: 'Zero Leakage',
-                desc: 'SubtleCrypto E2EE & participant isolation enforced at the database layer.',
-              },
-              {
-                icon: UserCheck,
-                title: 'Direct 1:1 & Calls',
-                desc: 'Verified handle discovery with instant real-time sync & encrypted calls.',
-              },
-              {
-                icon: Lock,
-                title: 'Media & Archives',
-                desc: 'Private R2 media vault plus encrypted JSON & PDF local archival.',
-              },
-            ].map((item) => {
+          {/* Equal-height Security Pillars */}
+          <div className="mt-6 grid w-full grid-cols-1 gap-2.5 sm:grid-cols-3 text-left">
+            {SECURITY_PILLARS.map((item) => {
               const Icon = item.icon;
               return (
-                <motion.div
+                <div
                   key={item.title}
-                  whileHover={{ y: -3, scale: 1.015 }}
-                  transition={{ type: 'spring', stiffness: 380, damping: 24 }}
-                  className="rounded-[1rem] border border-[#ECEAF7] bg-white/95 p-[0.875rem] shadow-2xs transition-colors hover:border-[#A855F7]/45 dark:border-[#27253B] dark:bg-[#191826]/95 dark:hover:border-[#A855F7]/45"
+                  className="flex flex-col justify-between rounded-2xl border border-[#ECEAF7] bg-white/95 p-3.5 shadow-2xs transition-colors duration-150 hover:border-[#A855F7]/45 dark:border-[#27253B] dark:bg-[#191826]/95 dark:hover:border-[#A855F7]/45"
                 >
-                  <div className="flex items-center gap-[0.5rem] text-[0.75rem] font-bold text-[#1D1B2B] dark:text-white">
-                    <Icon className="h-[0.875rem] w-[0.875rem] text-[#7A68F0]" />
+                  <div className="flex items-center gap-2 text-xs font-bold text-[#1D1B2B] dark:text-white">
+                    <Icon className="h-3.5 w-3.5 shrink-0 text-[#7A68F0]" />
                     <span>{item.title}</span>
                   </div>
-                  <p className="mt-[0.25rem] text-[0.6875rem] leading-relaxed text-[#7D7896] dark:text-[#9894B0]">
+                  <p className="mt-1.5 text-[0.6875rem] leading-relaxed text-[#7D7896] dark:text-[#9894B0]">
                     {item.desc}
                   </p>
-                </motion.div>
+                </div>
               );
             })}
           </div>
 
-          <div className="mt-[1.75rem] flex flex-wrap items-center justify-center gap-[0.625rem]">
-            <motion.div whileHover={{ scale: 1.03 }} whileTap={{ scale: 0.97 }}>
-              <Button
-                variant="default"
-                size="sm"
-                onClick={onStartNewChat}
-                className="gap-[0.5rem] rounded-full px-[1.25rem] h-[2.25rem] text-[0.75rem] font-semibold"
-              >
-                <MessageSquarePlus className="h-[1rem] w-[1rem]" />
-                <span>Start Conversation</span>
-              </Button>
-            </motion.div>
+          <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
+            <Button
+              variant="default"
+              size="sm"
+              onClick={onStartNewChat}
+              className="gap-2 rounded-full px-5 h-9 text-xs font-semibold"
+            >
+              <MessageSquarePlus className="h-4 w-4" />
+              <span>Start Conversation</span>
+            </Button>
 
-            <motion.div whileHover={{ scale: 1.03 }} whileTap={{ scale: 0.97 }}>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={onOpenContacts}
-                className="gap-[0.5rem] rounded-full px-[1.25rem] h-[2.25rem] text-[0.75rem] font-semibold"
-              >
-                <UserCheck className="h-[1rem] w-[1rem]" />
-                <span>Browse Contacts</span>
-              </Button>
-            </motion.div>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={onOpenContacts}
+              className="gap-2 rounded-full px-5 h-9 text-xs font-semibold"
+            >
+              <UserCheck className="h-4 w-4" />
+              <span>Browse Contacts</span>
+            </Button>
           </div>
-        </motion.div>
+        </div>
 
         {/* Luxury Footer Watermark */}
-        <motion.footer
-          whileHover={{ scale: 1.02 }}
-          className="mt-[1.5rem] inline-flex items-center gap-[0.5rem] rounded-full border border-[#E5E0FA] bg-white/85 px-[0.875rem] py-[0.375rem] text-[0.6875rem] font-medium text-[#5E587D] shadow-2xs backdrop-blur-xs dark:border-white/10 dark:bg-[#191828]/85 dark:text-[#BDB7D8]"
-        >
-          <Sparkles className="h-[0.75rem] w-[0.75rem] text-[#A855F7] dark:text-[#D9F99D]" />
+        <footer className="mt-6 inline-flex items-center gap-2 rounded-full border border-[#E5E0FA] bg-white/85 px-3.5 py-1.5 text-[0.6875rem] font-medium text-[#5E587D] shadow-2xs backdrop-blur-xs dark:border-white/10 dark:bg-[#191828]/85 dark:text-[#BDB7D8]">
+          <Sparkles className="h-3 w-3 text-[#A855F7] dark:text-[#D9F99D]" />
           <span>
             Silica Messenger · Powerd By{' '}
             <strong className="font-bold text-[#1D1B2B] dark:text-white">
               CrosX Dev Studio
             </strong>
           </span>
-        </motion.footer>
+        </footer>
       </div>
     </div>
   );
-}
+});

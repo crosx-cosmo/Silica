@@ -1,13 +1,17 @@
+'use client';
+
 import * as React from 'react';
 import Image from 'next/image';
+import { motion } from 'motion/react';
 
-interface AvatarProps {
+export interface AvatarProps extends React.HTMLAttributes<HTMLDivElement> {
   src?: string | null;
   alt?: string;
   fallbackText?: string;
   size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl';
   status?: 'online' | 'offline' | 'away' | null;
   showStatus?: boolean;
+  layoutId?: string;
   className?: string;
 }
 
@@ -37,7 +41,7 @@ const statusSizeClasses = {
 
 const statusColors = {
   online:
-    'bg-[#A855F7] dark:bg-[#C084FC] shadow-[0_0_10px_2px_rgba(168,85,247,0.9)]',
+    'bg-[#10B981] dark:bg-[#10B981] shadow-[0_0_8px_1px_rgba(16,185,129,0.55)]',
   offline: 'bg-zinc-400 dark:bg-zinc-600',
   away: 'bg-amber-500 shadow-[0_0_6px_1px_rgba(245,158,11,0.5)]',
 };
@@ -79,7 +83,9 @@ export function Avatar({
   size = 'md',
   status,
   showStatus = true,
+  layoutId,
   className = '',
+  ...props
 }: AvatarProps) {
   const [failedSrc, setFailedSrc] = React.useState<string | null>(null);
   const imageError = Boolean(src && failedSrc === src);
@@ -92,9 +98,13 @@ export function Avatar({
   );
 
   return (
-    <div className={`relative inline-flex shrink-0 select-none ${className}`}>
-      <div
-        className={`relative flex items-center justify-center overflow-hidden rounded-full font-medium text-white shadow-xs ${sizeClasses[size]} ${
+    <div
+      className={`relative inline-flex shrink-0 select-none rounded-full ${className}`}
+      {...props}
+    >
+      <motion.div
+        layoutId={layoutId}
+        className={`relative flex items-center justify-center overflow-hidden rounded-full ring-2 ring-violet-500/20 font-medium text-white shadow-xs ${sizeClasses[size]} ${
           !src || imageError ? `bg-gradient-to-br ${gradient}` : 'bg-zinc-200 dark:bg-zinc-800'
         }`}
       >
@@ -104,7 +114,7 @@ export function Avatar({
             <img
               src={src}
               alt={alt}
-              className="h-full w-full object-cover"
+              className="h-full w-full rounded-full object-cover"
               referrerPolicy="no-referrer"
               onError={() => setFailedSrc(src)}
             />
@@ -114,7 +124,7 @@ export function Avatar({
               alt={alt}
               width={px}
               height={px}
-              className="h-full w-full object-cover"
+              className="h-full w-full rounded-full object-cover"
               referrerPolicy="no-referrer"
               onError={() => setFailedSrc(src)}
             />
@@ -122,17 +132,13 @@ export function Avatar({
         ) : (
           <span className="tracking-tight font-semibold">{initials}</span>
         )}
-      </div>
+      </motion.div>
 
       {status && showStatus && (
         <span
-          className={`absolute right-0 bottom-0 block rounded-full ring-white dark:ring-[#151520] ${statusSizeClasses[size]} ${statusColors[status]}`}
-          title={`Status: ${status === 'online' ? 'Online (Active Now)' : status}`}
-        >
-          {status === 'online' && (
-            <span className="absolute -inset-0.5 animate-ping rounded-full bg-[#A855F7]/70" />
-          )}
-        </span>
+          className={`pointer-events-none absolute right-0 bottom-0 block rounded-full ring-white dark:ring-[#151520] ${statusSizeClasses[size]} ${statusColors[status]}`}
+          title={`Status: ${status === 'online' ? 'Active now' : status}`}
+        />
       )}
     </div>
   );

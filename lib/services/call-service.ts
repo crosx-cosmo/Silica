@@ -42,6 +42,8 @@ export interface CallSessionDoc {
   calleeVideoSeq: number;
   callerAudioSeq: number;
   calleeAudioSeq: number;
+  isRecording?: boolean;
+  recordingActorName?: string;
   createdAtMs: number;
   updatedAtMs: number;
 }
@@ -154,7 +156,7 @@ export function enhanceSdpForSmoothMedia(sdp: string): string {
             nextLine += ';minptime=10';
           }
           if (!nextLine.includes('maxaveragebitrate=')) {
-            nextLine += ';maxaveragebitrate=32000';
+            nextLine += ';maxaveragebitrate=64000';
           }
           return nextLine;
         }
@@ -288,6 +290,9 @@ export function mapCallSessionDoc(
       typeof data.callerAudioSeq === 'number' ? data.callerAudioSeq : callerRelaySeq,
     calleeAudioSeq:
       typeof data.calleeAudioSeq === 'number' ? data.calleeAudioSeq : calleeRelaySeq,
+    isRecording: Boolean(data.isRecording),
+    recordingActorName:
+      typeof data.recordingActorName === 'string' ? data.recordingActorName : '',
     createdAtMs: parseTimestampMs(data.createdAt),
     updatedAtMs: parseTimestampMs(data.updatedAt),
   };
@@ -867,6 +872,8 @@ export async function updateCallSessionStatus(
   try {
     await updateDoc(callRef, {
       status,
+      isRecording: false,
+      recordingActorName: '',
       callerVideoFrame: '',
       calleeVideoFrame: '',
       callerAudioChunk: '',
@@ -875,6 +882,27 @@ export async function updateCallSessionStatus(
     });
   } catch {
     // Ignore if call doc doesn't exist
+  }
+}
+
+/**
+ * Synchronizes transparent call recording disclosure state across both participants in real time.
+ */
+export async function updateCallRecordingStatus(params: {
+  callId: string;
+  isRecording: boolean;
+  actorName: string;
+}): Promise<void> {
+  if (!params.callId) return;
+  const callRef = doc(db, 'calls', params.callId);
+  try {
+    await updateDoc(callRef, {
+      isRecording: params.isRecording,
+      recordingActorName: params.isRecording ? (params.actorName || 'Participant').slice(0, 60) : '',
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-fatal recording disclosure update
   }
 }
 

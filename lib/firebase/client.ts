@@ -108,11 +108,6 @@ export function resolveFirebaseConfig() {
   };
 }
 
-export function isFirebaseConfigured(): boolean {
-  const cfg = resolveFirebaseConfig();
-  return Boolean(cfg.apiKey && cfg.projectId && cfg.appId);
-}
-
 function createFirebaseApp(): FirebaseApp {
   const cfg = resolveFirebaseConfig();
   if (getApps().length > 0) {
@@ -168,18 +163,6 @@ async function testConnection() {
 }
 void testConnection();
 
-export function getFirebaseApp(): FirebaseApp {
-  return app;
-}
-
-export function getFirebaseAuth(): Auth {
-  return auth;
-}
-
-export function getFirestoreDb(): Firestore {
-  return db;
-}
-
 /**
  * Standardized Firestore error handler that logs structured diagnostics in dev
  * without exposing raw secrets in production.
@@ -213,56 +196,6 @@ export function handleFirestoreError(
     console.warn('Firestore Error:', errInfo.operationType, errInfo.path, errInfo.error);
   }
   throw new Error(JSON.stringify(errInfo));
-}
-
-export function parseFirestoreErrorMessage(error: unknown): string {
-  const raw = error instanceof Error ? error.message : String(error);
-  try {
-    const parsed = JSON.parse(raw) as FirestoreErrorInfo;
-    if (
-      parsed.error?.includes('Missing or insufficient permissions') ||
-      parsed.error?.includes('permission-denied')
-    ) {
-      return 'Missing or insufficient permissions.';
-    }
-    return parsed.error || 'Database operation failed.';
-  } catch {
-    if (
-      raw.includes('Missing or insufficient permissions') ||
-      raw.includes('permission-denied')
-    ) {
-      return 'Missing or insufficient permissions.';
-    }
-    return raw || 'An unexpected error occurred.';
-  }
-}
-
-/**
- * Verifies live network connectivity to Firestore.
- */
-export async function testFirestoreConnection(): Promise<{
-  connected: boolean;
-  error?: string;
-}> {
-  try {
-    await getDocFromServer(doc(db, '_connection_probe', 'ping'));
-    return { connected: true };
-  } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : String(error);
-    if (
-      msg.includes('Missing or insufficient permissions') ||
-      msg.includes('permission-denied')
-    ) {
-      return { connected: true };
-    }
-    if (msg.includes('the client is offline')) {
-      return {
-        connected: false,
-        error: 'Firestore client is offline or unable to reach Google Cloud.',
-      };
-    }
-    return { connected: false, error: msg };
-  }
 }
 
 /**

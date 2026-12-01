@@ -8,6 +8,7 @@ import {
   unlockCallAudioOutput,
   type CallSessionDoc,
 } from '@/lib/services/call-service';
+import { playIncomingCallSfx } from '@/lib/services/sound-fx';
 
 interface IncomingCallBannerProps {
   incomingCall: CallSessionDoc | null;
@@ -20,74 +21,23 @@ export function IncomingCallBanner({
   onAccept,
   onDecline,
 }: IncomingCallBannerProps) {
-  // Synthesize a clean incoming ringtone using Web Audio API while ringing
   React.useEffect(() => {
     if (!incomingCall) return;
 
-    let audioCtx: AudioContext | null = null;
-    let ringTimer: number | null = null;
-
     const triggerRingChime = () => {
-      try {
-        const AudioContextClass =
-          window.AudioContext ||
-          (window as unknown as { webkitAudioContext?: typeof AudioContext })
-            .webkitAudioContext;
-        if (!AudioContextClass) return;
-
-        if (!audioCtx || audioCtx.state === 'closed') {
-          audioCtx = new AudioContextClass();
-        }
-        if (audioCtx.state === 'suspended') {
-          void audioCtx.resume();
-        }
-
-        const now = audioCtx.currentTime;
-        const osc1 = audioCtx.createOscillator();
-        const osc2 = audioCtx.createOscillator();
-        const gain = audioCtx.createGain();
-
-        osc1.type = 'sine';
-        osc2.type = 'triangle';
-        osc1.frequency.setValueAtTime(523.25, now); // C5
-        osc2.frequency.setValueAtTime(659.25, now); // E5
-        osc1.frequency.setValueAtTime(587.33, now + 0.18); // D5
-        osc2.frequency.setValueAtTime(783.99, now + 0.18); // G5
-
-        gain.gain.setValueAtTime(0.001, now);
-        gain.gain.exponentialRampToValueAtTime(0.095, now + 0.03);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.45);
-
-        osc1.connect(gain);
-        osc2.connect(gain);
-        gain.connect(audioCtx.destination);
-
-        osc1.start(now);
-        osc2.start(now);
-        osc1.stop(now + 0.48);
-        osc2.stop(now + 0.48);
-      } catch {
-        // Ignore if autoplay blocked prior to user interaction
-      }
-
+      playIncomingCallSfx();
       if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
         try {
           navigator.vibrate([220, 100, 220]);
         } catch {
-          // Ignore
+          // Ignore vibration permission blocks
         }
       }
     };
 
     triggerRingChime();
-    ringTimer = window.setInterval(triggerRingChime, 2100);
-
-    return () => {
-      if (ringTimer) window.clearInterval(ringTimer);
-      if (audioCtx && audioCtx.state !== 'closed') {
-        void audioCtx.close().catch(() => {});
-      }
-    };
+    const ringTimer = window.setInterval(triggerRingChime, 2100);
+    return () => window.clearInterval(ringTimer);
   }, [incomingCall]);
 
   return (

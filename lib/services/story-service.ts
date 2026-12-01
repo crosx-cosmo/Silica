@@ -40,8 +40,8 @@ import type { UserProfile } from '@/types/database.types';
  * compared to WhatsApp's 1:30 (90 seconds) default limit.
  */
 export const MAX_VIDEO_STORY_DURATION_SECONDS = 300;
-export const DEFAULT_STORY_DURATION_SECONDS = 6;
-export const STORY_REACTION_MESSAGE_PREFIX = '[STORY_REACTION]';
+const DEFAULT_STORY_DURATION_SECONDS = 6;
+const STORY_REACTION_MESSAGE_PREFIX = '[STORY_REACTION]';
 
 /**
  * Encodes an ephemeral story emoji reaction event for encrypted storage in the message database.
@@ -350,33 +350,6 @@ export async function createMediaStory(params: {
         : `Failed to publish ${isVideo ? 'video' : 'photo'} story.`;
     return { storyId: null, error: msg };
   }
-}
-
-/**
- * Backwards-compatible wrapper for creating photo stories.
- */
-export async function createImageStory(params: {
-  author: UserProfile;
-  file: File;
-  caption?: string;
-  backgroundStyle?: StoryBackgroundStyle;
-  onProgress?: (percent: number) => void;
-}): Promise<{ storyId: string | null; error?: string }> {
-  return createMediaStory({ ...params, mediaType: 'image' });
-}
-
-/**
- * Convenience wrapper for creating 24-hour video stories (up to 5 minutes / 300s).
- */
-export async function createVideoStory(params: {
-  author: UserProfile;
-  file: File;
-  durationSeconds?: number;
-  caption?: string;
-  backgroundStyle?: StoryBackgroundStyle;
-  onProgress?: (percent: number) => void;
-}): Promise<{ storyId: string | null; error?: string }> {
-  return createMediaStory({ ...params, mediaType: 'video' });
 }
 
 /**

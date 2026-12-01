@@ -11,6 +11,7 @@ import {
   Loader2,
   Users,
   ShieldCheck,
+  ShieldAlert,
   Lock,
 } from 'lucide-react';
 import { Input } from '@/components/ui/input';
@@ -22,6 +23,7 @@ import { ContactProfileModal } from '@/components/profile/contact-profile-modal'
 import { useAuth } from '@/hooks/use-auth';
 import { useUsersPresence } from '@/hooks/use-presence';
 import type { UserProfile } from '@/types/database.types';
+import type { ContactBlockStatus } from '@/types/chat.types';
 import type {
   FriendshipRecord,
   FriendshipRelationState,
@@ -31,23 +33,30 @@ interface ContactsViewProps {
   onStartConversation: (user: UserProfile) => void;
   isStartingConversation?: boolean;
   friendIds?: Set<string>;
+  blockedByMeIds?: Set<string>;
   incomingRequests?: FriendshipRecord[];
   outgoingRequests?: FriendshipRecord[];
   relationByUserId?: Record<string, FriendshipRelationState>;
   onOpenUserSearch?: () => void;
   onConfirmFriendRequest?: (targetUser: UserProfile) => Promise<void>;
   onDeclineOrCancelRequest?: (otherUserId: string) => Promise<void>;
+  onBlockUser?: (targetUserId: string) => Promise<void> | void;
+  onUnblockUser?: (targetUserId: string) => Promise<void> | void;
 }
 
 export function ContactsView({
   onStartConversation,
   isStartingConversation = false,
   friendIds = new Set(),
+  blockedByMeIds = new Set(),
   incomingRequests = [],
   outgoingRequests = [],
+  relationByUserId = {},
   onOpenUserSearch,
   onConfirmFriendRequest,
   onDeclineOrCancelRequest,
+  onBlockUser,
+  onUnblockUser,
 }: ContactsViewProps) {
   const { user: currentUser } = useAuth();
   const [filterQuery, setFilterQuery] = React.useState('');
@@ -56,17 +65,19 @@ export function ContactsView({
   const [activeUserId, setActiveUserId] = React.useState<string | null>(null);
   const [inspectedProfile, setInspectedProfile] = React.useState<UserProfile | null>(null);
 
-  // Collect all UIDs we need to hydrate (confirmed friends + incoming requests + outgoing requests)
+  // Collect all UIDs we need to hydrate (confirmed friends + incoming requests + outgoing requests + blocked by me)
   const allRelevantUids = React.useMemo(() => {
     const set = new Set<string>();
     friendIds.forEach((id) => set.add(id));
+    blockedByMeIds.forEach((id) => set.add(id));
     incomingRequests.forEach((r) => set.add(r.otherUserId));
     outgoingRequests.forEach((r) => set.add(r.otherUserId));
     return Array.from(set);
-  }, [friendIds, incomingRequests, outgoingRequests]);
+  }, [friendIds, blockedByMeIds, incomingRequests, outgoingRequests]);
 
   // STRICT FRIENDS-ONLY PRIVACY: Only subscribe to live online status for confirmed friends!
   const confirmedFriendUids = React.useMemo(() => Array.from(friendIds), [friendIds]);
+  const blockedUids = React.useMemo(() => Array.from(blockedByMeIds), [blockedByMeIds]);
   const { presenceMap } = useUsersPresence(confirmedFriendUids);
 
   React.useEffect(() => {
@@ -112,6 +123,14 @@ export function ContactsView({
         );
       });
   }, [confirmedFriendUids, profilesById, filterQuery]);
+
+  const blockedProfiles = React.useMemo(
+    () =>
+      blockedUids
+        .map((uid) => profilesById[uid])
+        .filter((p): p is UserProfile => Boolean(p)),
+    [blockedUids, profilesById]
+  );
 
   const incomingRequestProfiles = React.useMemo(
     () =>
@@ -462,16 +481,101 @@ export function ContactsView({
             </div>
           )}
         </div>
+
+        {/* 4. Blocked Contacts List (1-Click Unblock) */}
+        {blockedProfiles.length > 0 && (
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between px-1.5">
+              <span className="text-[10.5px] font-bold uppercase tracking-wider text-red-600 dark:text-red-400">
+                Blocked Contacts ({blockedProfiles.length})
+              </span>
+              <span className="text-[10px] text-[#7E7999]">Hidden from Story, DP & Status</span>
+            </div>
+
+            <div className="divide-y divide-[#F0EEF9] rounded-2xl border border-red-200/70 bg-red-50/40 dark:divide-[#2A202D] dark:border-red-900/40 dark:bg-red-950/15">
+              {blockedProfiles.map((blockedUser) => {
+                const isBusy = activeUserId === blockedUser.id;
+                return (
+                  <div
+                    key={blockedUser.id}
+                    className="flex w-full items-center justify-between gap-2.5 p-2.5 text-left"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setInspectedProfile(blockedUser)}
+                      className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer focus:outline-none"
+                    >
+                      <Avatar
+                        src={blockedUser.avatar_url}
+                        fallbackText={blockedUser.display_name || blockedUser.username}
+                        size="sm"
+                        status="offline"
+                      />
+                      <div className="min-w-0">
+                        <p className="truncate text-xs font-bold text-[#1D1B2B] dark:text-white">
+                          {blockedUser.display_name}
+                        </p>
+                        <p className="truncate text-[11px] text-[#6D5CE7] dark:text-[#C5BAFF]">
+                          @{blockedUser.username}
+                        </p>
+                      </div>
+                    </button>
+
+                    {onUnblockUser && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={isBusy}
+                        onClick={async () => {
+                          setActiveUserId(blockedUser.id);
+                          await onUnblockUser(blockedUser.id);
+                          setActiveUserId(null);
+                        }}
+                        className="h-7 gap-1 rounded-xl bg-amber-600 px-2.5 text-[11px] font-bold text-white hover:bg-amber-500 cursor-pointer"
+                      >
+                        {isBusy ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <ShieldAlert className="h-3 w-3" />
+                        )}
+                        <span>Unblock</span>
+                      </Button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
 
       <ContactProfileModal
         open={inspectedProfile !== null}
         profile={inspectedProfile}
+        blockStatus={
+          (inspectedProfile
+            ? relationByUserId[inspectedProfile.id] === 'blocked_by_me'
+              ? 'blocked_by_me'
+              : relationByUserId[inspectedProfile.id] === 'blocked_by_them'
+              ? 'blocked_by_them'
+              : 'none'
+            : 'none') as ContactBlockStatus
+        }
         onClose={() => setInspectedProfile(null)}
         onStartChat={(targetUser) => {
           setActiveUserId(targetUser.id);
           onStartConversation(targetUser);
         }}
+        onBlockUser={
+          onBlockUser && inspectedProfile
+            ? () => onBlockUser(inspectedProfile.id)
+            : undefined
+        }
+        onUnblockUser={
+          onUnblockUser && inspectedProfile
+            ? () => onUnblockUser(inspectedProfile.id)
+            : undefined
+        }
       />
     </div>
   );

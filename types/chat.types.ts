@@ -2,6 +2,8 @@ import { Conversation, Message, UserProfile } from './database.types';
 
 export type NavigationTab = 'chats' | 'contacts' | 'archive' | 'settings';
 
+export type ContactBlockStatus = 'none' | 'blocked_by_me' | 'blocked_by_them';
+
 export interface ConversationSummary extends Conversation {
   unread_count: number;
   last_message?: {
@@ -18,6 +20,7 @@ export interface ConversationSummary extends Conversation {
   is_pinned?: boolean;
   is_muted?: boolean;
   is_archived?: boolean;
+  block_status?: ContactBlockStatus;
 }
 
 export interface MessageReactionGroup {

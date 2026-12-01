@@ -24,7 +24,9 @@ export type FriendshipRelationState =
   | 'none'
   | 'pending_outgoing'
   | 'pending_incoming'
-  | 'friends';
+  | 'friends'
+  | 'blocked_by_me'
+  | 'blocked_by_them';
 
 export interface FriendshipRecord {
   id: string;
@@ -33,7 +35,8 @@ export interface FriendshipRecord {
   participants: [string, string];
   requesterId: string;
   receiverId: string;
-  status: 'pending' | 'accepted';
+  status: 'pending' | 'accepted' | 'blocked';
+  previousStatus?: 'pending' | 'accepted' | 'none';
   otherUserId: string;
   createdAt: string;
   updatedAt: string;
@@ -42,6 +45,8 @@ export interface FriendshipRecord {
 export interface FriendshipsSnapshot {
   records: FriendshipRecord[];
   friendIds: Set<string>;
+  blockedByMeIds: Set<string>;
+  blockedByThemIds: Set<string>;
   incomingRequests: FriendshipRecord[];
   outgoingRequests: FriendshipRecord[];
   relationByUserId: Record<string, FriendshipRelationState>;
@@ -72,6 +77,15 @@ export async function sendFriendRequest(
     const existingSnap = await getDoc(friendshipRef);
     if (existingSnap.exists()) {
       const data = existingSnap.data();
+      if (data.status === 'blocked') {
+        return {
+          success: false,
+          error:
+            data.requesterId === requesterId
+              ? 'Please unblock this contact first.'
+              : 'You cannot send a friend request to this contact.',
+        };
+      }
       if (data.status === 'accepted') {
         return { success: true, status: 'accepted', error: null };
       }
@@ -178,7 +192,129 @@ export async function removeOrCancelFriendship(
 }
 
 /**
- * Real-time subscription to all friendships & pending friend requests involving `currentUserId`.
+ * Block a contact in real time:
+ * - 1st Person (blockerId) blocks 2nd Person (targetUserId).
+ * - Immediately hides 1st Person's Story, DP, Online status, and Last Seen from 2nd Person.
+ * - Prevents both 1st Person and 2nd Person from messaging or calling each other until 1st Person unblocks.
+ */
+export async function blockUser(
+  blockerId: string,
+  targetUserId: string
+): Promise<{ success: boolean; error: string | null }> {
+  if (!blockerId || !targetUserId || blockerId === targetUserId) {
+    return { success: false, error: 'Invalid user ID to block.' };
+  }
+
+  const [participantA, participantB] = getSortedParticipants(blockerId, targetUserId);
+  const friendshipId = buildFriendshipDocId(blockerId, targetUserId);
+  const friendshipRef = doc(db, 'friendships', friendshipId);
+
+  try {
+    const existingSnap = await getDoc(friendshipRef);
+    const now = Timestamp.now();
+
+    if (existingSnap.exists()) {
+      const existingData = existingSnap.data();
+      const prevStatus: 'pending' | 'accepted' | 'none' =
+        existingData.status === 'accepted'
+          ? 'accepted'
+          : existingData.status === 'pending'
+          ? 'pending'
+          : existingData.previousStatus === 'accepted'
+          ? 'accepted'
+          : 'none';
+
+      await updateDoc(friendshipRef, {
+        requesterId: blockerId,
+        receiverId: targetUserId,
+        status: 'blocked',
+        previousStatus: prevStatus,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(friendshipRef, {
+        participantA,
+        participantB,
+        participants: [participantA, participantB],
+        requesterId: blockerId,
+        receiverId: targetUserId,
+        status: 'blocked',
+        previousStatus: 'none',
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+
+    return { success: true, error: null };
+  } catch (err) {
+    try {
+      handleFirestoreError(err, OperationType.WRITE, `friendships/${friendshipId}`);
+    } catch (formatted) {
+      return {
+        success: false,
+        error: formatted instanceof Error ? formatted.message : 'Failed to block user.',
+      };
+    }
+    return { success: false, error: 'Failed to block user.' };
+  }
+}
+
+/**
+ * Unblock a contact in real time:
+ * - Only the 1st Person (unblockerId === requesterId) who placed the block can unblock.
+ * - Restores confirmed friendship if they were previously friends, or deletes the block record if they were not.
+ */
+export async function unblockUser(
+  unblockerId: string,
+  targetUserId: string
+): Promise<{ success: boolean; error: string | null }> {
+  if (!unblockerId || !targetUserId || unblockerId === targetUserId) {
+    return { success: false, error: 'Invalid user ID to unblock.' };
+  }
+
+  const friendshipId = buildFriendshipDocId(unblockerId, targetUserId);
+  const friendshipRef = doc(db, 'friendships', friendshipId);
+
+  try {
+    const existingSnap = await getDoc(friendshipRef);
+    if (!existingSnap.exists()) {
+      return { success: true, error: null };
+    }
+
+    const data = existingSnap.data();
+    if (data.status === 'blocked' && data.requesterId !== unblockerId) {
+      return {
+        success: false,
+        error: 'Only the person who initiated the block can unblock this contact.',
+      };
+    }
+
+    if (data.previousStatus === 'accepted') {
+      await updateDoc(friendshipRef, {
+        status: 'accepted',
+        previousStatus: 'accepted',
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await deleteDoc(friendshipRef);
+    }
+
+    return { success: true, error: null };
+  } catch (err) {
+    try {
+      handleFirestoreError(err, OperationType.WRITE, `friendships/${friendshipId}`);
+    } catch (formatted) {
+      return {
+        success: false,
+        error: formatted instanceof Error ? formatted.message : 'Failed to unblock user.',
+      };
+    }
+    return { success: false, error: 'Failed to unblock user.' };
+  }
+}
+
+/**
+ * Real-time subscription to all friendships, pending friend requests, and block relationships involving `currentUserId`.
  */
 export function subscribeUserFriendships(
   currentUserId: string,
@@ -192,6 +328,8 @@ export function subscribeUserFriendships(
     (snap) => {
       const records: FriendshipRecord[] = [];
       const friendIds = new Set<string>();
+      const blockedByMeIds = new Set<string>();
+      const blockedByThemIds = new Set<string>();
       const incomingRequests: FriendshipRecord[] = [];
       const outgoingRequests: FriendshipRecord[] = [];
       const relationByUserId: Record<string, FriendshipRelationState> = {};
@@ -202,8 +340,20 @@ export function subscribeUserFriendships(
         const participantB = String(data.participantB || '');
         const requesterId = String(data.requesterId || '');
         const receiverId = String(data.receiverId || '');
-        const status: 'pending' | 'accepted' =
-          data.status === 'accepted' ? 'accepted' : 'pending';
+        const status: 'pending' | 'accepted' | 'blocked' =
+          data.status === 'blocked'
+            ? 'blocked'
+            : data.status === 'accepted'
+            ? 'accepted'
+            : 'pending';
+        const previousStatus: 'pending' | 'accepted' | 'none' | undefined =
+          data.previousStatus === 'accepted'
+            ? 'accepted'
+            : data.previousStatus === 'pending'
+            ? 'pending'
+            : data.previousStatus === 'none'
+            ? 'none'
+            : undefined;
         const otherUserId = participantA === currentUserId ? participantB : participantA;
         if (!otherUserId) return;
 
@@ -215,6 +365,7 @@ export function subscribeUserFriendships(
           requesterId,
           receiverId,
           status,
+          ...(previousStatus ? { previousStatus } : {}),
           otherUserId,
           createdAt: toIsoString(data.createdAt),
           updatedAt: toIsoString(data.updatedAt),
@@ -222,7 +373,15 @@ export function subscribeUserFriendships(
 
         records.push(record);
 
-        if (status === 'accepted') {
+        if (status === 'blocked') {
+          if (requesterId === currentUserId) {
+            blockedByMeIds.add(otherUserId);
+            relationByUserId[otherUserId] = 'blocked_by_me';
+          } else {
+            blockedByThemIds.add(otherUserId);
+            relationByUserId[otherUserId] = 'blocked_by_them';
+          }
+        } else if (status === 'accepted') {
           friendIds.add(otherUserId);
           relationByUserId[otherUserId] = 'friends';
         } else if (receiverId === currentUserId) {
@@ -245,6 +404,8 @@ export function subscribeUserFriendships(
       onUpdate({
         records,
         friendIds,
+        blockedByMeIds,
+        blockedByThemIds,
         incomingRequests,
         outgoingRequests,
         relationByUserId,

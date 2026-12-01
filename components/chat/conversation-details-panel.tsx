@@ -37,6 +37,9 @@ import {
   Download,
   Camera,
   Timer,
+  Ban,
+  Unlock,
+  ShieldAlert,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { compressAvatarImageFile } from '@/lib/utils/image-compressor';
@@ -71,6 +74,8 @@ interface ConversationDetailsPanelProps {
   ) => Promise<boolean>;
   onLeaveGroup?: (conversationId: string) => Promise<boolean>;
   onInspectProfile?: (profile: UserProfile) => void;
+  onBlockUser?: () => void;
+  onUnblockUser?: () => void;
   onClose?: () => void;
   className?: string;
 }
@@ -87,6 +92,8 @@ export function ConversationDetailsPanel({
   onRemoveGroupMember,
   onLeaveGroup,
   onInspectProfile,
+  onBlockUser,
+  onUnblockUser,
   onClose,
   className = '',
 }: ConversationDetailsPanelProps) {
@@ -177,10 +184,16 @@ export function ConversationDetailsPanel({
   );
 
   const otherUser = conversation?.other_participant || null;
+  const blockStatus = !isGroup ? conversation?.block_status || 'none' : 'none';
+  const isBlockedByThem = blockStatus === 'blocked_by_them';
+  const isBlockedByMe = blockStatus === 'blocked_by_me';
+  const isAnyBlocked = isBlockedByThem || isBlockedByMe;
   const displayName =
     conversation?.title || otherUser?.display_name || 'Whisper Vault';
   const username = otherUser?.username || currentUserProfile?.username || 'whisper';
-  const avatarUrl = conversation?.avatar_url || otherUser?.avatar_url;
+  const avatarUrl = isBlockedByThem
+    ? null
+    : conversation?.avatar_url || otherUser?.avatar_url;
 
   const groupMembers = React.useMemo(() => {
     if (!isGroup || !conversation) return [] as UserProfile[];
@@ -204,6 +217,10 @@ export function ConversationDetailsPanel({
   const bioText = isGroup
     ? conversation?.description?.trim() ||
       'Private encrypted group conversation protected by Firebase Firestore Security Rules. Only invited group members can read, react, or share media.'
+    : isBlockedByThem
+    ? 'This contact has blocked you. Profile photo, stories, live online status, last seen activity, calls, and messaging are unavailable.'
+    : isBlockedByMe
+    ? 'You have blocked this contact. Messaging and calls are paused until you unblock them.'
     : otherUser?.bio?.trim() ||
       (conversation
         ? 'Private direct conversation protected by Firebase Firestore Security Rules. Only verified participants in this thread can read, react, or share attachments.'
@@ -331,7 +348,7 @@ export function ConversationDetailsPanel({
 
   return (
     <aside
-      className={`flex h-full w-full flex-col gap-3 shrink-0 overflow-y-auto ${className}`}
+      className={`flex h-full w-full flex-col gap-3 shrink-0 overflow-y-auto overflow-x-hidden ${className}`}
       aria-label="Conversation details"
     >
       {/* Top Dark Charcoal-Plum Details Card */}
@@ -369,13 +386,19 @@ export function ConversationDetailsPanel({
                 <button
                   type="button"
                   onClick={() => {
-                    if (!isGroup && otherUser && onInspectProfile) {
+                    if (!isGroup && !isBlockedByThem && otherUser && onInspectProfile) {
                       onInspectProfile(otherUser);
                     }
                   }}
-                  title={!isGroup ? `Click to view ${displayName}'s full-size DP` : displayName}
+                  title={
+                    !isGroup
+                      ? isBlockedByThem
+                        ? 'Profile photo hidden'
+                        : `Click to view ${displayName}'s full-size DP`
+                      : displayName
+                  }
                   className={`rounded-full p-1 bg-white/8 ring-1 ring-white/15 ${
-                    !isGroup && otherUser && onInspectProfile
+                    !isGroup && !isBlockedByThem && otherUser && onInspectProfile
                       ? 'cursor-pointer transition-transform hover:scale-105 active:scale-95'
                       : ''
                   }`}
@@ -384,8 +407,8 @@ export function ConversationDetailsPanel({
                     src={avatarUrl}
                     fallbackText={displayName}
                     size="lg"
-                    status={otherUser?.status || 'offline'}
-                    showStatus={!isGroup}
+                    status={!isAnyBlocked ? otherUser?.status || 'offline' : null}
+                    showStatus={!isGroup && !isAnyBlocked}
                   />
                 </button>
               )}
@@ -475,6 +498,10 @@ export function ConversationDetailsPanel({
                 {conversation
                   ? isGroup
                     ? `${conversation.participants?.length || groupMembers.length} members · ${groupOnlineCount} online`
+                    : isBlockedByThem
+                    ? 'Presence & status hidden'
+                    : isBlockedByMe
+                    ? 'Blocked by you • Status paused'
                     : `${
                         otherUser?.status === 'online'
                           ? 'Online now'
@@ -515,29 +542,60 @@ export function ConversationDetailsPanel({
           </div>
         )}
 
-        {/* Direct Chat Copyable Handle Link Row */}
+        {/* Direct Chat Copyable Handle Link Row + Block/Unblock Controls */}
         {!isGroup && (
-          <div className="mt-4 flex items-center justify-between border-t border-white/8 pt-3.5">
-            <button
-              type="button"
-              onClick={handleCopyHandle}
-              className="text-xs font-medium text-[#8EC5FF] hover:text-[#B5DAFF] transition-colors truncate"
-            >
-              @{username}
-            </button>
-            <button
-              type="button"
-              onClick={handleCopyHandle}
-              className="flex h-7 w-7 items-center justify-center rounded-lg text-[#ABA6C4] hover:bg-white/10 hover:text-white transition-colors"
-              title="Copy handle"
-              aria-label="Copy handle"
-            >
-              {copiedHandle ? (
-                <Check className="h-3.5 w-3.5 text-[#D9F99D]" />
-              ) : (
-                <Link2 className="h-3.5 w-3.5" />
-              )}
-            </button>
+          <div className="mt-4 space-y-2.5 border-t border-white/8 pt-3.5">
+            <div className="flex items-center justify-between">
+              <button
+                type="button"
+                onClick={handleCopyHandle}
+                className="text-xs font-medium text-[#8EC5FF] hover:text-[#B5DAFF] transition-colors truncate"
+              >
+                @{username}
+              </button>
+              <button
+                type="button"
+                onClick={handleCopyHandle}
+                className="flex h-7 w-7 items-center justify-center rounded-lg text-[#ABA6C4] hover:bg-white/10 hover:text-white transition-colors"
+                title="Copy handle"
+                aria-label="Copy handle"
+              >
+                {copiedHandle ? (
+                  <Check className="h-3.5 w-3.5 text-[#D9F99D]" />
+                ) : (
+                  <Link2 className="h-3.5 w-3.5" />
+                )}
+              </button>
+            </div>
+
+            {conversation && isBlockedByThem && (
+              <div className="flex items-center gap-2 rounded-xl border border-rose-500/30 bg-rose-500/15 px-3 py-2 text-[11px] font-medium text-rose-200">
+                <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-rose-400" />
+                <span>This contact has blocked you.</span>
+              </div>
+            )}
+
+            {conversation && isBlockedByMe && onUnblockUser && (
+              <button
+                type="button"
+                onClick={onUnblockUser}
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#D9F99D] px-3 py-2 text-xs font-bold text-[#1A2E05] transition-colors hover:bg-[#CCF582] cursor-pointer"
+              >
+                <Unlock className="h-3.5 w-3.5" />
+                <span>Unblock {displayName}</span>
+              </button>
+            )}
+
+            {conversation && !isAnyBlocked && onBlockUser && (
+              <button
+                type="button"
+                onClick={onBlockUser}
+                className="flex w-full items-center justify-center gap-2 rounded-xl border border-rose-500/25 bg-rose-500/10 px-3 py-1.5 text-[11px] font-semibold text-rose-300 transition-colors hover:bg-rose-500/20 cursor-pointer"
+              >
+                <Ban className="h-3.5 w-3.5" />
+                <span>Block {displayName}</span>
+              </button>
+            )}
           </div>
         )}
 

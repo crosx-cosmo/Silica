@@ -1,576 +1,811 @@
 'use client';
 
 import * as React from 'react';
+import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   X,
-  MessageSquare,
   Phone,
   Video,
-  Copy,
-  Check,
+  MessageSquare,
   ShieldCheck,
-  Lock,
-  ZoomIn,
-  ZoomOut,
-  RotateCcw,
-  Download,
-  Maximize2,
-  User as UserIcon,
-  Calendar,
+  ShieldAlert,
+  Ban,
+  Unlock,
+  Mail,
   AtSign,
   Info,
-  Fingerprint,
+  ZoomIn,
+  ZoomOut,
+  Download,
+  Maximize2,
+  RotateCcw,
 } from 'lucide-react';
 import { Avatar } from '@/components/ui/avatar';
-import { Button } from '@/components/ui/button';
-import { formatLastSeen } from '@/lib/services/presence-service';
-import type { UserProfile, UserStatus } from '@/types/database.types';
-import { toast } from 'sonner';
+import { cn } from '@/lib/utils';
+import type { UserProfile } from '@/types/database.types';
+import type { ContactBlockStatus } from '@/types/chat.types';
 
-export interface ContactProfileModalProps {
+interface ContactProfileModalProps {
   open: boolean;
-  onClose?: () => void;
-  onOpenChange?: (open: boolean) => void;
-  profile?: UserProfile | null;
   userProfile?: UserProfile | null;
-  liveStatus?: UserStatus;
-  lastSeenAt?: string | null;
-  isCurrentUser?: boolean;
-  initialOpenFullDp?: boolean;
-  onStartChat?: (user: UserProfile) => void;
-  onMessageClick?: (user: UserProfile) => void;
-  onStartVoiceCall?: (user: UserProfile) => void;
-  onAudioCallClick?: (user: UserProfile) => void;
-  onStartVideoCall?: (user: UserProfile) => void;
-  onVideoCallClick?: (user: UserProfile) => void;
+  profile?: UserProfile | null;
+  presenceStatus?: 'online' | 'offline';
+  presenceLabel?: string;
+  initialFullScreenDp?: boolean;
+  blockStatus?: ContactBlockStatus;
+  onBlockUser?: () => void;
+  onUnblockUser?: () => void;
+  onClose: () => void;
+  onMessageClick?: () => void;
+  onStartChat?: (targetUser: UserProfile) => void;
+  onVoiceCallClick?: () => void;
+  onVideoCallClick?: () => void;
+  onStartVoiceCall?: () => void;
+  onStartVideoCall?: () => void;
+}
+
+function clampPan(pan: { x: number; y: number }, zoom: number): { x: number; y: number } {
+  if (zoom <= 1) return { x: 0, y: 0 };
+  const maxOffset = Math.max(40, (zoom - 1) * 240);
+  return {
+    x: Math.max(-maxOffset, Math.min(maxOffset, pan.x)),
+    y: Math.max(-maxOffset, Math.min(maxOffset, pan.y)),
+  };
 }
 
 export function ContactProfileModal({
   open,
+  userProfile: propUserProfile,
+  profile: propProfile,
+  presenceStatus,
+  presenceLabel,
+  initialFullScreenDp = false,
+  blockStatus = 'none',
+  onBlockUser,
+  onUnblockUser,
   onClose,
-  onOpenChange,
-  profile,
-  userProfile: userProfileProp,
-  liveStatus,
-  lastSeenAt,
-  isCurrentUser = false,
-  initialOpenFullDp = false,
-  onStartChat,
   onMessageClick,
-  onStartVoiceCall,
-  onAudioCallClick,
-  onStartVideoCall,
+  onStartChat,
+  onVoiceCallClick,
   onVideoCallClick,
+  onStartVoiceCall,
+  onStartVideoCall,
 }: ContactProfileModalProps) {
-  const userProfile = profile ?? userProfileProp ?? null;
-  const activeProfileId = open && userProfile ? userProfile.id : null;
+  const userProfile = propUserProfile ?? propProfile ?? null;
+  const isBlockedByThem = blockStatus === 'blocked_by_them';
+  const isBlockedByMe = blockStatus === 'blocked_by_me';
+  const isAnyBlocked = isBlockedByThem || isBlockedByMe;
 
-  const [dpViewState, setDpViewState] = React.useState<{
-    profileId: string | null;
-    isOpen: boolean;
+  const resolvedMessageClick =
+    !isAnyBlocked
+      ? onMessageClick ?? (onStartChat && userProfile ? () => onStartChat(userProfile) : undefined)
+      : undefined;
+  const resolvedVoiceCallClick = !isAnyBlocked
+    ? onVoiceCallClick ?? onStartVoiceCall
+    : undefined;
+  const resolvedVideoCallClick = !isAnyBlocked
+    ? onVideoCallClick ?? onStartVideoCall
+    : undefined;
+
+  // When 1st person blocks 2nd person, 2nd person cannot see or zoom 1st person's DP
+  const effectiveAvatarUrl = isBlockedByThem ? null : userProfile?.avatar_url || null;
+  const allowFullScreenDp = !isBlockedByThem;
+
+  const sessionKey = `${open ? '1' : '0'}_${userProfile?.id || ''}_${
+    initialFullScreenDp && allowFullScreenDp ? '1' : '0'
+  }`;
+
+  const [lightboxState, setLightboxState] = React.useState<{
+    key: string;
+    fullScreenDp: boolean;
     zoom: number;
-  }>({ profileId: null, isOpen: false, zoom: 1 });
-  const [copiedField, setCopiedField] = React.useState<'username' | 'id' | null>(null);
+    pan: { x: number; y: number };
+    swipeDismissY: number;
+    isDragging: boolean;
+  }>({
+    key: sessionKey,
+    fullScreenDp: initialFullScreenDp && allowFullScreenDp,
+    zoom: 1,
+    pan: { x: 0, y: 0 },
+    swipeDismissY: 0,
+    isDragging: false,
+  });
 
-  const isFullDpOpen =
-    Boolean(activeProfileId) &&
-    (dpViewState.profileId === activeProfileId
-      ? dpViewState.isOpen
-      : Boolean(initialOpenFullDp && userProfile?.avatar_url));
-  const dpZoom =
-    dpViewState.profileId === activeProfileId ? dpViewState.zoom : 1;
-
-  const setIsFullDpOpen = React.useCallback(
-    (nextOpen: boolean) => {
-      setDpViewState({
-        profileId: activeProfileId,
-        isOpen: nextOpen,
-        zoom: 1,
-      });
-    },
-    [activeProfileId]
+  const currentView = React.useMemo(
+    () =>
+      lightboxState.key === sessionKey
+        ? lightboxState
+        : {
+            key: sessionKey,
+            fullScreenDp: initialFullScreenDp && allowFullScreenDp,
+            zoom: 1,
+            pan: { x: 0, y: 0 },
+            swipeDismissY: 0,
+            isDragging: false,
+          },
+    [lightboxState, sessionKey, initialFullScreenDp, allowFullScreenDp]
   );
 
-  const setDpZoom = React.useCallback(
-    (updater: number | ((prev: number) => number)) => {
-      setDpViewState((prev) => {
-        const currentZoom = prev.profileId === activeProfileId ? prev.zoom : 1;
-        const currentOpen =
-          prev.profileId === activeProfileId
-            ? prev.isOpen
-            : Boolean(initialOpenFullDp && userProfile?.avatar_url);
-        const nextZoom =
-          typeof updater === 'function' ? updater(currentZoom) : updater;
+  const fullScreenDp = allowFullScreenDp && currentView.fullScreenDp;
+  const zoom = currentView.zoom;
+  const pan = currentView.pan;
+  const swipeDismissY = currentView.swipeDismissY;
+  const isDragging = currentView.isDragging;
+
+  const updateView = React.useCallback(
+    (
+      updater: (prev: {
+        key: string;
+        fullScreenDp: boolean;
+        zoom: number;
+        pan: { x: number; y: number };
+        swipeDismissY: number;
+        isDragging: boolean;
+      }) => {
+        key: string;
+        fullScreenDp: boolean;
+        zoom: number;
+        pan: { x: number; y: number };
+        swipeDismissY: number;
+        isDragging: boolean;
+      }
+    ) => {
+      setLightboxState((prev) => {
+        const base =
+          prev.key === sessionKey
+            ? prev
+            : {
+                key: sessionKey,
+                fullScreenDp: initialFullScreenDp && allowFullScreenDp,
+                zoom: 1,
+                pan: { x: 0, y: 0 },
+                swipeDismissY: 0,
+                isDragging: false,
+              };
+        return updater(base);
+      });
+    },
+    [sessionKey, initialFullScreenDp, allowFullScreenDp]
+  );
+
+  const setFullScreenDp = React.useCallback(
+    (next: boolean) => {
+      if (!allowFullScreenDp && next) return;
+      updateView((base) => ({
+        ...base,
+        key: sessionKey,
+        fullScreenDp: next,
+        zoom: 1,
+        pan: { x: 0, y: 0 },
+        swipeDismissY: 0,
+        isDragging: false,
+      }));
+    },
+    [allowFullScreenDp, sessionKey, updateView]
+  );
+
+  const setZoom = React.useCallback(
+    (next: number | ((prevZoom: number) => number)) => {
+      updateView((base) => {
+        const rawZoom = typeof next === 'function' ? next(base.zoom) : next;
+        const resolvedZoom = Math.min(4, Math.max(1, Number(rawZoom.toFixed(2))));
         return {
-          profileId: activeProfileId,
-          isOpen: currentOpen,
-          zoom: nextZoom,
+          ...base,
+          key: sessionKey,
+          zoom: resolvedZoom,
+          pan: clampPan(base.pan, resolvedZoom),
         };
       });
     },
-    [activeProfileId, initialOpenFullDp, userProfile?.avatar_url]
+    [sessionKey, updateView]
   );
 
-  const handleCloseModal = React.useCallback(() => {
-    setDpViewState({ profileId: null, isOpen: false, zoom: 1 });
-    onClose?.();
-    onOpenChange?.(false);
-  }, [onClose, onOpenChange]);
+  const setPan = React.useCallback(
+    (next: { x: number; y: number }) => {
+      updateView((base) => ({
+        ...base,
+        key: sessionKey,
+        pan: clampPan(next, base.zoom),
+      }));
+    },
+    [sessionKey, updateView]
+  );
 
-  const resolvedMessageHandler = onStartChat || onMessageClick;
-  const resolvedAudioCallHandler = onStartVoiceCall || onAudioCallClick;
-  const resolvedVideoCallHandler = onStartVideoCall || onVideoCallClick;
+  const setSwipeDismissY = React.useCallback(
+    (next: number) => {
+      updateView((base) => ({ ...base, key: sessionKey, swipeDismissY: next }));
+    },
+    [sessionKey, updateView]
+  );
+
+  // Touch & Pointer gesture tracking for pinch-to-zoom, 1-finger/mouse pan, double-tap zoom, and swipe-down-to-dismiss
+  const touchStateRef = React.useRef<{
+    initialPinchDistance: number | null;
+    initialZoom: number;
+    panStartX: number;
+    panStartY: number;
+    initialPanX: number;
+    initialPanY: number;
+    swipeStartY: number | null;
+    lastTapMs: number;
+    pointerDragging: boolean;
+  }>({
+    initialPinchDistance: null,
+    initialZoom: 1,
+    panStartX: 0,
+    panStartY: 0,
+    initialPanX: 0,
+    initialPanY: 0,
+    swipeStartY: null,
+    lastTapMs: 0,
+    pointerDragging: false,
+  });
 
   React.useEffect(() => {
     if (!open) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
+    const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (isFullDpOpen) {
-          setIsFullDpOpen(false);
+        if (fullScreenDp && !initialFullScreenDp) {
+          setFullScreenDp(false);
         } else {
-          handleCloseModal();
+          onClose();
         }
+      } else if (fullScreenDp && (e.key === '+' || e.key === '=')) {
+        e.preventDefault();
+        setZoom((z) => z + 0.5);
+      } else if (fullScreenDp && e.key === '-') {
+        e.preventDefault();
+        setZoom((z) => z - 0.5);
+      } else if (fullScreenDp && e.key === '0') {
+        e.preventDefault();
+        setZoom(1);
       }
     };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [open, isFullDpOpen, setIsFullDpOpen, handleCloseModal]);
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [open, fullScreenDp, initialFullScreenDp, onClose, setFullScreenDp, setZoom]);
 
-  if (!userProfile) return null;
+  if (!open || !userProfile || typeof document === 'undefined') return null;
 
-  const effectiveStatus: UserStatus = liveStatus || userProfile.status || 'offline';
-  const effectiveLastSeenIso =
-    lastSeenAt || userProfile.last_seen_at || userProfile.updated_at || userProfile.created_at;
+  const isOnline = !isAnyBlocked && (presenceStatus || userProfile.status) === 'online';
+  const statusText = isBlockedByThem
+    ? 'Presence & status hidden'
+    : isBlockedByMe
+    ? 'Blocked by you • Status paused'
+    : presenceLabel || (isOnline ? 'Active now' : 'Offline');
 
-  const presenceLabel =
-    effectiveStatus === 'online'
-      ? 'Online now'
-      : effectiveStatus === 'away'
-      ? 'Away'
-      : formatLastSeen(effectiveLastSeenIso);
-
-  const joinedLabel = (() => {
-    if (!userProfile.created_at) return 'Verified Member';
-    const d = new Date(userProfile.created_at);
-    if (Number.isNaN(d.getTime())) return 'Verified Member';
-    return d.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
-  })();
-
-  const handleCopy = async (text: string, field: 'username' | 'id', label: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopiedField(field);
-      toast.success(`${label} copied to clipboard`);
-      window.setTimeout(() => setCopiedField(null), 1800);
-    } catch {
-      toast.error(`Could not copy ${label}`);
+  const closeFullScreenOrModal = () => {
+    if (initialFullScreenDp) {
+      onClose();
+    } else {
+      setFullScreenDp(false);
     }
   };
 
-  const handleDownloadDp = () => {
-    if (!userProfile.avatar_url) return;
-    try {
-      const link = document.createElement('a');
-      link.href = userProfile.avatar_url;
-      link.download = `${userProfile.username || 'contact'}_dp.webp`;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      toast.success('Display picture saved');
-    } catch {
-      toast.error('Unable to download display picture');
+  const getTouchDistance = (touches: React.TouchList): number => {
+    const dx = touches[0].clientX - touches[1].clientX;
+    const dy = touches[0].clientY - touches[1].clientY;
+    return Math.hypot(dx, dy);
+  };
+
+  const handleTouchStart = (e: React.TouchEvent) => {
+    if (e.touches.length === 2) {
+      touchStateRef.current.initialPinchDistance = getTouchDistance(e.touches);
+      touchStateRef.current.initialZoom = zoom;
+      touchStateRef.current.swipeStartY = null;
+      return;
+    }
+
+    if (e.touches.length === 1) {
+      const now = Date.now();
+      const dt = now - touchStateRef.current.lastTapMs;
+      touchStateRef.current.lastTapMs = now;
+
+      // Double-tap to toggle 1x <-> 2.25x zoom
+      if (dt > 0 && dt < 280) {
+        e.preventDefault();
+        setZoom((z) => (z > 1 ? 1 : 2.25));
+        return;
+      }
+
+      const t = e.touches[0];
+      if (zoom > 1) {
+        touchStateRef.current.panStartX = t.clientX;
+        touchStateRef.current.panStartY = t.clientY;
+        touchStateRef.current.initialPanX = pan.x;
+        touchStateRef.current.initialPanY = pan.y;
+        touchStateRef.current.swipeStartY = null;
+      } else {
+        touchStateRef.current.swipeStartY = t.clientY;
+      }
     }
   };
 
-  return (
+  const handleTouchMove = (e: React.TouchEvent) => {
+    if (e.touches.length === 2 && touchStateRef.current.initialPinchDistance) {
+      const currentDist = getTouchDistance(e.touches);
+      const scaleFactor = currentDist / touchStateRef.current.initialPinchDistance;
+      setZoom(touchStateRef.current.initialZoom * scaleFactor);
+      return;
+    }
+
+    if (e.touches.length === 1) {
+      const t = e.touches[0];
+      if (zoom > 1) {
+        const dx = t.clientX - touchStateRef.current.panStartX;
+        const dy = t.clientY - touchStateRef.current.panStartY;
+        setPan({
+          x: touchStateRef.current.initialPanX + dx,
+          y: touchStateRef.current.initialPanY + dy,
+        });
+      } else if (touchStateRef.current.swipeStartY !== null) {
+        const dy = t.clientY - touchStateRef.current.swipeStartY;
+        if (dy > 0) {
+          setSwipeDismissY(Math.min(220, dy));
+        }
+      }
+    }
+  };
+
+  const handleTouchEnd = () => {
+    touchStateRef.current.initialPinchDistance = null;
+    if (zoom <= 1 && swipeDismissY > 95) {
+      closeFullScreenOrModal();
+    } else {
+      setSwipeDismissY(0);
+    }
+    touchStateRef.current.swipeStartY = null;
+  };
+
+  const handleWheelZoom = (e: React.WheelEvent) => {
+    e.stopPropagation();
+    const delta = e.deltaY < 0 ? 0.25 : -0.25;
+    setZoom((z) => z + delta);
+  };
+
+  const handleMouseDown = (e: React.MouseEvent) => {
+    if (zoom <= 1) return;
+    e.preventDefault();
+    e.stopPropagation();
+    touchStateRef.current.pointerDragging = true;
+    touchStateRef.current.panStartX = e.clientX;
+    touchStateRef.current.panStartY = e.clientY;
+    touchStateRef.current.initialPanX = pan.x;
+    touchStateRef.current.initialPanY = pan.y;
+    updateView((base) => ({ ...base, isDragging: true }));
+  };
+
+  const handleMouseMove = (e: React.MouseEvent) => {
+    if (!touchStateRef.current.pointerDragging || zoom <= 1) return;
+    e.preventDefault();
+    const dx = e.clientX - touchStateRef.current.panStartX;
+    const dy = e.clientY - touchStateRef.current.panStartY;
+    setPan({
+      x: touchStateRef.current.initialPanX + dx,
+      y: touchStateRef.current.initialPanY + dy,
+    });
+  };
+
+  const handleMouseUp = () => {
+    if (!touchStateRef.current.pointerDragging) return;
+    touchStateRef.current.pointerDragging = false;
+    updateView((base) => ({ ...base, isDragging: false }));
+  };
+
+  return createPortal(
     <AnimatePresence>
-      {open && (
-        <motion.div
-          key="contact-profile-backdrop"
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.16 }}
-          onClick={() => {
-            if (isFullDpOpen) {
-              setIsFullDpOpen(false);
-            } else {
-              handleCloseModal();
-            }
-          }}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 sm:p-4 backdrop-blur-sm"
-        >
-          {/* Full-Screen WhatsApp-Style DP Lightbox View */}
-          <AnimatePresence>
-            {isFullDpOpen && userProfile.avatar_url ? (
-              <motion.div
-                key="full-dp-viewer"
-                initial={{ opacity: 0, scale: 0.94 }}
-                animate={{ opacity: 1, scale: 1 }}
-                exit={{ opacity: 0, scale: 0.94 }}
-                transition={{ duration: 0.16 }}
-                onClick={(e) => e.stopPropagation()}
-                className="relative flex h-full max-h-[92dvh] w-full max-w-2xl flex-col overflow-hidden rounded-3xl border border-white/15 bg-[#0E0D16] text-white shadow-2xl"
-              >
-                {/* Top Bar */}
-                <div className="flex items-center justify-between border-b border-white/10 bg-black/50 px-4 py-3 backdrop-blur-md">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <Avatar
-                      src={userProfile.avatar_url}
-                      fallbackText={userProfile.display_name}
-                      size="sm"
-                      status={effectiveStatus}
-                    />
-                    <div className="min-w-0">
-                      <p className="truncate text-sm font-bold text-white">
-                        {userProfile.display_name}
-                      </p>
-                      <p className="truncate text-[11px] text-[#B8B3D1]">
-                        @{userProfile.username} • Display Picture
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setDpZoom((z) => Math.max(1, Number((z - 0.5).toFixed(2))))}
-                      disabled={dpZoom <= 1}
-                      className="flex h-8 w-8 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20 disabled:opacity-40 cursor-pointer"
-                      title="Zoom out"
-                    >
-                      <ZoomOut className="h-4 w-4" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setDpZoom((z) => Math.min(3, Number((z + 0.5).toFixed(2))))}
-                      disabled={dpZoom >= 3}
-                      className="flex h-8 w-8 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20 disabled:opacity-40 cursor-pointer"
-                      title="Zoom in"
-                    >
-                      <ZoomIn className="h-4 w-4" />
-                    </button>
-                    {dpZoom !== 1 && (
-                      <button
-                        type="button"
-                        onClick={() => setDpZoom(1)}
-                        className="flex h-8 w-8 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20 cursor-pointer"
-                        title="Reset zoom"
-                      >
-                        <RotateCcw className="h-3.5 w-3.5" />
-                      </button>
+      <motion.div
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        exit={{ opacity: 0 }}
+        transition={{ duration: 0.16 }}
+        className="fixed inset-0 z-[120] flex items-center justify-center overflow-hidden bg-black/80 p-4 backdrop-blur-md"
+        onClick={onClose}
+      >
+        {/* Fullscreen DP Lightbox — Pure Isolated Fixed Viewport Stage (Zero Layout Projection Side-Effects) */}
+        {fullScreenDp ? (
+          <div
+            className="fixed inset-0 z-[125] flex h-dvh w-screen flex-col overflow-hidden bg-black/95 backdrop-blur-md select-none touch-none"
+            onClick={(e) => {
+              e.stopPropagation();
+              if (!isDragging && zoom <= 1) {
+                closeFullScreenOrModal();
+              }
+            }}
+            onWheel={handleWheelZoom}
+            onMouseMove={handleMouseMove}
+            onMouseUp={handleMouseUp}
+            onMouseLeave={handleMouseUp}
+          >
+            {/* Fixed Top Control Bar */}
+            <div
+              className="relative z-20 flex h-14 shrink-0 items-center justify-between border-b border-white/10 bg-black/75 px-4 text-white backdrop-blur-md"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <Avatar
+                  src={effectiveAvatarUrl}
+                  fallbackText={userProfile.display_name}
+                  size="sm"
+                  status={isOnline ? 'online' : null}
+                  showStatus={isOnline}
+                />
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-bold text-white">
+                    {userProfile.display_name}
+                  </p>
+                  <p className="flex items-center gap-1.5 text-[11px] text-white/70 truncate">
+                    {isOnline && (
+                      <span className="inline-block h-2 w-2 shrink-0 rounded-full bg-[#10B981]" />
                     )}
-                    <button
-                      type="button"
-                      onClick={handleDownloadDp}
-                      className="flex h-8 w-8 items-center justify-center rounded-full bg-white/10 text-[#D9F99D] hover:bg-white/20 cursor-pointer"
-                      title="Save DP"
-                    >
-                      <Download className="h-4 w-4" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setIsFullDpOpen(false);
-                        setDpZoom(1);
-                      }}
-                      className="flex h-8 w-8 items-center justify-center rounded-full bg-white/15 text-white hover:bg-white/25 cursor-pointer"
-                      title="Back to profile"
-                    >
-                      <X className="h-4 w-4" />
-                    </button>
-                  </div>
+                    <span className="truncate">{statusText}</span>
+                  </p>
                 </div>
+              </div>
 
-                {/* Center High-Res Zoomable DP Stage */}
-                <div
-                  onDoubleClick={() => setDpZoom((z) => (z > 1 ? 1 : 2))}
-                  className="relative flex flex-1 items-center justify-center overflow-auto p-6 select-none"
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  disabled={zoom <= 1}
+                  onClick={() => setZoom((z) => z - 0.5)}
+                  className="flex h-9 w-9 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20 disabled:opacity-35 cursor-pointer"
+                  title="Zoom out (-)"
+                  aria-label="Zoom out"
                 >
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <ZoomOut className="h-4 w-4" />
+                </button>
+                <span className="min-w-[3.25rem] text-center font-mono text-xs font-semibold tabular-nums text-white/90">
+                  {Math.round(zoom * 100)}%
+                </span>
+                <button
+                  type="button"
+                  disabled={zoom >= 4}
+                  onClick={() => setZoom((z) => z + 0.5)}
+                  className="flex h-9 w-9 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20 disabled:opacity-35 cursor-pointer"
+                  title="Zoom in (+)"
+                  aria-label="Zoom in"
+                >
+                  <ZoomIn className="h-4 w-4" />
+                </button>
+                {zoom > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => setZoom(1)}
+                    className="flex h-9 w-9 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20 cursor-pointer"
+                    title="Reset zoom (100%)"
+                    aria-label="Reset zoom"
+                  >
+                    <RotateCcw className="h-4 w-4" />
+                  </button>
+                )}
+                {effectiveAvatarUrl && (
+                  <a
+                    href={effectiveAvatarUrl}
+                    download={`${userProfile.username || 'profile'}-dp.jpg`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex h-9 w-9 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20"
+                    title="Save profile photo"
+                    aria-label="Save profile photo"
+                  >
+                    <Download className="h-4 w-4" />
+                  </a>
+                )}
+                <button
+                  type="button"
+                  onClick={closeFullScreenOrModal}
+                  className="flex h-9 w-9 items-center justify-center rounded-full bg-white/15 text-white hover:bg-white/25 cursor-pointer"
+                  title="Close fullscreen photo (Esc)"
+                  aria-label="Close fullscreen photo"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Center Clipped Interactive Zoom & Pan Canvas */}
+            <div
+              className="relative flex flex-1 min-h-0 w-full items-center justify-center overflow-hidden p-4"
+              onTouchStart={handleTouchStart}
+              onTouchMove={handleTouchMove}
+              onTouchEnd={handleTouchEnd}
+            >
+              <div
+                onClick={(e) => e.stopPropagation()}
+                onMouseDown={handleMouseDown}
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
+                  setZoom((z) => (z > 1 ? 1 : 2.25));
+                }}
+                style={{
+                  transform: `translate3d(${pan.x}px, ${pan.y + swipeDismissY}px, 0) scale(${zoom})`,
+                  transformOrigin: 'center center',
+                  opacity: Math.max(0.35, 1 - swipeDismissY / 260),
+                }}
+                className={cn(
+                  'will-change-transform flex items-center justify-center',
+                  !isDragging && 'transition-transform duration-150 ease-out',
+                  zoom > 1 ? (isDragging ? 'cursor-grabbing' : 'cursor-grab') : 'cursor-zoom-in'
+                )}
+              >
+                {effectiveAvatarUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
                   <img
-                    src={userProfile.avatar_url}
-                    alt={`${userProfile.display_name} DP`}
-                    style={{
-                      transform: `scale(${dpZoom})`,
-                      transition: 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1)',
-                    }}
-                    className="max-h-[70dvh] max-w-full rounded-2xl object-contain shadow-2xl ring-1 ring-white/15 cursor-zoom-in"
+                    src={effectiveAvatarUrl}
+                    alt={userProfile.display_name}
+                    draggable={false}
+                    referrerPolicy="no-referrer"
+                    className="max-h-[76dvh] max-w-[88vw] rounded-2xl object-contain shadow-2xl select-none"
+                  />
+                ) : (
+                  <div className="flex h-60 w-60 items-center justify-center rounded-full ring-4 ring-violet-500/30 bg-gradient-to-br from-violet-600 to-indigo-600 text-6xl font-extrabold text-white shadow-2xl select-none">
+                    {userProfile.display_name.slice(0, 2).toUpperCase()}
+                  </div>
+                )}
+              </div>
+
+              {/* Bottom Gesture Hint Pill */}
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="pointer-events-none absolute bottom-5 left-1/2 z-20 -translate-x-1/2 rounded-full border border-white/15 bg-black/65 px-3.5 py-1 text-[11px] font-medium text-white/80 backdrop-blur-md whitespace-nowrap"
+              >
+                Scroll, pinch, or double-click to zoom ({Math.round(zoom * 100)}%)
+                {zoom > 1 ? ' • Drag to pan' : ' • Swipe down or Esc to close'}
+              </div>
+            </div>
+          </div>
+        ) : (
+          /* Main Profile Card */
+          <motion.div
+            initial={{ scale: 0.95, opacity: 0, y: 10 }}
+            animate={{ scale: 1, opacity: 1, y: 0 }}
+            exit={{ scale: 0.95, opacity: 0, y: 10 }}
+            transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+            onClick={(e) => e.stopPropagation()}
+            className="relative w-full max-w-sm overflow-hidden rounded-3xl border border-slate-200/80 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900"
+          >
+            {/* Top Hero / Clickable DP Preview */}
+            <div className="relative flex flex-col items-center bg-gradient-to-b from-violet-600/15 via-indigo-500/5 to-transparent px-6 pt-7 pb-5">
+              <button
+                type="button"
+                onClick={onClose}
+                className="absolute right-4 top-4 flex h-8 w-8 items-center justify-center rounded-full bg-black/10 text-[#1D1B2B] transition-colors hover:bg-black/20 dark:bg-white/10 dark:text-white dark:hover:bg-white/20 cursor-pointer"
+                aria-label="Close contact profile"
+              >
+                <X className="h-4 w-4" />
+              </button>
+
+              {/* Circular Clickable DP Container (Disabled if blocked by them) */}
+              {allowFullScreenDp ? (
+                <button
+                  type="button"
+                  onClick={() => setFullScreenDp(true)}
+                  className="group relative h-28 w-28 overflow-hidden rounded-full ring-4 ring-violet-500/25 bg-[#EAE6FA] shadow-xl transition-transform duration-150 hover:scale-[1.03] active:scale-95 dark:bg-[#272538] cursor-pointer"
+                  title="Tap to view full-screen profile photo"
+                >
+                  {effectiveAvatarUrl ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={effectiveAvatarUrl}
+                      alt={userProfile.display_name}
+                      draggable={false}
+                      referrerPolicy="no-referrer"
+                      className="h-full w-full rounded-full object-cover"
+                    />
+                  ) : (
+                    <Avatar
+                      src={null}
+                      fallbackText={userProfile.display_name}
+                      size="xl"
+                      showStatus={false}
+                      className="h-full w-full text-2xl"
+                    />
+                  )}
+                  <div className="absolute inset-0 flex items-center justify-center rounded-full bg-black/35 opacity-0 transition-opacity group-hover:opacity-100">
+                    <span className="inline-flex items-center gap-1 rounded-full bg-black/70 px-2.5 py-1 text-[10px] font-semibold text-white">
+                      <Maximize2 className="h-3 w-3" />
+                      View DP
+                    </span>
+                  </div>
+                </button>
+              ) : (
+                <div
+                  className="relative flex h-28 w-28 items-center justify-center overflow-hidden rounded-full ring-4 ring-rose-500/25 bg-slate-200 shadow-inner dark:bg-slate-800"
+                  title="Profile photo hidden"
+                >
+                  <Avatar
+                    src={null}
+                    fallbackText={userProfile.display_name}
+                    size="xl"
+                    showStatus={false}
+                    className="h-full w-full text-2xl opacity-65"
                   />
                 </div>
+              )}
 
-                {/* Bottom Caption / Hint */}
-                <div className="flex items-center justify-between border-t border-white/10 bg-black/50 px-4 py-2.5 text-xs text-[#ABA6C4]">
-                  <span>Double-tap or use controls to zoom DP ({Math.round(dpZoom * 100)}%)</span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsFullDpOpen(false);
-                      setDpZoom(1);
-                    }}
-                    className="font-semibold text-[#D9F99D] hover:underline cursor-pointer"
-                  >
-                    Back to Profile Info
-                  </button>
-                </div>
-              </motion.div>
-            ) : (
-              /* Main WhatsApp-Style Contact Profile & DP Card */
-              <motion.div
-                key="contact-profile-card"
-                initial={{ opacity: 0, scale: 0.94, y: 12 }}
-                animate={{ opacity: 1, scale: 1, y: 0 }}
-                exit={{ opacity: 0, scale: 0.94, y: 12 }}
-                transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-                onClick={(e) => e.stopPropagation()}
-                className="relative flex w-full max-w-[25.5rem] flex-col overflow-hidden rounded-3xl border border-[#E5E1F6] bg-white shadow-2xl dark:border-[#2C2944] dark:bg-[#171625]"
-              >
-                {/* Top Decorative Banner + Close Button */}
-                <div className="relative h-28 w-full bg-gradient-to-r from-[#5E4CD9] via-[#8B5CF6] to-[#C084FC]">
-                  <div className="absolute inset-0 bg-[radial-gradient(circle_at_top_right,rgba(217,249,157,0.35),transparent_60%)]" />
-                  <button
-                    type="button"
-                    onClick={handleCloseModal}
-                    className="absolute right-3.5 top-3.5 flex h-8 w-8 items-center justify-center rounded-full bg-black/35 text-white backdrop-blur-md transition-colors hover:bg-black/55 cursor-pointer"
-                    aria-label="Close contact profile"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                  <div className="absolute left-4 top-3.5 inline-flex items-center gap-1 rounded-full bg-black/30 px-2.5 py-1 text-[10.5px] font-semibold text-white backdrop-blur-md">
-                    <Lock className="h-3 w-3 text-[#D9F99D]" />
-                    <span>WhatsApp-Style Profile & DP</span>
-                  </div>
-                </div>
+              {/* Name & Presence Status Badge */}
+              <h3 className="mt-3.5 text-center text-lg font-extrabold tracking-tight text-slate-900 dark:text-white">
+                {userProfile.display_name}
+              </h3>
 
-                {/* Large Interactive DP Avatar Overlapping Header */}
-                <div className="-mt-14 flex flex-col items-center px-5 text-center">
-                  <div className="relative group">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (userProfile.avatar_url) {
-                          setIsFullDpOpen(true);
-                        } else {
-                          toast.info(`${userProfile.display_name} has not uploaded a custom DP yet.`);
-                        }
-                      }}
-                      className="relative block h-28 w-28 overflow-hidden rounded-full border-4 border-white bg-[#252238] shadow-xl ring-2 ring-[#6D5CE7]/30 transition-transform duration-200 hover:scale-[1.03] active:scale-95 dark:border-[#171625] cursor-pointer"
-                      title={
-                        userProfile.avatar_url
-                          ? 'Click to view full-size Display Picture (DP)'
-                          : 'No custom DP uploaded'
-                      }
-                    >
-                      {userProfile.avatar_url ? (
-                        /* eslint-disable-next-line @next/next/no-img-element */
-                        <img
-                          src={userProfile.avatar_url}
-                          alt={userProfile.display_name}
-                          className="h-full w-full object-cover"
-                        />
-                      ) : (
-                        <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-[#6D5CE7] to-[#A855F7] text-3xl font-extrabold text-white">
-                          {(userProfile.display_name || userProfile.username || 'U')
-                            .slice(0, 2)
-                            .toUpperCase()}
-                        </div>
-                      )}
+              <div className="mt-1 inline-flex items-center gap-1.5 rounded-full border border-slate-200/80 bg-white/90 px-3 py-0.5 text-[11px] font-medium text-slate-600 shadow-2xs dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                <span
+                  className={cn(
+                    'h-2 w-2 rounded-full',
+                    isBlockedByThem || isBlockedByMe
+                      ? 'bg-rose-500'
+                      : isOnline
+                      ? 'bg-[#10B981] shadow-[0_0_8px_1px_rgba(16,185,129,0.65)]'
+                      : 'bg-slate-400 dark:bg-slate-500'
+                  )}
+                />
+                <span>{statusText}</span>
+              </div>
 
-                      {userProfile.avatar_url && (
-                        <div className="absolute inset-0 flex items-center justify-center bg-black/45 opacity-0 transition-opacity duration-150 group-hover:opacity-100">
-                          <span className="inline-flex items-center gap-1 rounded-full bg-black/75 px-2.5 py-1 text-[10px] font-bold text-[#D9F99D]">
-                            <Maximize2 className="h-3 w-3" />
-                            <span>View DP</span>
-                          </span>
-                        </div>
-                      )}
-                    </button>
-
-                    {/* Live Presence Dot on DP */}
-                    <span
-                      className={`absolute bottom-1.5 right-1.5 h-4 w-4 rounded-full border-2 border-white dark:border-[#171625] ${
-                        effectiveStatus === 'online'
-                          ? 'bg-emerald-500 shadow-[0_0_10px_rgba(16,185,129,0.9)]'
-                          : effectiveStatus === 'away'
-                          ? 'bg-amber-400'
-                          : 'bg-[#9893B0]'
-                      }`}
-                    />
-                  </div>
-
-                  {/* Display Name + Verified Badge */}
-                  <div className="mt-3 flex items-center justify-center gap-1.5 max-w-full">
-                    <h2 className="truncate text-lg font-extrabold tracking-tight text-[#1D1B2B] dark:text-white">
-                      {userProfile.display_name}
-                      {isCurrentUser ? ' (You)' : ''}
-                    </h2>
-                    <ShieldCheck
-                      className="h-4 w-4 shrink-0 text-[#6D5CE7] dark:text-[#D9F99D]"
-                      aria-label="Verified Encrypted Identity"
-                    />
-                  </div>
-
-                  {/* Live Status / Last Seen Timestamp Pill */}
-                  <div className="mt-1 inline-flex items-center gap-1.5 rounded-full bg-[#F4F1FF] px-3 py-1 text-xs font-semibold text-[#5C4AD6] dark:bg-[#24213A] dark:text-[#D9F99D]">
-                    <span
-                      className={`h-2 w-2 rounded-full ${
-                        effectiveStatus === 'online'
-                          ? 'bg-emerald-500 animate-pulse'
-                          : effectiveStatus === 'away'
-                          ? 'bg-amber-400'
-                          : 'bg-[#8F8AA8]'
-                      }`}
-                    />
-                    <span>{presenceLabel}</span>
-                  </div>
-
-                  {/* Quick WhatsApp Action Buttons (Message / Voice Call / Video Call) */}
-                  {!isCurrentUser &&
-                    (resolvedMessageHandler ||
-                      resolvedAudioCallHandler ||
-                      resolvedVideoCallHandler ||
-                      userProfile.avatar_url) && (
-                      <div className="mt-4 flex w-full items-center justify-center gap-2.5">
-                        {resolvedMessageHandler && (
-                          <Button
-                            type="button"
-                            size="sm"
-                            onClick={() => {
-                              handleCloseModal();
-                              resolvedMessageHandler(userProfile);
-                            }}
-                            className="flex-1 h-9 gap-1.5 rounded-xl bg-[#6D5CE7] text-xs font-bold text-white hover:bg-[#5B4AD1] cursor-pointer"
-                          >
-                            <MessageSquare className="h-3.5 w-3.5" />
-                            <span>Message</span>
-                          </Button>
-                        )}
-                        {resolvedAudioCallHandler && (
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            onClick={() => {
-                              handleCloseModal();
-                              resolvedAudioCallHandler(userProfile);
-                            }}
-                            className="h-9 gap-1.5 rounded-xl border-[#E2DDF7] px-3 text-xs font-bold text-[#1D1B2B] hover:bg-[#F3F0FF] dark:border-[#2E2B48] dark:text-white dark:hover:bg-[#242139] cursor-pointer"
-                          >
-                            <Phone className="h-3.5 w-3.5 text-[#6D5CE7] dark:text-[#D9F99D]" />
-                            <span>Audio</span>
-                          </Button>
-                        )}
-                        {resolvedVideoCallHandler && (
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            onClick={() => {
-                              handleCloseModal();
-                              resolvedVideoCallHandler(userProfile);
-                            }}
-                            className="h-9 gap-1.5 rounded-xl border-[#E2DDF7] px-3 text-xs font-bold text-[#1D1B2B] hover:bg-[#F3F0FF] dark:border-[#2E2B48] dark:text-white dark:hover:bg-[#242139] cursor-pointer"
-                          >
-                            <Video className="h-3.5 w-3.5 text-[#A855F7]" />
-                            <span>Video</span>
-                          </Button>
-                        )}
-                      </div>
+              {/* Quick Action Buttons (hidden when blocked in either direction) */}
+              {!isAnyBlocked &&
+                (resolvedMessageClick || resolvedVoiceCallClick || resolvedVideoCallClick) && (
+                  <div className="mt-4 flex items-center justify-center gap-3">
+                    {resolvedMessageClick && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          resolvedMessageClick();
+                          onClose();
+                        }}
+                        className="flex flex-col items-center gap-1 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-2 text-xs font-semibold text-violet-600 transition-colors hover:bg-violet-50 dark:border-slate-800 dark:bg-slate-800/80 dark:text-violet-300 dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        <MessageSquare className="h-4 w-4" />
+                        <span>Message</span>
+                      </button>
                     )}
-                </div>
+                    {resolvedVoiceCallClick && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          resolvedVoiceCallClick();
+                          onClose();
+                        }}
+                        className="flex flex-col items-center gap-1 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-2 text-xs font-semibold text-violet-600 transition-colors hover:bg-violet-50 dark:border-slate-800 dark:bg-slate-800/80 dark:text-violet-300 dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        <Phone className="h-4 w-4" />
+                        <span>Audio</span>
+                      </button>
+                    )}
+                    {resolvedVideoCallClick && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          resolvedVideoCallClick();
+                          onClose();
+                        }}
+                        className="flex flex-col items-center gap-1 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-2 text-xs font-semibold text-violet-600 transition-colors hover:bg-violet-50 dark:border-slate-800 dark:bg-slate-800/80 dark:text-violet-300 dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        <Video className="h-4 w-4" />
+                        <span>Video</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+            </div>
 
-                {/* Profile Details Sections */}
-                <div className="mt-4 space-y-2.5 px-5 pb-5 text-left">
-                  {/* About / Bio Card */}
-                  <div className="rounded-2xl border border-[#ECEAF7] bg-[#FAF9FF] p-3 dark:border-[#26233A] dark:bg-[#1E1C2E]">
-                    <div className="flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-wider text-[#7E7999] dark:text-[#9D98B5]">
-                      <Info className="h-3 w-3 text-[#6D5CE7] dark:text-[#D9F99D]" />
-                      <span>About / Status Bio</span>
-                    </div>
-                    <p className="mt-1 text-xs leading-relaxed text-[#1D1B2B] dark:text-[#EDEBF8]">
-                      {userProfile.bio?.trim() ||
-                        'Hey there! I am using Silica Messenger with end-to-end encryption.'}
+            {/* Profile Details Section */}
+            <div className="space-y-2.5 px-5 pb-5 pt-2">
+              {isBlockedByThem && (
+                <div className="rounded-2xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-800 dark:text-rose-200">
+                  <div className="flex items-center gap-2 font-bold">
+                    <ShieldAlert className="h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" />
+                    <span>Access Restricted by {userProfile.display_name}</span>
+                  </div>
+                  <p className="mt-1 text-[11px] leading-relaxed text-rose-700/90 dark:text-rose-300/90">
+                    This contact has blocked you. Profile photo, stories, live online status, last
+                    seen activity, calls, and messaging are unavailable.
+                  </p>
+                </div>
+              )}
+
+              {isBlockedByMe && (
+                <div className="rounded-2xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-900 dark:text-amber-200">
+                  <div className="flex items-center gap-2 font-bold">
+                    <Ban className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                    <span>You Blocked {userProfile.display_name}</span>
+                  </div>
+                  <p className="mt-1 text-[11px] leading-relaxed text-amber-800/90 dark:text-amber-300/90">
+                    Please unblock this contact to send messages or start a voice or video call.
+                  </p>
+                </div>
+              )}
+
+              {!isBlockedByThem && userProfile.bio && (
+                <div className="rounded-2xl border border-slate-100 bg-slate-50/80 p-3 dark:border-slate-800 dark:bg-slate-800/60">
+                  <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    <Info className="h-3 w-3 text-violet-500" />
+                    <span>About / Status</span>
+                  </div>
+                  <p className="mt-1 text-xs leading-relaxed text-slate-800 dark:text-slate-100">
+                    {userProfile.bio}
+                  </p>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 gap-2 rounded-2xl border border-slate-100 bg-slate-50/80 p-3 dark:border-slate-800 dark:bg-slate-800/60">
+                <div className="flex items-center gap-2.5">
+                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-violet-100 text-violet-600 dark:bg-violet-500/20 dark:text-violet-300">
+                    <AtSign className="h-4 w-4" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                      Username
+                    </p>
+                    <p className="truncate text-xs font-bold text-slate-900 dark:text-white">
+                      @{userProfile.username}
                     </p>
                   </div>
-
-                  {/* Username Row */}
-                  <div className="flex items-center justify-between rounded-2xl border border-[#ECEAF7] bg-[#FAF9FF] px-3 py-2.5 dark:border-[#26233A] dark:bg-[#1E1C2E]">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#EFEAFF] text-[#6D5CE7] dark:bg-[#292544] dark:text-[#C5BAFF]">
-                        <AtSign className="h-4 w-4" />
-                      </div>
-                      <div className="min-w-0">
-                        <p className="text-[10px] font-bold uppercase tracking-wider text-[#7E7999] dark:text-[#9D98B5]">
-                          Username Handle
-                        </p>
-                        <p className="truncate text-xs font-bold text-[#1D1B2B] dark:text-white">
-                          @{userProfile.username}
-                        </p>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void handleCopy(`@${userProfile.username}`, 'username', 'Username')
-                      }
-                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-[#7E7999] hover:bg-[#ECE8FA] hover:text-[#1D1B2B] dark:hover:bg-[#2A2644] dark:hover:text-white cursor-pointer"
-                      title="Copy username"
-                    >
-                      {copiedField === 'username' ? (
-                        <Check className="h-3.5 w-3.5 text-emerald-500" />
-                      ) : (
-                        <Copy className="h-3.5 w-3.5" />
-                      )}
-                    </button>
-                  </div>
-
-                  {/* User ID & Joined Date Row */}
-                  <div className="flex items-center justify-between rounded-2xl border border-[#ECEAF7] bg-[#FAF9FF] px-3 py-2.5 dark:border-[#26233A] dark:bg-[#1E1C2E]">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#EFEAFF] text-[#6D5CE7] dark:bg-[#292544] dark:text-[#D9F99D]">
-                        <Fingerprint className="h-4 w-4" />
-                      </div>
-                      <div className="min-w-0">
-                        <p className="text-[10px] font-bold uppercase tracking-wider text-[#7E7999] dark:text-[#9D98B5]">
-                          User ID • Joined {joinedLabel}
-                        </p>
-                        <p className="truncate font-mono text-[11px] font-semibold text-[#1D1B2B] dark:text-[#D5D1E8]">
-                          {userProfile.id}
-                        </p>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => void handleCopy(userProfile.id, 'id', 'User ID')}
-                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-[#7E7999] hover:bg-[#ECE8FA] hover:text-[#1D1B2B] dark:hover:bg-[#2A2644] dark:hover:text-white cursor-pointer"
-                      title="Copy User ID"
-                    >
-                      {copiedField === 'id' ? (
-                        <Check className="h-3.5 w-3.5 text-emerald-500" />
-                      ) : (
-                        <Copy className="h-3.5 w-3.5" />
-                      )}
-                    </button>
-                  </div>
-
-                  {/* Full-screen DP action button when avatar_url exists */}
-                  {userProfile.avatar_url && (
-                    <button
-                      type="button"
-                      onClick={() => setIsFullDpOpen(true)}
-                      className="flex w-full items-center justify-center gap-2 rounded-2xl border border-[#E2DCF8] bg-[#F4F1FF] py-2.5 text-xs font-bold text-[#5A47D6] transition-colors hover:bg-[#EAE4FF] dark:border-[#322E50] dark:bg-[#24213A] dark:text-[#D9F99D] dark:hover:bg-[#2D2948] cursor-pointer"
-                    >
-                      <UserIcon className="h-3.5 w-3.5" />
-                      <span>Open Full-Screen Display Picture (DP)</span>
-                    </button>
-                  )}
                 </div>
-              </motion.div>
-            )}
-          </AnimatePresence>
-        </motion.div>
-      )}
-    </AnimatePresence>
+
+                {!isBlockedByThem && userProfile.email && (
+                  <div className="flex items-center gap-2.5 border-t border-slate-200/70 pt-2 dark:border-slate-700/60">
+                    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-violet-100 text-violet-600 dark:bg-violet-500/20 dark:text-violet-300">
+                      <Mail className="h-4 w-4" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                        Verified Account
+                      </p>
+                      <p className="truncate text-xs font-medium text-slate-900 dark:text-white">
+                        {userProfile.email}
+                      </p>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex items-center justify-between rounded-2xl border border-emerald-500/20 bg-emerald-500/10 px-3.5 py-2.5">
+                <div className="flex items-center gap-2">
+                  <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                  <span className="text-[11px] font-semibold text-emerald-900 dark:text-emerald-300">
+                    AES-256-GCM End-to-End Encrypted
+                  </span>
+                </div>
+                <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[9.5px] font-bold text-emerald-700 dark:text-emerald-300">
+                  Verified
+                </span>
+              </div>
+
+              {/* Block / Unblock Action Button */}
+              {isBlockedByMe && onUnblockUser && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onUnblockUser();
+                    onClose();
+                  }}
+                  className="flex w-full items-center justify-center gap-2 rounded-2xl bg-violet-600 px-4 py-2.5 text-xs font-bold text-white shadow-sm transition-colors hover:bg-violet-500 cursor-pointer"
+                >
+                  <Unlock className="h-3.5 w-3.5" />
+                  <span>Unblock {userProfile.display_name}</span>
+                </button>
+              )}
+
+              {!isAnyBlocked && onBlockUser && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onBlockUser();
+                    onClose();
+                  }}
+                  className="flex w-full items-center justify-center gap-2 rounded-2xl border border-rose-500/25 bg-rose-500/10 px-4 py-2 text-xs font-semibold text-rose-600 transition-colors hover:bg-rose-500/15 dark:text-rose-400 cursor-pointer"
+                >
+                  <Ban className="h-3.5 w-3.5" />
+                  <span>Block {userProfile.display_name}</span>
+                </button>
+              )}
+            </div>
+          </motion.div>
+        )}
+      </motion.div>
+    </AnimatePresence>,
+    document.body
   );
 }

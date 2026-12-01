@@ -26,6 +26,7 @@ import {
   setBiometricVaultRequired,
   type StoredPasskeyCredential,
 } from '@/lib/services/webauthn-service';
+import { playBiometricUnlockSfx } from '@/lib/services/sound-fx';
 import { toast } from 'sonner';
 
 interface BiometricVaultGateProps {
@@ -61,6 +62,7 @@ export function BiometricVaultGate({
       if (hardwarePasskey) {
         const res = await verifyWebAuthnBiometricStep(userId);
         if (res.success) {
+          playBiometricUnlockSfx();
           toast.success('Biometric identity verified. Encrypted message store unlocked.');
           return;
         }
@@ -72,6 +74,7 @@ export function BiometricVaultGate({
           userDisplayName,
         });
         if (reg.success) {
+          playBiometricUnlockSfx();
           toast.success('WebAuthn Biometric Passkey enrolled! Encrypted message store unlocked.');
           return;
         }
@@ -88,6 +91,7 @@ export function BiometricVaultGate({
     try {
       const res = await authenticateWithGooglePasskey();
       if (res.success) {
+        playBiometricUnlockSfx();
         markVaultBiometricallyUnlocked(userId);
         toast.success('Verified with Google Passkey! Encrypted message store unlocked.');
         return;
@@ -101,6 +105,7 @@ export function BiometricVaultGate({
   };
 
   const handleContinueWithoutBiometrics = () => {
+    playBiometricUnlockSfx();
     setBiometricVaultRequired(false, userId);
     markVaultBiometricallyUnlocked(userId);
     toast.info('Biometric vault lock paused. You can re-enable it anytime in Settings.');
@@ -125,9 +130,6 @@ export function BiometricVaultGate({
         <div className="relative overflow-hidden bg-gradient-to-br from-[#F4EEFF] via-[#E8DCFF] to-[#D9C2FF] px-6 pt-7 pb-6 text-center dark:from-[#1E1A34] dark:via-[#281E47] dark:to-[#372059]">
           <div className="relative mx-auto mb-3.5 flex w-fit items-center justify-center">
             <SilicaLogo size="xl" />
-            <span className="absolute -bottom-1 -right-1 flex h-7 w-7 items-center justify-center rounded-full border-2 border-white bg-[#181528] text-[#D9F99D] shadow-md dark:border-[#1E1A34]">
-              <Fingerprint className="h-4 w-4 animate-pulse" />
-            </span>
           </div>
 
           <span className="inline-flex items-center gap-1.5 rounded-full border border-[#6D5CE7]/25 bg-white/75 px-3 py-0.5 text-[10.5px] font-bold uppercase tracking-wider text-[#5B4AD1] backdrop-blur-xs dark:border-[#A855F7]/35 dark:bg-black/35 dark:text-[#D9F99D]">

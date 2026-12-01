@@ -26,6 +26,7 @@ import {
 } from '@/lib/services/attachment-service';
 import { VoiceRecorder } from '@/components/chat/media/voice-recorder';
 import { FullEmojiCatalog } from '@/components/chat/emoji-reaction-picker';
+import { playMessageSentSfx } from '@/lib/services/sound-fx';
 import { toast } from 'sonner';
 
 export interface MessageComposerHandle {
@@ -233,6 +234,7 @@ export function MessageComposer({
 
       const sendRes = await onSendMessage(null, replyingTo?.id || null, [uploadRes.payload]);
       if (sendRes.success) {
+        playMessageSentSfx();
         setIsRecordingVoice(false);
         if (onCancelReply) onCancelReply();
       } else {
@@ -257,6 +259,7 @@ export function MessageComposer({
     // Fast path for text-only messages: clear composer in 0ms so rapid consecutive messaging has zero lag
     if (!hasAttachments) {
       const replyTargetId = replyingTo?.id || null;
+      playMessageSentSfx();
       setContent('');
       setUploadError(null);
       onStopTyping?.();
@@ -414,7 +417,7 @@ export function MessageComposer({
 
   if (isRecordingVoice) {
     return (
-      <div className="bg-[#16151E] px-3.5 py-3 border-t border-white/6">
+      <div className="bg-white/75 dark:bg-slate-900/85 reading:bg-[#F4EEDD]/90 backdrop-blur-md px-3.5 py-2.5 border-t border-slate-200/80 dark:border-slate-800">
         <VoiceRecorder
           onCancel={() => {
             setIsRecordingVoice(false);
@@ -428,7 +431,7 @@ export function MessageComposer({
   }
 
   return (
-    <div className="relative bg-[#16151E] px-3.5 py-3 border-t border-white/6">
+    <div className="relative bg-white/70 dark:bg-slate-900/80 reading:bg-[#F4EEDD]/90 backdrop-blur-md px-3.5 py-2.5 border-t border-slate-200/80 dark:border-slate-800">
       {/* Hidden File Inputs (Multi-Select Images & Videos Enabled) */}
       <input
         ref={photoOnlyInputRef}
@@ -457,15 +460,15 @@ export function MessageComposer({
 
       {/* Upload Error Banner */}
       {uploadError && (
-        <div className="mb-2.5 flex items-center justify-between rounded-xl border border-red-500/30 bg-red-500/15 px-3 py-1.5 text-xs text-red-200 animate-in fade-in">
+        <div className="mb-2.5 flex items-center justify-between rounded-xl border border-red-500/30 bg-red-500/15 px-3 py-1.5 text-xs text-red-700 dark:text-red-200 animate-in fade-in">
           <div className="flex items-center gap-2 min-w-0">
-            <AlertCircle className="h-4 w-4 shrink-0 text-red-400" />
+            <AlertCircle className="h-4 w-4 shrink-0 text-red-500 dark:text-red-400" />
             <span className="truncate">{uploadError}</span>
           </div>
           <button
             type="button"
             onClick={() => setUploadError(null)}
-            className="ml-2 rounded-md p-1 text-red-300 hover:bg-red-500/20"
+            className="ml-2 rounded-md p-1 text-red-600 dark:text-red-300 hover:bg-red-500/20"
             aria-label="Dismiss error"
           >
             <X className="h-3.5 w-3.5" />
@@ -475,16 +478,16 @@ export function MessageComposer({
 
       {/* Reply Preview Banner */}
       {replyingTo && (
-        <div className="mb-2.5 flex items-center justify-between rounded-xl border border-white/10 bg-[#252334] px-3 py-2 animate-in fade-in duration-150">
+        <div className="mb-2.5 flex items-center justify-between rounded-2xl border border-slate-200 dark:border-slate-700/80 bg-white/90 dark:bg-slate-800/90 px-3.5 py-2 shadow-xs animate-in fade-in duration-150">
           <div className="min-w-0 text-left">
-            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#D9F99D]">
+            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-violet-600 dark:text-[#D9F99D]">
               <CornerDownRight className="h-3 w-3" />
               <span>
                 Replying to{' '}
                 {replyingTo.sender_profile?.display_name || 'Encrypted User'}
               </span>
             </div>
-            <p className="mt-0.5 text-xs text-[#C7C2DC] truncate">
+            <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300 truncate">
               {replyingTo.deleted_at
                 ? 'This message was deleted'
                 : replyingTo.content || '[Encrypted attachment]'}
@@ -493,7 +496,7 @@ export function MessageComposer({
           <button
             type="button"
             onClick={onCancelReply}
-            className="ml-2 flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[#ABA6C4] hover:bg-white/10 hover:text-white"
+            className="ml-2 flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-700 dark:hover:text-white"
             title="Cancel reply (Esc)"
             aria-label="Cancel reply"
           >
@@ -504,8 +507,8 @@ export function MessageComposer({
 
       {/* Staged Attachments Preview Bar (Multiple Images, Videos & Files) */}
       {stagedFiles.length > 0 && (
-        <div className="mb-2.5 rounded-2xl border border-white/10 bg-[#201E2E] px-2.5 py-2">
-          <div className="mb-1.5 flex items-center justify-between text-[0.6875rem] text-[#C5C0DC]">
+        <div className="mb-2.5 rounded-2xl border border-slate-200 dark:border-slate-700/80 bg-white/90 dark:bg-slate-800/90 px-2.5 py-2 shadow-xs">
+          <div className="mb-1.5 flex items-center justify-between text-[0.6875rem] text-slate-600 dark:text-slate-300">
             <span className="font-semibold">
               {stagedFiles.length} {stagedFiles.length === 1 ? 'item' : 'items'} ready to send
             </span>
@@ -513,7 +516,7 @@ export function MessageComposer({
               <button
                 type="button"
                 onClick={handleClearAllStagedFiles}
-                className="text-[0.6875rem] font-medium text-red-300 hover:text-red-200 cursor-pointer"
+                className="text-[0.6875rem] font-medium text-red-600 dark:text-red-400 hover:underline cursor-pointer"
               >
                 Clear all
               </button>
@@ -525,7 +528,7 @@ export function MessageComposer({
               staged.previewUrl && staged.type === 'video' ? (
                 <div
                   key={staged.id}
-                  className="relative group shrink-0 overflow-hidden rounded-xl border border-[#A855F7]/40 bg-[#141220] shadow-sm"
+                  className="relative group shrink-0 overflow-hidden rounded-xl border border-violet-500/40 bg-slate-900 shadow-sm"
                 >
                   <video
                     src={staged.previewUrl}
@@ -557,7 +560,7 @@ export function MessageComposer({
               ) : staged.previewUrl ? (
                 <div
                   key={staged.id}
-                  className="relative group shrink-0 overflow-hidden rounded-xl border border-white/15 bg-[#252334] shadow-sm"
+                  className="relative group shrink-0 overflow-hidden rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 shadow-sm"
                 >
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img
@@ -584,17 +587,17 @@ export function MessageComposer({
               ) : (
                 <div
                   key={staged.id}
-                  className="relative group shrink-0 flex items-center gap-2 p-1.5 rounded-xl border border-white/12 bg-[#252334] text-xs text-white max-w-[210px]"
+                  className="relative group shrink-0 flex items-center gap-2 p-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white max-w-[210px]"
                 >
-                  <div className="h-10 w-10 rounded-lg bg-white/8 flex items-center justify-center shrink-0">
-                    <FileIcon className="h-4 w-4 text-[#C5BAFF]" />
+                  <div className="h-10 w-10 rounded-lg bg-violet-100 dark:bg-violet-500/20 flex items-center justify-center shrink-0">
+                    <FileIcon className="h-4 w-4 text-violet-600 dark:text-violet-300" />
                   </div>
 
                   <div className="flex flex-col min-w-0 pr-5">
-                    <span className="font-medium text-[11px] truncate text-white" title={staged.name}>
+                    <span className="font-medium text-[11px] truncate" title={staged.name}>
                       {staged.name}
                     </span>
-                    <span className="text-[10px] text-[#A29DBB] font-mono tabular-nums">
+                    <span className="text-[10px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
                       {formatFileSize(staged.size)}
                     </span>
                   </div>
@@ -618,7 +621,7 @@ export function MessageComposer({
               <button
                 type="button"
                 onClick={() => imageInputRef.current?.click()}
-                className="flex h-16 w-14 shrink-0 flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-white/20 bg-white/5 text-[#C5C0DC] hover:border-[#D9F99D]/60 hover:bg-white/10 hover:text-[#D9F99D] transition-colors cursor-pointer"
+                className="flex h-16 w-14 shrink-0 flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-800/50 text-slate-500 dark:text-slate-300 hover:border-violet-500 hover:text-violet-600 dark:hover:text-[#D9F99D] transition-colors cursor-pointer"
                 title="Add more photos or videos"
                 aria-label="Add more photos or videos"
               >
@@ -628,7 +631,7 @@ export function MessageComposer({
             )}
 
             {uploadProgress !== null && (
-              <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#D9F99D]/15 text-[#D9F99D] text-xs font-medium shrink-0">
+              <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-violet-100 text-violet-700 dark:bg-[#D9F99D]/15 dark:text-[#D9F99D] text-xs font-medium shrink-0">
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
                 <span className="font-mono tabular-nums">Uploading {uploadProgress}%</span>
               </div>
@@ -648,9 +651,9 @@ export function MessageComposer({
         </div>
       )}
 
-      {/* Signature Dark Obsidian Pill Form */}
+      {/* Frosted Glass Message Composer Bar */}
       <form onSubmit={handleSubmit} className="flex items-center gap-2.5">
-        <div className="relative flex flex-1 items-center gap-1.5 rounded-full bg-[#272535] border border-white/8 px-2.5 py-1 transition-colors focus-within:border-white/20">
+        <div className="relative flex flex-1 items-center gap-1.5 bg-white/80 dark:bg-slate-900/80 backdrop-blur-md border border-slate-200 dark:border-slate-800 shadow-lg rounded-full px-4 py-1.5 transition-colors focus-within:border-violet-500/60 dark:focus-within:border-violet-400/60">
           {/* Attachment Menu Popup */}
           <div className="relative" ref={menuRef}>
             <button
@@ -659,8 +662,8 @@ export function MessageComposer({
               disabled={disabled || isSubmitting}
               className={`flex h-8 w-8 items-center justify-center rounded-full shrink-0 transition-colors cursor-pointer ${
                 showAttachmentMenu || stagedFiles.length > 0
-                  ? 'bg-[#D9F99D]/20 text-[#D9F99D]'
-                  : 'text-[#ABA6C4] hover:bg-white/10 hover:text-white'
+                  ? 'bg-violet-100 text-violet-700 dark:bg-[#D9F99D]/20 dark:text-[#D9F99D]'
+                  : 'text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white'
               }`}
               title="Attach media or files"
               aria-label="Attach media or files"
@@ -669,24 +672,24 @@ export function MessageComposer({
             </button>
 
             {showAttachmentMenu && (
-              <div className="absolute bottom-12 left-0 z-40 w-48 rounded-2xl border border-white/12 bg-[#232132] p-1.5 shadow-2xl animate-in slide-in-from-bottom-2 duration-150">
+              <div className="absolute bottom-12 left-0 z-50 w-48 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-1.5 shadow-2xl animate-in slide-in-from-bottom-2 duration-150">
                 <button
                   type="button"
                   onClick={() => imageInputRef.current?.click()}
-                  className="flex items-center gap-2.5 w-full px-3 py-2 rounded-xl text-xs font-medium text-white hover:bg-white/10 transition-colors text-left cursor-pointer"
+                  className="flex items-center gap-2.5 w-full px-3 py-2 rounded-xl text-xs font-medium text-slate-800 dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors text-left cursor-pointer"
                 >
-                  <div className="flex h-6 w-6 items-center justify-center rounded-lg bg-[#D9F99D]/15 text-[#D9F99D]">
+                  <div className="flex h-6 w-6 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-[#D9F99D]">
                     <ImageIcon className="h-3.5 w-3.5" />
                   </div>
-                  <span>Photos & Videos</span>
+                  <span>Photos &amp; Videos</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => docInputRef.current?.click()}
-                  className="flex items-center gap-2.5 w-full px-3 py-2 rounded-xl text-xs font-medium text-white hover:bg-white/10 transition-colors text-left cursor-pointer"
+                  className="flex items-center gap-2.5 w-full px-3 py-2 rounded-xl text-xs font-medium text-slate-800 dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors text-left cursor-pointer"
                 >
-                  <div className="flex h-6 w-6 items-center justify-center rounded-lg bg-[#93C5FD]/15 text-[#93C5FD]">
+                  <div className="flex h-6 w-6 items-center justify-center rounded-lg bg-blue-500/15 text-blue-600 dark:text-[#93C5FD]">
                     <FileText className="h-3.5 w-3.5" />
                   </div>
                   <span>Document / File</span>
@@ -700,9 +703,9 @@ export function MessageComposer({
                       setIsRecordingVoice(true);
                       onTyping?.();
                     }}
-                    className="flex items-center gap-2.5 w-full px-3 py-2 rounded-xl text-xs font-medium text-white hover:bg-white/10 transition-colors text-left cursor-pointer"
+                    className="flex items-center gap-2.5 w-full px-3 py-2 rounded-xl text-xs font-medium text-slate-800 dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors text-left cursor-pointer"
                   >
-                    <div className="flex h-6 w-6 items-center justify-center rounded-lg bg-[#F9A8D4]/15 text-[#F9A8D4]">
+                    <div className="flex h-6 w-6 items-center justify-center rounded-lg bg-pink-500/15 text-pink-600 dark:text-[#F9A8D4]">
                       <Mic className="h-3.5 w-3.5" />
                     </div>
                     <span>Voice Message</span>
@@ -717,14 +720,14 @@ export function MessageComposer({
             type="button"
             onClick={() => photoOnlyInputRef.current?.click()}
             disabled={disabled || isSubmitting}
-            className="flex h-8 w-8 items-center justify-center rounded-full shrink-0 text-[#ABA6C4] hover:bg-white/10 hover:text-[#D9F99D] transition-colors disabled:opacity-50 cursor-pointer"
+            className="flex h-8 w-8 items-center justify-center rounded-full shrink-0 text-slate-500 hover:bg-slate-100 hover:text-violet-600 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-[#D9F99D] transition-colors disabled:opacity-50 cursor-pointer"
             title="Select multiple photos & videos (or drag & paste)"
             aria-label="Select multiple photos & videos"
           >
             <ImageIcon className="h-4 w-4" />
           </button>
 
-          {/* Transparent Textarea inside dark pill */}
+          {/* Clean Readable Textarea inside Frosted Glass Pill */}
           <div className="relative flex-1 min-w-0 flex items-center">
             <textarea
               ref={textareaRef}
@@ -748,12 +751,12 @@ export function MessageComposer({
               onPaste={handlePaste}
               disabled={disabled || isSubmitting}
               placeholder={stagedFiles.length > 0 ? 'Add a caption...' : placeholder}
-              className="w-full resize-none bg-transparent py-2 px-1 text-[13px] leading-snug text-white placeholder:text-[#9893AE] focus:outline-none disabled:opacity-50"
+              className="w-full resize-none bg-transparent py-1.5 px-1 text-[13px] leading-snug text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none disabled:opacity-50"
             />
             {isNearLimit && (
               <span
                 className={`ml-2 shrink-0 text-[10px] font-mono tabular-nums ${
-                  isOverLimit ? 'text-red-400 font-bold' : 'text-[#9893AE]'
+                  isOverLimit ? 'text-red-500 font-bold' : 'text-slate-400'
                 }`}
               >
                 {remainingChars}
@@ -761,12 +764,12 @@ export function MessageComposer({
             )}
           </div>
 
-          {/* Emoji Trigger inside pill right side (matching screenshot) */}
+          {/* Emoji Trigger inside pill right side */}
           <button
             type="button"
             onClick={() => setShowEmojiPicker((prev) => !prev)}
             disabled={disabled || isSubmitting}
-            className="flex h-8 w-8 items-center justify-center rounded-full text-[#ABA6C4] hover:bg-white/10 hover:text-white transition-colors shrink-0"
+            className="flex h-8 w-8 items-center justify-center rounded-full text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white transition-colors shrink-0 cursor-pointer"
             title="Quick emoji"
             aria-label="Insert emoji"
           >
@@ -774,7 +777,7 @@ export function MessageComposer({
           </button>
         </div>
 
-        {/* Right Primary Action Button: Voice Mic when empty, White Paper-Plane Send when typing */}
+        {/* Right Primary Action Button: Voice Mic when empty, Gradient Violet Send when typing */}
         {!hasDraft && isAudioRecordingSupported() ? (
           <button
             type="button"
@@ -783,7 +786,7 @@ export function MessageComposer({
               onTyping?.();
             }}
             disabled={disabled || isSubmitting}
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#272535] text-white hover:bg-[#35324B] transition-all active:scale-95 disabled:opacity-50"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-slate-200 dark:border-slate-700 bg-white/90 dark:bg-slate-800 text-slate-700 dark:text-white shadow-md hover:bg-violet-50 dark:hover:bg-slate-700 transition-all active:scale-95 disabled:opacity-50 cursor-pointer"
             title="Record voice message"
             aria-label="Record voice message"
           >
@@ -793,7 +796,7 @@ export function MessageComposer({
           <button
             type="submit"
             disabled={disabled || isSubmitting || !hasDraft || isOverLimit}
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white text-[#16151E] hover:bg-[#EAE6FF] transition-all active:scale-95 disabled:opacity-40"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gradient-to-r from-violet-600 to-indigo-600 text-white shadow-md hover:opacity-95 transition-all active:scale-95 disabled:opacity-40 cursor-pointer"
             title="Send (Enter)"
             aria-label="Send message"
           >

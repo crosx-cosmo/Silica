@@ -153,287 +153,106 @@ export function PremiumSwitch({
 export function ThemeToggle({
   variant = 'orb',
   showLabels = false,
-  align = 'right',
   className,
 }: ThemeToggleProps) {
   const { resolvedTheme, isTransitioningTheme, setTheme } = useTheme();
-  const [open, setOpen] = React.useState(false);
-  const containerRef = React.useRef<HTMLDivElement>(null);
-  const instanceId = React.useId();
-
-  React.useEffect(() => {
-    if (!open) return;
-    const handleOutside = (e: MouseEvent) => {
-      if (
-        containerRef.current &&
-        !containerRef.current.contains(e.target as Node)
-      ) {
-        setOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', handleOutside);
-    return () => document.removeEventListener('mousedown', handleOutside);
-  }, [open]);
 
   const activeMeta =
     LUXURY_THEMES.find((t) => t.id === resolvedTheme) || LUXURY_THEMES[0];
 
-  // 1. Segmented Luxury Pill Switcher with Shared layoutId Spring Gliding Capsule
-  if (variant === 'pill' || variant === 'compact-pill') {
-    const isCompact = variant === 'compact-pill';
-    const pillLayoutId = `theme-pill-capsule-${instanceId}`;
+  const handleCycleTheme = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    const nextOrder: Record<ResolvedTheme, ResolvedTheme> = {
+      light: 'reading',
+      reading: 'dark',
+      dark: 'light',
+    };
+    setTheme(nextOrder[resolvedTheme] || 'light');
+  };
 
-    return (
-      <div
-        role="radiogroup"
-        aria-label="Luxury Theme Mode Switcher"
-        className={cn(
-          'relative inline-flex items-center rounded-full border p-[0.1875rem] shadow-xs backdrop-blur-md transition-colors duration-300',
-          'border-[#E4E0F5] bg-[#F4F2FC]/95 dark:border-[#2C2942] dark:bg-[#171625]/95 reading:border-[#DECDB4] reading:bg-[#EFE5D2]/95',
-          className
-        )}
-      >
-        {LUXURY_THEMES.map((item) => {
-          const Icon = item.icon;
-          const isActive = resolvedTheme === item.id;
+  const nextMeta =
+    resolvedTheme === 'light'
+      ? LUXURY_THEMES[1]
+      : resolvedTheme === 'reading'
+      ? LUXURY_THEMES[2]
+      : LUXURY_THEMES[0];
 
-          return (
-            <motion.button
-              key={item.id}
-              type="button"
-              role="radio"
-              aria-checked={isActive}
-              whileHover={{ scale: 1.03 }}
-              whileTap={{ scale: 0.94 }}
-              transition={{ type: 'spring', stiffness: 520, damping: 28 }}
-              onClick={() => setTheme(item.id)}
-              title={`${item.label} — ${item.tagline}`}
-              className={cn(
-                'relative z-10 inline-flex items-center justify-center gap-[0.375rem] rounded-full font-semibold transition-colors duration-200 focus-visible:outline-none cursor-pointer',
-                isCompact
-                  ? 'h-[1.75rem] px-[0.55rem] text-[0.6875rem]'
-                  : 'h-[2rem] px-[0.75rem] text-[0.75rem]',
-                isActive
-                  ? item.id === 'dark'
-                    ? 'text-[#D9F99D]'
-                    : item.id === 'reading'
-                    ? 'text-[#47321B]'
-                    : 'text-[#1D1B2B]'
-                  : 'text-[#7A7594] hover:text-[#1D1B2B] dark:text-[#9691B0] dark:hover:text-white reading:text-[#7A6852] reading:hover:text-[#2B231A]'
-              )}
-            >
-              {isActive && (
-                <motion.span
-                  layoutId={pillLayoutId}
-                  transition={{
-                    type: 'spring',
-                    stiffness: 520,
-                    damping: 34,
-                    mass: 0.65,
-                  }}
-                  className={cn(
-                    'absolute inset-0 -z-10 rounded-full shadow-xs',
-                    item.id === 'dark'
-                      ? 'bg-gradient-to-r from-[#232038] via-[#2D2847] to-[#232038] ring-1 ring-[#D9F99D]/35'
-                      : item.id === 'reading'
-                      ? 'bg-gradient-to-r from-[#FFFDF8] via-[#FBF3E4] to-[#F5E6CC] ring-1 ring-[#D4B88C]'
-                      : 'bg-white ring-1 ring-[#E2DDF8]'
-                  )}
-                />
-              )}
+  const isPillLike = variant === 'pill' || variant === 'compact-pill' || showLabels;
 
-              <motion.span
-                animate={
-                  isActive
-                    ? { rotate: [0, -10, 0], scale: [0.92, 1.08, 1] }
-                    : { rotate: 0, scale: 1 }
-                }
-                transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
-                className="inline-flex items-center justify-center"
-              >
-                <Icon
-                  className={cn(
-                    isCompact ? 'h-[0.8125rem] w-[0.8125rem]' : 'h-[0.875rem] w-[0.875rem]',
-                    isActive && item.id === 'light' && 'text-[#6D5CE7]',
-                    isActive && item.id === 'reading' && 'text-[#A66E29]',
-                    isActive && item.id === 'dark' && 'text-[#D9F99D]'
-                  )}
-                  strokeWidth={2.2}
-                />
-              </motion.span>
-
-              {(showLabels || !isCompact) && (
-                <span className="tracking-tight">{item.shortLabel}</span>
-              )}
-            </motion.button>
-          );
-        })}
-      </div>
-    );
-  }
-
-  // 2. Luxury Animated Orb Button + Floating Popover Studio Card
   return (
-    <div ref={containerRef} className={cn('relative inline-flex', className)}>
-      <motion.button
-        type="button"
-        whileHover={{ scale: 1.08, rotate: 6 }}
-        whileTap={{ scale: 0.91 }}
-        transition={{ type: 'spring', stiffness: 520, damping: 24 }}
-        onClick={() => setOpen((prev) => !prev)}
-        aria-label={`Current theme: ${activeMeta.label}. Click to switch theme mode`}
-        title={`Theme: ${activeMeta.label} (${activeMeta.tagline})`}
-        className={cn(
-          'group relative flex h-[2rem] w-[2rem] items-center justify-center overflow-hidden rounded-full transition-all duration-300 shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#A89BFF] cursor-pointer',
-          resolvedTheme === 'dark'
-            ? 'bg-gradient-to-br from-[#232038] to-[#171526] text-[#D9F99D] ring-1 ring-[#383356] hover:ring-[#D9F99D]/60 shadow-[0_0_12px_rgba(217,249,157,0.16)]'
-            : resolvedTheme === 'reading'
-            ? 'bg-gradient-to-br from-[#F7EBD6] to-[#EAD7B7] text-[#7D521E] ring-1 ring-[#D4BC94] hover:ring-[#A87638] shadow-[0_0_12px_rgba(184,128,59,0.18)]'
-            : 'bg-gradient-to-br from-[#252336] to-[#34304B] text-white ring-1 ring-[#3D3859] hover:bg-[#35324D] shadow-[0_0_12px_rgba(109,92,231,0.18)]'
-        )}
-      >
-        {isTransitioningTheme && (
+    <motion.button
+      type="button"
+      whileHover={{ scale: 1.05 }}
+      whileTap={{ scale: 0.92 }}
+      transition={{ type: 'spring', stiffness: 520, damping: 26 }}
+      onClick={handleCycleTheme}
+      aria-label={`Current theme: ${activeMeta.label}. Tap to switch to ${nextMeta.label}`}
+      title={`${activeMeta.label} — Tap to switch to ${nextMeta.label}`}
+      className={cn(
+        'group relative inline-flex items-center justify-center overflow-hidden rounded-full transition-all duration-300 shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 cursor-pointer select-none',
+        isPillLike
+          ? 'h-8 gap-1.5 px-3 text-xs font-semibold'
+          : 'h-8 w-8',
+        resolvedTheme === 'dark'
+          ? 'bg-slate-800/95 text-[#D9F99D] ring-1 ring-slate-700 hover:ring-[#D9F99D]/60 shadow-[0_0_12px_rgba(217,249,157,0.14)]'
+          : resolvedTheme === 'reading'
+          ? 'bg-[#F4EEDD] text-[#7D521E] ring-1 ring-[#D4BC94] hover:ring-[#A87638] shadow-[0_0_12px_rgba(184,128,59,0.16)]'
+          : 'bg-white text-violet-700 ring-1 ring-slate-200 hover:bg-violet-50/70 shadow-2xs',
+        className
+      )}
+    >
+      {isTransitioningTheme && (
+        <motion.span
+          initial={{ scale: 0.6, opacity: 0.7 }}
+          animate={{ scale: 1.55, opacity: 0 }}
+          transition={{ duration: 0.32, ease: 'easeOut' }}
+          className="pointer-events-none absolute inset-0 rounded-full bg-violet-400/25 dark:bg-[#D9F99D]/25"
+        />
+      )}
+
+      <AnimatePresence mode="wait" initial={false}>
+        {resolvedTheme === 'light' && (
           <motion.span
-            initial={{ scale: 0.6, opacity: 0.7 }}
-            animate={{ scale: 1.55, opacity: 0 }}
-            transition={{ duration: 0.36, ease: 'easeOut' }}
-            className="pointer-events-none absolute inset-0 rounded-full bg-white/30 dark:bg-[#D9F99D]/30"
-          />
-        )}
-        <AnimatePresence mode="wait" initial={false}>
-          {resolvedTheme === 'light' && (
-            <motion.span
-              key="sun"
-              initial={{ y: 10, opacity: 0, rotate: -75, scale: 0.55 }}
-              animate={{ y: 0, opacity: 1, rotate: 0, scale: 1 }}
-              exit={{ y: -10, opacity: 0, rotate: 75, scale: 0.55 }}
-              transition={{ type: 'spring', stiffness: 500, damping: 24 }}
-              className="flex items-center justify-center"
-            >
-              <Sun className="h-[0.9375rem] w-[0.9375rem] text-[#FDE68A]" strokeWidth={2.2} />
-            </motion.span>
-          )}
-          {resolvedTheme === 'reading' && (
-            <motion.span
-              key="book"
-              initial={{ y: 10, opacity: 0, rotate: -40, scale: 0.55 }}
-              animate={{ y: 0, opacity: 1, rotate: 0, scale: 1 }}
-              exit={{ y: -10, opacity: 0, rotate: 40, scale: 0.55 }}
-              transition={{ type: 'spring', stiffness: 500, damping: 24 }}
-              className="flex items-center justify-center"
-            >
-              <BookOpen className="h-[0.9375rem] w-[0.9375rem] text-[#7D521E]" strokeWidth={2.2} />
-            </motion.span>
-          )}
-          {resolvedTheme === 'dark' && (
-            <motion.span
-              key="moon"
-              initial={{ y: 10, opacity: 0, rotate: 75, scale: 0.55 }}
-              animate={{ y: 0, opacity: 1, rotate: 0, scale: 1 }}
-              exit={{ y: -10, opacity: 0, rotate: -75, scale: 0.55 }}
-              transition={{ type: 'spring', stiffness: 500, damping: 24 }}
-              className="flex items-center justify-center"
-            >
-              <Moon className="h-[0.9375rem] w-[0.9375rem] text-[#D9F99D]" strokeWidth={2.2} />
-            </motion.span>
-          )}
-        </AnimatePresence>
-      </motion.button>
-
-      <AnimatePresence>
-        {open && (
-          <motion.div
-            initial={{ opacity: 0, y: 6, scale: 0.95 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 6, scale: 0.95 }}
-            transition={{ type: 'spring', stiffness: 520, damping: 30 }}
-            className={cn(
-              'absolute top-[2.5rem] z-50 w-[16.25rem] rounded-2xl border p-[0.55rem] shadow-2xl backdrop-blur-xl',
-              align === 'left' ? 'left-0' : 'right-0',
-              'border-[#E5E1F6] bg-white/95 dark:border-[#2E2A45] dark:bg-[#181726]/95 reading:border-[#DCCBB0] reading:bg-[#FBF6EC]/95'
-            )}
+            key="sun"
+            initial={{ y: 9, opacity: 0, rotate: -65, scale: 0.6 }}
+            animate={{ y: 0, opacity: 1, rotate: 0, scale: 1 }}
+            exit={{ y: -9, opacity: 0, rotate: 65, scale: 0.6 }}
+            transition={{ type: 'spring', stiffness: 500, damping: 24 }}
+            className="flex items-center justify-center"
           >
-            <div className="mb-[0.45rem] flex items-center justify-between px-[0.5rem] pt-[0.2rem]">
-              <span className="inline-flex items-center gap-[0.3125rem] text-[0.65rem] font-bold uppercase tracking-[0.12em] text-[#8A85A3] dark:text-[#8E89AB] reading:text-[#856B4D]">
-                <Sparkles className="h-[0.75rem] w-[0.75rem] text-[#7A68F0] dark:text-[#D9F99D] reading:text-[#A66E29]" />
-                <span>Luxury Atmosphere</span>
-              </span>
-              <span className="rounded-full bg-[#F3F0FF] px-[0.45rem] py-[0.1rem] text-[0.625rem] font-semibold text-[#5E4FD4] dark:bg-[#27233D] dark:text-[#C5BAFF] reading:bg-[#EFE3CE] reading:text-[#855821]">
-                {activeMeta.shortLabel}
-              </span>
-            </div>
-
-            {/* Instant Gliding Pill Bar inside Popover */}
-            <div className="mb-[0.45rem] flex justify-center">
-              <ThemeToggle variant="compact-pill" showLabels className="w-full justify-between" />
-            </div>
-
-            <div className="flex flex-col gap-[0.25rem]">
-              {LUXURY_THEMES.map((item) => {
-                const Icon = item.icon;
-                const isSelected = resolvedTheme === item.id;
-
-                return (
-                  <motion.button
-                    key={item.id}
-                    type="button"
-                    whileHover={{ x: 2, scale: 1.01 }}
-                    whileTap={{ scale: 0.97 }}
-                    onClick={() => {
-                      setTheme(item.id);
-                      setOpen(false);
-                    }}
-                    className={cn(
-                      'group relative flex w-full items-center justify-between rounded-xl px-[0.625rem] py-[0.5rem] text-left transition-colors cursor-pointer',
-                      isSelected
-                        ? 'text-[#1D1B2B] dark:text-white reading:text-[#2B231A]'
-                        : 'text-[#5A5573] hover:bg-[#F8F7FC] dark:text-[#B4B0CC] dark:hover:bg-[#201E33] reading:text-[#685743] reading:hover:bg-[#F4EBDC]'
-                    )}
-                  >
-                    {isSelected && (
-                      <motion.span
-                        layoutId={`orb-popover-active-${instanceId}`}
-                        transition={{ type: 'spring', stiffness: 520, damping: 34 }}
-                        className="absolute inset-0 -z-10 rounded-xl bg-[#F3F0FF] dark:bg-[#25223B] reading:bg-[#EFE3CE]"
-                      />
-                    )}
-                    <div className="flex items-center gap-[0.625rem] min-w-0">
-                      <span
-                        className={cn(
-                          'flex h-[1.875rem] w-[1.875rem] shrink-0 items-center justify-center rounded-xl border transition-transform group-hover:scale-105',
-                          item.id === 'light' &&
-                            'border-[#E2DCFA] bg-gradient-to-br from-[#FAF9FF] to-[#EDE8FF] text-[#6D5CE7]',
-                          item.id === 'reading' &&
-                            'border-[#E2CFAF] bg-gradient-to-br from-[#FBF5E8] to-[#EDDDC2] text-[#946224]',
-                          item.id === 'dark' &&
-                            'border-[#342F50] bg-gradient-to-br from-[#232036] to-[#141320] text-[#D9F99D]'
-                        )}
-                      >
-                        <Icon className="h-[0.9375rem] w-[0.9375rem]" strokeWidth={2.1} />
-                      </span>
-                      <div className="min-w-0">
-                        <p className="text-[0.75rem] font-bold leading-tight truncate">
-                          {item.label}
-                        </p>
-                        <p className="mt-[0.125rem] text-[0.65rem] text-[#86819E] dark:text-[#8E89A8] reading:text-[#856F56] truncate">
-                          {item.tagline}
-                        </p>
-                      </div>
-                    </div>
-
-                    <PremiumSwitch
-                      checked={isSelected}
-                      size="sm"
-                      ariaLabel={`Activate ${item.label}`}
-                    />
-                  </motion.button>
-                );
-              })}
-            </div>
-          </motion.div>
+            <Sun className="h-4 w-4 text-amber-500" strokeWidth={2.2} />
+          </motion.span>
+        )}
+        {resolvedTheme === 'reading' && (
+          <motion.span
+            key="book"
+            initial={{ y: 9, opacity: 0, rotate: -40, scale: 0.6 }}
+            animate={{ y: 0, opacity: 1, rotate: 0, scale: 1 }}
+            exit={{ y: -9, opacity: 0, rotate: 40, scale: 0.6 }}
+            transition={{ type: 'spring', stiffness: 500, damping: 24 }}
+            className="flex items-center justify-center"
+          >
+            <BookOpen className="h-4 w-4 text-[#8C5E24]" strokeWidth={2.2} />
+          </motion.span>
+        )}
+        {resolvedTheme === 'dark' && (
+          <motion.span
+            key="moon"
+            initial={{ y: 9, opacity: 0, rotate: 65, scale: 0.6 }}
+            animate={{ y: 0, opacity: 1, rotate: 0, scale: 1 }}
+            exit={{ y: -9, opacity: 0, rotate: -65, scale: 0.6 }}
+            transition={{ type: 'spring', stiffness: 500, damping: 24 }}
+            className="flex items-center justify-center"
+          >
+            <Moon className="h-4 w-4 text-[#D9F99D]" strokeWidth={2.2} />
+          </motion.span>
         )}
       </AnimatePresence>
-    </div>
+
+      {isPillLike && (
+        <span className="tracking-tight">{activeMeta.shortLabel}</span>
+      )}
+    </motion.button>
   );
 }
 

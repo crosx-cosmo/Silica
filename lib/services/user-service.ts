@@ -58,7 +58,6 @@ export function toIsoString(val: unknown): string {
 }
 
 const READ_RECEIPTS_LOCAL_KEY = 'silica_read_receipts_pref_v1';
-const readReceiptsListeners = new Set<() => void>();
 
 export function getLocalReadReceiptsPreference(uid?: string | null): boolean {
   if (typeof window === 'undefined') return true;
@@ -98,14 +97,6 @@ export function setLocalReadReceiptsPreference(enabled: boolean, uid?: string | 
   } catch {
     // Ignore storage errors
   }
-  readReceiptsListeners.forEach((listener) => listener());
-}
-
-export function subscribeReadReceiptsPreference(callback: () => void): () => void {
-  readReceiptsListeners.add(callback);
-  return () => {
-    readReceiptsListeners.delete(callback);
-  };
 }
 
 export function mapPublicProfileDoc(id: string, data: Record<string, unknown>): UserProfile {

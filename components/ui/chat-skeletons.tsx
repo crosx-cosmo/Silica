@@ -336,33 +336,3 @@ export function MessageFeedSkeleton() {
   );
 }
 
-/**
- * Premium skeleton rows for Contacts Directory and New Chat User Discovery search results.
- */
-export function ContactSearchSkeleton({ count = 4 }: { count?: number }) {
-  const widths = ['w-28', 'w-32', 'w-24', 'w-30'];
-
-  return (
-    <div
-      className="space-y-1.5 p-2"
-      role="status"
-      aria-label="Searching users"
-    >
-      {Array.from({ length: count }).map((_, idx) => (
-        <div
-          key={idx}
-          className="flex items-center justify-between gap-3 rounded-2xl px-3 py-3"
-        >
-          <div className="flex items-center gap-3 min-w-0 flex-1">
-            <Skeleton className="h-10 w-10 rounded-full shrink-0" variant="lavender" />
-            <div className="space-y-1.5 flex-1 min-w-0">
-              <Skeleton className={`h-3.5 rounded-md ${widths[idx % widths.length]}`} />
-              <Skeleton className="h-2.5 w-20 rounded-md" variant="lavender" />
-            </div>
-          </div>
-          <Skeleton className="h-8 w-16 rounded-full shrink-0" />
-        </div>
-      ))}
-    </div>
-  );
-}

@@ -53,10 +53,6 @@ export function cacheUserProfile(profile: UserProfile): void {
   setCachedUserProfile(profile);
 }
 
-export function getCachedProfile(uid: string): UserProfile | undefined {
-  return getCachedUserProfile(uid);
-}
-
 export interface SendFirestoreMessageParams {
   conversationId: string;
   senderId: string;
@@ -706,6 +702,19 @@ export async function markConversationAsRead(
 ): Promise<{ success: boolean; error?: string }> {
   if (!conversationId || !userId) {
     return { success: false, error: 'Missing parameters.' };
+  }
+
+  // Dispatch instant 0ms local read event so the conversation list & sidebar unread "1" badge clears immediately
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent('silica:conversation-read-update', {
+        detail: {
+          conversationId,
+          userId,
+          readAt: new Date().toISOString(),
+        },
+      })
+    );
   }
 
   const memberRef = doc(db, 'conversations', conversationId, 'members', userId);

@@ -11,8 +11,8 @@ import {
 import { db } from '@/lib/firebase/client';
 import type { UserStatus } from '@/types/database.types';
 
-export const PRESENCE_HEARTBEAT_MS = 30_000;
-export const PRESENCE_STALE_MS = 95_000;
+export const PRESENCE_HEARTBEAT_MS = 25_000;
+export const PRESENCE_STALE_MS = 55_000;
 
 const VALID_UID_PATTERN = /^[a-zA-Z0-9_\-]{1,128}$/;
 
@@ -59,7 +59,7 @@ export function formatLastSeen(iso: string | null | undefined, nowMs: number = D
   const diffSec = Math.max(0, Math.floor((nowMs - ts) / 1000));
   if (diffSec < 60) return 'Last seen just now';
   const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `Last seen ${diffMin}m ago`;
+  if (diffMin < 60) return `Last seen ${diffMin} ${diffMin === 1 ? 'min' : 'mins'} ago`;
 
   const nowDate = new Date(nowMs);
   const timeStr = date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
@@ -112,7 +112,7 @@ export function resolvePresence(
       status: record.state,
       isOnline: record.state === 'online',
       lastSeenAtIso: record.lastSeenAtIso,
-      label: record.state === 'online' ? 'Online' : 'Away',
+      label: record.state === 'online' ? 'Active now' : 'Away',
     };
   }
   if (record.lastSeenAtMs === null || nowMs - record.lastSeenAtMs > PRESENCE_STALE_MS) {
@@ -127,7 +127,7 @@ export function resolvePresence(
     status: record.state,
     isOnline: record.state === 'online',
     lastSeenAtIso: record.lastSeenAtIso,
-    label: record.state === 'online' ? 'Online' : 'Away',
+    label: record.state === 'online' ? 'Active now' : 'Away',
   };
 }
 
@@ -151,6 +151,9 @@ export async function getOwnPresence(uid: string): Promise<UserPresenceRecord | 
   }
 }
 
+let lastActivityTouchUid: string | null = null;
+let lastActivityTouchMs = 0;
+
 export async function writeUserPresence(
   uid: string,
   state: UserStatus,
@@ -159,6 +162,10 @@ export async function writeUserPresence(
   if (!uid || !VALID_UID_PATTERN.test(uid)) return;
   const safeState = sanitizeState(state);
   const presenceRef = doc(db, 'presence', uid);
+  if (safeState === 'online') {
+    lastActivityTouchUid = uid;
+    lastActivityTouchMs = Date.now();
+  }
 
   try {
     const updatePayload: Record<string, unknown> = {
@@ -197,6 +204,21 @@ export async function writeUserPresence(
       // Non-fatal
     }
   }
+}
+
+/**
+ * Throttled activity heartbeat triggered when the user sends a message or types,
+ * guaranteeing active senders always appear online immediately.
+ */
+export function touchUserPresenceActivity(uid: string | null | undefined): void {
+  if (!uid || !VALID_UID_PATTERN.test(uid)) return;
+  const now = Date.now();
+  if (lastActivityTouchUid === uid && now - lastActivityTouchMs < 15_000) {
+    return;
+  }
+  lastActivityTouchUid = uid;
+  lastActivityTouchMs = now;
+  void writeUserPresence(uid, 'online', { syncProfileStatus: true });
 }
 
 export async function markUserOffline(uid: string): Promise<void> {
