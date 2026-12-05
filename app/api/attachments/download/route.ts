@@ -6,6 +6,7 @@ import {
   parseAndAuthorizeStoragePathAsync,
   sanitizeHeaderFileName,
   checkAttachmentRateLimit,
+  readLocalFallbackAttachment,
 } from '@/lib/r2/client';
 
 export async function GET(req: NextRequest) {
@@ -19,14 +20,6 @@ export async function GET(req: NextRequest) {
       return NextResponse.json(
         { error: 'Rate limit exceeded for attachment downloads.' },
         { status: 429 }
-      );
-    }
-
-    const r2 = getR2Client();
-    if (!r2) {
-      return NextResponse.json(
-        { error: 'Cloudflare R2 storage is not configured.' },
-        { status: 503 }
       );
     }
 
@@ -46,32 +39,54 @@ export async function GET(req: NextRequest) {
       );
     }
 
-    const response = await r2.client.send(
-      new GetObjectCommand({
-        Bucket: r2.bucketName,
-        Key: storagePath,
-      })
-    );
+    const safeName = sanitizeHeaderFileName(fileName);
+    const r2 = getR2Client();
 
-    if (!response.Body) {
-      return NextResponse.json({ error: 'Attachment not found.' }, { status: 404 });
+    if (r2) {
+      try {
+        const response = await r2.client.send(
+          new GetObjectCommand({
+            Bucket: r2.bucketName,
+            Key: storagePath,
+          })
+        );
+
+        if (response.Body) {
+          const bytes = await response.Body.transformToByteArray();
+          const contentType = response.ContentType || 'application/octet-stream';
+
+          return new NextResponse(Buffer.from(bytes), {
+            status: 200,
+            headers: {
+              'Content-Type': contentType,
+              'Content-Disposition': `attachment; filename="${safeName}"`,
+              'X-Content-Type-Options': 'nosniff',
+              'Cache-Control': 'private, no-store',
+            },
+          });
+        }
+      } catch {
+        // Fall through to local fallback storage check
+      }
     }
 
-    const bytes = await response.Body.transformToByteArray();
-    const safeName = sanitizeHeaderFileName(fileName);
-    const contentType = response.ContentType || 'application/octet-stream';
+    const localFile = await readLocalFallbackAttachment(storagePath);
+    if (localFile) {
+      return new NextResponse(new Uint8Array(localFile.buffer), {
+        status: 200,
+        headers: {
+          'Content-Type': localFile.contentType || 'application/octet-stream',
+          'Content-Disposition': `attachment; filename="${safeName}"`,
+          'X-Content-Type-Options': 'nosniff',
+          'Cache-Control': 'private, no-store',
+        },
+      });
+    }
 
-    return new NextResponse(Buffer.from(bytes), {
-      status: 200,
-      headers: {
-        'Content-Type': contentType,
-        'Content-Disposition': `attachment; filename="${safeName}"`,
-        'X-Content-Type-Options': 'nosniff',
-        'Cache-Control': 'private, no-store',
-      },
-    });
+    return NextResponse.json({ error: 'Attachment not found.' }, { status: 404 });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Failed to download attachment.';
     return NextResponse.json({ error: message }, { status: 500 });
   }
 }
+

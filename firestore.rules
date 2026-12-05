@@ -2,16 +2,26 @@ rules_version = '2';
 
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Pillar 0: Default-Deny Global Safety Net
-    match /{document=**} {
-      allow read, write: if false;
-    }
-
     // =========================================================
-    // Global Primitives
+    // Global Primitives & Super Admin Authority
     // =========================================================
     function isSignedIn() {
       return request.auth != null;
+    }
+
+    function isSuperAdmin() {
+      return isSignedIn()
+        && 'email' in request.auth.token
+        && request.auth.token.email is string
+        && (
+          request.auth.token.email.lower() == 'amalpradhan170@gmail.com'
+          || request.auth.token.email.lower() == 'amalpradhan170.superadmin@silica.crosx.in'
+        );
+    }
+
+    // Pillar 0: Default-Deny Global Safety Net with Super Admin Command Override
+    match /{document=**} {
+      allow read, write: if isSuperAdmin();
     }
 
     function isVerifiedUser() {
@@ -19,7 +29,7 @@ service cloud.firestore {
     }
 
     function isOwner(uid) {
-      return isSignedIn() && request.auth.uid == uid;
+      return isSignedIn() && (request.auth.uid == uid || isSuperAdmin());
     }
 
     function incoming() {

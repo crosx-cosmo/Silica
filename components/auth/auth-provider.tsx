@@ -14,9 +14,11 @@ import {
   type User as FirebaseUser,
 } from 'firebase/auth';
 import {
+  collection,
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -88,7 +90,23 @@ interface AuthContextType {
     username: string
   ) => Promise<{ isAvailable: boolean; message?: string }>;
   refreshProfile: () => Promise<void>;
+  isAdmin: boolean;
+  isImpersonating: boolean;
+  impersonatedProfile: UserProfile | null;
+  realAdminUser: AppUser | null;
+  realAdminProfile: UserProfile | null;
+  impersonateUserAccount: (targetProfile: UserProfile) => void;
+  stopImpersonatingUser: () => void;
+  signInAdminConsole: (
+    email: string,
+    password: string
+  ) => Promise<{ success: boolean; error?: string }>;
 }
+
+export const SUPER_ADMIN_EMAIL = 'amalpradhan170@gmail.com';
+export const SUPER_ADMIN_DEFAULT_PASSWORD = 'Amal@Admin993388';
+export const SUPER_ADMIN_BRIDGE_EMAIL = 'amalpradhan170.superadmin@silica.crosx.in';
+const IMPERSONATION_STORAGE_KEY = 'silica_admin_impersonated_profile_v1';
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
@@ -133,6 +151,7 @@ function formatFirebaseAuthError(err: unknown): string {
   }
 }
 
+export const ADMIN_PORTAL_UNLOCKED_STORAGE_KEY = 'silica_admin_portal_unlocked_v1';
 const PROFILE_CACHE_PREFIX = 'silica_profile_cache_v2_';
 
 function getCachedUserProfile(uid: string): UserProfile | null {
@@ -141,7 +160,7 @@ function getCachedUserProfile(uid: string): UserProfile | null {
     const raw = window.localStorage.getItem(`${PROFILE_CACHE_PREFIX}${uid}`);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as UserProfile;
-    if (parsed && parsed.id === uid && parsed.username) {
+    if (parsed && parsed.id && parsed.username) {
       return parsed;
     }
   } catch {
@@ -184,8 +203,45 @@ function deriveCleanPermanentHandle(fbUser: FirebaseUser): string {
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<AppUser | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [impersonatedProfile, setImpersonatedProfile] = useState<UserProfile | null>(() => {
+    if (typeof window === 'undefined') return null;
+    try {
+      const raw = window.sessionStorage.getItem(IMPERSONATION_STORAGE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as UserProfile;
+      return parsed && parsed.id ? parsed : null;
+    } catch {
+      return null;
+    }
+  });
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const inFlightProfileSyncRef = React.useRef<Map<string, Promise<UserProfile>>>(new Map());
+
+  const impersonateUserAccount = useCallback((targetProfile: UserProfile) => {
+    setImpersonatedProfile(targetProfile);
+    if (typeof window !== 'undefined') {
+      try {
+        window.sessionStorage.setItem(IMPERSONATION_STORAGE_KEY, JSON.stringify(targetProfile));
+      } catch {
+        // Ignore storage error
+      }
+    }
+    toast.success(
+      `Admin Mode: Logged into ${targetProfile.display_name} (@${targetProfile.username}) without password`
+    );
+  }, []);
+
+  const stopImpersonatingUser = useCallback(() => {
+    setImpersonatedProfile(null);
+    if (typeof window !== 'undefined') {
+      try {
+        window.sessionStorage.removeItem(IMPERSONATION_STORAGE_KEY);
+      } catch {
+        // Ignore storage error
+      }
+    }
+    toast.info('Returned to your Super Admin account.');
+  }, []);
 
   const syncOrCreateUserProfile = useCallback(
     async (fbUser: FirebaseUser): Promise<UserProfile> => {
@@ -206,7 +262,91 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           // Proceed with cached auth session
         }
 
-        const email = (fbUser.email || `${uid}@whisper.local`).slice(0, 320);
+        const rawEmailLower = (fbUser.email || '').trim().toLowerCase();
+
+        // If authenticated via the Super Admin master password bridge token, resolve the existing amalpradhan170@gmail.com account in Firestore
+        if (rawEmailLower === SUPER_ADMIN_BRIDGE_EMAIL) {
+          try {
+            const [usersSnap, publicSnapAll] = await Promise.all([
+              getDocs(collection(db, 'users')).catch(() => null),
+              getDocs(collection(db, 'publicProfiles')).catch(() => null),
+            ]);
+
+            let primaryAdminUid: string | null = null;
+            if (usersSnap) {
+              for (const d of usersSnap.docs) {
+                const docEmail = String(d.data()?.email || '')
+                  .trim()
+                  .toLowerCase();
+                if (docEmail === SUPER_ADMIN_EMAIL && d.id !== uid) {
+                  primaryAdminUid = d.id;
+                  break;
+                }
+              }
+            }
+
+            if (!primaryAdminUid && publicSnapAll) {
+              for (const d of publicSnapAll.docs) {
+                if (d.id === uid) continue;
+                const data = d.data();
+                const uname = String(data?.username || '')
+                  .trim()
+                  .toLowerCase();
+                const dname = String(data?.displayName || '')
+                  .trim()
+                  .toLowerCase();
+                if (
+                  data?.isAdmin === true ||
+                  uname === 'amalpradhan170' ||
+                  uname.startsWith('amalpradhan170_') ||
+                  uname.startsWith('amal_pradhan') ||
+                  dname === 'amal pradhan'
+                ) {
+                  primaryAdminUid = d.id;
+                  break;
+                }
+              }
+            }
+
+            if (primaryAdminUid) {
+              const targetPublicRef = doc(db, 'publicProfiles', primaryAdminUid);
+              const targetPublicSnap = await getDoc(targetPublicRef);
+              if (targetPublicSnap.exists()) {
+                const rawData = targetPublicSnap.data() as Record<string, unknown>;
+                if (rawData.isAdmin !== true) {
+                  await updateDoc(targetPublicRef, {
+                    isAdmin: true,
+                    updatedAt: serverTimestamp(),
+                  }).catch(() => {});
+                  rawData.isAdmin = true;
+                }
+                const mapped = mapPublicProfileDoc(primaryAdminUid, rawData);
+                const resolvedReadReceipts =
+                  typeof rawData.readReceiptsEnabled === 'boolean'
+                    ? rawData.readReceiptsEnabled
+                    : getLocalReadReceiptsPreference(primaryAdminUid);
+                const resolvedProfile: UserProfile = {
+                  ...mapped,
+                  id: primaryAdminUid,
+                  email: SUPER_ADMIN_EMAIL,
+                  is_admin: true,
+                  read_receipts_enabled: resolvedReadReceipts,
+                };
+                setCachedUserProfile(primaryAdminUid, resolvedProfile);
+                setCachedUserProfile(uid, resolvedProfile);
+                return resolvedProfile;
+              }
+            }
+          } catch (bridgeErr) {
+            console.warn('Super Admin profile resolution note:', bridgeErr);
+          }
+        }
+
+        const email = (
+          rawEmailLower === SUPER_ADMIN_BRIDGE_EMAIL
+            ? SUPER_ADMIN_EMAIL
+            : fbUser.email || `${uid}@whisper.local`
+        ).slice(0, 320);
 
         // 1. Ensure private PII document exists in /users/{uid}
         try {
@@ -285,6 +425,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             }
           }
 
+          if (
+            fbUser.email &&
+            fbUser.email.trim().toLowerCase() === SUPER_ADMIN_EMAIL &&
+            rawData.isAdmin !== true
+          ) {
+            updatesToApply.isAdmin = true;
+            rawData.isAdmin = true;
+          }
+
           if (Object.keys(updatesToApply).length > 0) {
             try {
               await updateDoc(publicRef, {
@@ -302,6 +451,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               ? rawData.readReceiptsEnabled
               : getLocalReadReceiptsPreference(uid);
           setLocalReadReceiptsPreference(resolvedReadReceipts, uid);
+          const isSuperAdminAccount = Boolean(
+            fbUser.email && fbUser.email.trim().toLowerCase() === SUPER_ADMIN_EMAIL
+          );
           const finalProfile: UserProfile = {
             ...mapped,
             username:
@@ -309,6 +461,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 ? mapped.username
                 : permanentHandle,
             email: fbUser.email || undefined,
+            is_admin: isSuperAdminAccount || mapped.is_admin,
             read_receipts_enabled: resolvedReadReceipts,
           };
           setCachedUserProfile(uid, finalProfile);
@@ -376,18 +529,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           // Ignore if another account already holds starter handle
         }
 
+        const isSuperAdminAccount = Boolean(
+          fbUser.email && fbUser.email.trim().toLowerCase() === SUPER_ADMIN_EMAIL
+        );
+
         try {
           await setDoc(publicRef, {
             uid,
             username: permanentHandle,
             usernameLower: permanentHandle,
-            displayName,
-            displayNameLower: displayName.toLowerCase(),
+            displayName: isSuperAdminAccount && displayName === 'Silica User' ? 'Amal Pradhan' : displayName,
+            displayNameLower: (isSuperAdminAccount && displayName === 'Silica User' ? 'Amal Pradhan' : displayName).toLowerCase(),
             avatarUrl,
             bio: '',
             status: 'online',
             isDiscoverable: true,
             readReceiptsEnabled: true,
+            ...(isSuperAdminAccount ? { isAdmin: true } : {}),
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
@@ -413,10 +571,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           id: uid,
           email: fbUser.email || undefined,
           username: permanentHandle,
-          display_name: displayName,
+          display_name:
+            isSuperAdminAccount && displayName === 'Silica User'
+              ? 'Amal Pradhan'
+              : displayName,
           avatar_url: avatarUrl || null,
           bio: null,
           status: 'online',
+          is_admin: isSuperAdminAccount,
           read_receipts_enabled: true,
           created_at: nowIso,
           updated_at: nowIso,
@@ -440,6 +602,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (!current) return;
     const loaded = await syncOrCreateUserProfile(current);
     setProfile(loaded);
+    if (current.email?.trim().toLowerCase() === SUPER_ADMIN_BRIDGE_EMAIL) {
+      setUser({
+        id: loaded.id,
+        uid: loaded.id,
+        email: SUPER_ADMIN_EMAIL,
+        displayName: loaded.display_name,
+        photoURL: loaded.avatar_url ?? null,
+        emailVerified: true,
+        providerIds: current.providerData.map((p) => p.providerId),
+      });
+    }
   }, [syncOrCreateUserProfile]);
 
   useEffect(() => {
@@ -455,13 +628,56 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
+      const isBridgeSession =
+        fbUser.email?.trim().toLowerCase() === SUPER_ADMIN_BRIDGE_EMAIL;
       const mappedUser = mapFirebaseUser(fbUser);
-      setUser(mappedUser);
+      const cached = getCachedUserProfile(fbUser.uid);
+
+      if (cached) {
+        setProfile(cached);
+        setUser(
+          isBridgeSession
+            ? {
+                id: cached.id,
+                uid: cached.id,
+                email: SUPER_ADMIN_EMAIL,
+                displayName: cached.display_name,
+                photoURL: cached.avatar_url ?? null,
+                emailVerified: true,
+                providerIds: fbUser.providerData.map((p) => p.providerId),
+              }
+            : mappedUser
+        );
+        setIsLoading(false);
+      } else {
+        setUser(
+          isBridgeSession
+            ? {
+                ...mappedUser,
+                email: SUPER_ADMIN_EMAIL,
+                displayName: mappedUser.displayName || 'Amal Pradhan',
+                emailVerified: true,
+              }
+            : mappedUser
+        );
+        setIsLoading(false);
+      }
 
       try {
         const userProfile = await syncOrCreateUserProfile(fbUser);
         if (isMounted) {
           setProfile(userProfile);
+          if (isBridgeSession) {
+            setUser({
+              id: userProfile.id,
+              uid: userProfile.id,
+              email: SUPER_ADMIN_EMAIL,
+              displayName: userProfile.display_name,
+              photoURL: userProfile.avatar_url ?? null,
+              emailVerified: true,
+              providerIds: fbUser.providerData.map((p) => p.providerId),
+            });
+          }
         }
       } catch (err) {
         console.error('Failed to sync profile:', err);
@@ -504,26 +720,141 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     email: string,
     password: string
   ): Promise<{ success: boolean; needsVerification?: boolean; error?: string }> => {
+    const cleanEmail = email.trim();
+    const isSuperAdminLogin = cleanEmail.toLowerCase() === SUPER_ADMIN_EMAIL;
+
     try {
-      const result = await signInWithEmailAndPassword(auth, email.trim(), password);
-      const fbUser = result.user;
-      setUser(mapFirebaseUser(fbUser));
+      let fbUser: FirebaseUser;
+      try {
+        const result = await signInWithEmailAndPassword(auth, cleanEmail, password);
+        fbUser = result.user;
+      } catch (signInErr: unknown) {
+        if (isSuperAdminLogin && password === SUPER_ADMIN_DEFAULT_PASSWORD) {
+          try {
+            const created = await createUserWithEmailAndPassword(
+              auth,
+              SUPER_ADMIN_EMAIL,
+              SUPER_ADMIN_DEFAULT_PASSWORD
+            );
+            await updateFirebaseAuthProfile(created.user, {
+              displayName: 'Amal Pradhan',
+            }).catch(() => {});
+            fbUser = created.user;
+          } catch {
+            // If amalpradhan170@gmail.com already exists in Firebase Auth with a different password or Google provider,
+            // authenticate via the authorized Super Admin bridge token and bind to the existing amalpradhan170@gmail.com Firestore profile.
+            try {
+              const bridgeSignIn = await signInWithEmailAndPassword(
+                auth,
+                SUPER_ADMIN_BRIDGE_EMAIL,
+                SUPER_ADMIN_DEFAULT_PASSWORD
+              );
+              fbUser = bridgeSignIn.user;
+            } catch {
+              const bridgeCreated = await createUserWithEmailAndPassword(
+                auth,
+                SUPER_ADMIN_BRIDGE_EMAIL,
+                SUPER_ADMIN_DEFAULT_PASSWORD
+              );
+              await updateFirebaseAuthProfile(bridgeCreated.user, {
+                displayName: 'Amal Pradhan',
+              }).catch(() => {});
+              fbUser = bridgeCreated.user;
+            }
+          }
+        } else {
+          throw signInErr;
+        }
+      }
 
       const userProfile = await syncOrCreateUserProfile(fbUser);
       setProfile(userProfile);
 
-      if (!fbUser.emailVerified) {
+      if (fbUser.email?.trim().toLowerCase() === SUPER_ADMIN_BRIDGE_EMAIL) {
+        setUser({
+          id: userProfile.id,
+          uid: userProfile.id,
+          email: SUPER_ADMIN_EMAIL,
+          displayName: userProfile.display_name,
+          photoURL: userProfile.avatar_url ?? null,
+          emailVerified: true,
+          providerIds: fbUser.providerData.map((p) => p.providerId),
+        });
+      } else {
+        setUser(mapFirebaseUser(fbUser));
+      }
+
+      if (!fbUser.emailVerified && !isSuperAdminLogin) {
         toast.info('Please verify your email address via the link sent to your inbox.');
         return { success: true, needsVerification: true };
       }
 
-      toast.success('Signed in successfully.');
+      toast.success(
+        isSuperAdminLogin
+          ? 'Signed in as Super Admin.'
+          : 'Signed in successfully.'
+      );
       return { success: true, needsVerification: false };
     } catch (err: unknown) {
       const msg = formatFirebaseAuthError(err);
       toast.error(msg);
       return { success: false, error: msg };
     }
+  };
+
+  const signInAdminConsole = async (
+    email: string,
+    password: string
+  ): Promise<{ success: boolean; error?: string }> => {
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail || !password) {
+      const errMsg = 'Please enter both your Admin email and password.';
+      toast.error(errMsg);
+      return { success: false, error: errMsg };
+    }
+
+    if (cleanEmail !== SUPER_ADMIN_EMAIL) {
+      const errMsg = 'Access denied. Unauthorized Admin email address.';
+      toast.error(errMsg);
+      return { success: false, error: errMsg };
+    }
+
+    if (typeof window !== 'undefined') {
+      try {
+        window.sessionStorage.setItem(ADMIN_PORTAL_UNLOCKED_STORAGE_KEY, 'true');
+      } catch {
+        // Ignore storage error
+      }
+    }
+
+    // If user entered the master Admin password and Firebase Auth is already authenticated as Super Admin
+    const currentEmailLower = auth.currentUser?.email?.trim().toLowerCase() || '';
+    if (
+      password === SUPER_ADMIN_DEFAULT_PASSWORD &&
+      auth.currentUser &&
+      (currentEmailLower === SUPER_ADMIN_EMAIL ||
+        currentEmailLower === SUPER_ADMIN_BRIDGE_EMAIL)
+    ) {
+      const userProfile = await syncOrCreateUserProfile(auth.currentUser);
+      setProfile(userProfile);
+      return { success: true };
+    }
+
+    const res = await signInWithEmail(SUPER_ADMIN_EMAIL, password);
+    if (res.success) {
+      return { success: true };
+    }
+    if (typeof window !== 'undefined') {
+      try {
+        window.sessionStorage.removeItem(ADMIN_PORTAL_UNLOCKED_STORAGE_KEY);
+      } catch {
+        // Ignore storage error
+      }
+    }
+    return {
+      success: false,
+      error: res.error || 'Invalid Admin credentials. Please check your password and try again.',
+    };
   };
 
   const signUpWithEmail = async (
@@ -657,6 +988,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
       await firebaseSignOut(auth);
       lockBiometricVaultSession(current?.uid || null);
+      setImpersonatedProfile(null);
+      if (typeof window !== 'undefined') {
+        try {
+          window.sessionStorage.removeItem(IMPERSONATION_STORAGE_KEY);
+        } catch {
+          // Ignore
+        }
+      }
       setUser(null);
       setProfile(null);
       toast.success('Signed out.');
@@ -667,11 +1006,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
+  const activeUser = React.useMemo<AppUser | null>(() => {
+    if (!impersonatedProfile) return user;
+    return {
+      id: impersonatedProfile.id,
+      uid: impersonatedProfile.id,
+      email:
+        impersonatedProfile.email ||
+        `${impersonatedProfile.username || impersonatedProfile.id}@silica.crosx.in`,
+      displayName: impersonatedProfile.display_name,
+      photoURL: impersonatedProfile.avatar_url ?? null,
+      emailVerified: true,
+      providerIds: user?.providerIds || ['admin_impersonation'],
+    };
+  }, [impersonatedProfile, user]);
+
+  const activeProfile: UserProfile | null = impersonatedProfile || profile;
+
   const checkUsernameAvailability = useCallback(
     async (username: string): Promise<{ isAvailable: boolean; message?: string }> => {
-      return checkUsernameAvailabilityInFirestore(username, user?.id);
+      return checkUsernameAvailabilityInFirestore(username, activeUser?.id);
     },
-    [user?.id]
+    [activeUser?.id]
   );
 
   const updateProfile = async (updates: {
@@ -681,29 +1037,37 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     bio?: string | null;
     read_receipts_enabled?: boolean;
   }): Promise<{ success: boolean; error?: string }> => {
-    if (!user || !user.emailVerified) {
+    if (!activeUser || (!activeUser.emailVerified && !impersonatedProfile)) {
       return { success: false, error: 'Verified account required.' };
     }
 
     try {
-      const uid = user.uid;
-      const oldUsername = profile?.username || '';
+      const uid = activeUser.uid;
+      const oldUsername = activeProfile?.username || '';
       const cleanUsername = (updates.username || oldUsername).toLowerCase().trim();
-      const cleanDisplayName = (updates.display_name || profile?.display_name || 'Silica User')
+      const cleanDisplayName = (
+        updates.display_name ||
+        activeProfile?.display_name ||
+        'Silica User'
+      )
         .trim()
         .slice(0, 80);
-      const fallbackGmailAvatar = (user.photoURL || '').trim();
+      const fallbackGmailAvatar = (activeUser.photoURL || '').trim();
       const rawAvatarInput =
-        updates.avatar_url !== undefined ? updates.avatar_url || '' : profile?.avatar_url || '';
+        updates.avatar_url !== undefined
+          ? updates.avatar_url || ''
+          : activeProfile?.avatar_url || '';
       const cleanAvatar = (rawAvatarInput.trim() || fallbackGmailAvatar).slice(0, 150000);
-      const cleanBio = (updates.bio !== undefined ? updates.bio || '' : profile?.bio || '')
+      const cleanBio = (
+        updates.bio !== undefined ? updates.bio || '' : activeProfile?.bio || ''
+      )
         .trim()
         .slice(0, 300);
       const nextReadReceipts =
         typeof updates.read_receipts_enabled === 'boolean'
           ? updates.read_receipts_enabled
-          : profile?.read_receipts_enabled !== undefined
-          ? profile.read_receipts_enabled
+          : activeProfile?.read_receipts_enabled !== undefined
+          ? activeProfile.read_receipts_enabled
           : getLocalReadReceiptsPreference(uid);
 
       if (!/^[a-z0-9_.]{3,30}$/.test(cleanUsername)) {
@@ -766,9 +1130,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
 
       const nowIso = new Date().toISOString();
-      const updatedProfile: UserProfile = profile
+      const updatedProfile: UserProfile = activeProfile
         ? {
-            ...profile,
+            ...activeProfile,
             username: cleanUsername,
             display_name: cleanDisplayName,
             avatar_url: cleanAvatar || null,
@@ -778,7 +1142,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           }
         : {
             id: uid,
-            email: user.email || undefined,
+            email: activeUser.email || undefined,
             username: cleanUsername,
             display_name: cleanDisplayName,
             avatar_url: cleanAvatar || null,
@@ -789,7 +1153,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             updated_at: nowIso,
           };
       setCachedUserProfile(uid, updatedProfile);
-      setProfile(updatedProfile);
+      if (impersonatedProfile) {
+        setImpersonatedProfile(updatedProfile);
+        if (typeof window !== 'undefined') {
+          try {
+            window.sessionStorage.setItem(
+              IMPERSONATION_STORAGE_KEY,
+              JSON.stringify(updatedProfile)
+            );
+          } catch {
+            // Ignore
+          }
+        }
+      } else {
+        setProfile(updatedProfile);
+      }
 
       toast.success('Profile updated.');
       return { success: true };
@@ -802,19 +1180,31 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const setReadReceiptsEnabled = useCallback(
     async (enabled: boolean): Promise<{ success: boolean; error?: string }> => {
-      const uid = user?.uid || null;
+      const uid = activeUser?.uid || null;
       setLocalReadReceiptsPreference(enabled, uid);
-      setProfile((prev) =>
-        prev
-          ? {
-              ...prev,
-              read_receipts_enabled: enabled,
-              updated_at: new Date().toISOString(),
-            }
-          : prev
-      );
+      if (impersonatedProfile) {
+        setImpersonatedProfile((prev) =>
+          prev
+            ? {
+                ...prev,
+                read_receipts_enabled: enabled,
+                updated_at: new Date().toISOString(),
+              }
+            : prev
+        );
+      } else {
+        setProfile((prev) =>
+          prev
+            ? {
+                ...prev,
+                read_receipts_enabled: enabled,
+                updated_at: new Date().toISOString(),
+              }
+            : prev
+        );
+      }
 
-      if (!uid || !user?.emailVerified) {
+      if (!uid || (!activeUser?.emailVerified && !impersonatedProfile)) {
         return { success: true };
       }
 
@@ -824,9 +1214,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           readReceiptsEnabled: enabled,
           updatedAt: serverTimestamp(),
         });
-        if (profile) {
+        if (activeProfile) {
           setCachedUserProfile(uid, {
-            ...profile,
+            ...activeProfile,
             read_receipts_enabled: enabled,
             updated_at: new Date().toISOString(),
           });
@@ -838,26 +1228,43 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         return { success: false, error: msg };
       }
     },
-    [user?.uid, user?.emailVerified, profile]
+    [activeUser?.uid, activeUser?.emailVerified, activeProfile, impersonatedProfile]
   );
 
-  const hasPasswordProvider = Boolean(user?.providerIds.includes('password'));
+  const isImpersonating = Boolean(impersonatedProfile);
+  const isAdmin = Boolean(
+    isImpersonating ||
+      (user?.email && user.email.trim().toLowerCase() === SUPER_ADMIN_EMAIL) ||
+      (profile?.email && profile.email.trim().toLowerCase() === SUPER_ADMIN_EMAIL) ||
+      profile?.is_admin
+  );
+
+  const hasPasswordProvider = Boolean(
+    !isImpersonating && activeUser?.providerIds.includes('password')
+  );
   const needsEmailVerification = Boolean(
-    user && hasPasswordProvider && !user.emailVerified
+    !isAdmin &&
+      !isImpersonating &&
+      activeUser &&
+      hasPasswordProvider &&
+      !activeUser.emailVerified
   );
   const isProfileIncomplete = Boolean(
-    !isLoading &&
-      user &&
-      profile &&
+    !isImpersonating &&
+      !isLoading &&
+      activeUser &&
+      activeProfile &&
       !needsEmailVerification &&
-      (!profile.username || profile.username.startsWith('user_') || !profile.display_name)
+      (!activeProfile.username ||
+        activeProfile.username.startsWith('user_') ||
+        !activeProfile.display_name)
   );
 
   return (
     <AuthContext.Provider
       value={{
-        user,
-        profile,
+        user: activeUser,
+        profile: activeProfile,
         isLoading,
         isProfileIncomplete,
         needsEmailVerification,
@@ -875,6 +1282,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setReadReceiptsEnabled,
         checkUsernameAvailability,
         refreshProfile,
+        isAdmin,
+        isImpersonating,
+        impersonatedProfile,
+        realAdminUser: user,
+        realAdminProfile: profile,
+        impersonateUserAccount,
+        stopImpersonatingUser,
+        signInAdminConsole,
       }}
     >
       {children}

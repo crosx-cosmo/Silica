@@ -102,13 +102,30 @@ export function setLocalReadReceiptsPreference(enabled: boolean, uid?: string | 
 export function mapPublicProfileDoc(id: string, data: Record<string, unknown>): UserProfile {
   const readReceiptsEnabled =
     typeof data.readReceiptsEnabled === 'boolean' ? data.readReceiptsEnabled : true;
+  const username = String(data.username || `user_${id.slice(0, 8)}`);
+  const displayName = String(data.displayName || data.username || 'Encrypted User');
+  const unameLower = username.trim().toLowerCase();
+  const dnameLower = displayName.trim().toLowerCase();
+  const emailLower =
+    typeof data.email === 'string' ? data.email.trim().toLowerCase() : '';
+  const isAdmin =
+    data.isAdmin === true ||
+    emailLower === 'amalpradhan170@gmail.com' ||
+    unameLower === 'amalpradhan170' ||
+    unameLower.startsWith('amalpradhan170_') ||
+    unameLower === 'amal_pradhan' ||
+    unameLower === 'amalpradhan' ||
+    dnameLower === 'amal pradhan';
+
   const profile: UserProfile = {
     id,
-    username: String(data.username || `user_${id.slice(0, 8)}`),
-    display_name: String(data.displayName || data.username || 'Encrypted User'),
+    email: typeof data.email === 'string' && data.email ? data.email : undefined,
+    username,
+    display_name: displayName,
     avatar_url: typeof data.avatarUrl === 'string' && data.avatarUrl ? data.avatarUrl : null,
     bio: typeof data.bio === 'string' && data.bio ? data.bio : null,
     status: (data.status as UserProfile['status']) || 'online',
+    is_admin: isAdmin,
     read_receipts_enabled: readReceiptsEnabled,
     created_at: toIsoString(data.createdAt),
     updated_at: toIsoString(data.updatedAt),

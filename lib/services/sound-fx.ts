@@ -304,3 +304,59 @@ export function announceCallRecordingState(isRecording: boolean): void {
     }
   }
 }
+
+/**
+ * 8. Call Cut / Disconnect Tone
+ * Plays a crisp, unmistakable dual-step telecommunication call-end / hangup cadence
+ * (480Hz + 620Hz disconnect pulse dropping cleanly to a 340Hz release tone)
+ */
+export function playCallDisconnectSfx(force = true): void {
+  if (!isSoundEnabled(force)) return;
+  try {
+    const ctx = getSfxContext();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+
+    // Pulse 1: Dual-frequency telecom disconnect chord (480Hz + 620Hz)
+    [480, 620].forEach((freq) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now);
+
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.exponentialRampToValueAtTime(0.085, now + 0.015);
+      gain.gain.setValueAtTime(0.085, now + 0.13);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.165);
+
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.175);
+    });
+
+    // Pulse 2: Lower disconnect confirmation drop (340Hz + 440Hz)
+    const secondStart = now + 0.19;
+    [340, 440].forEach((freq) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, secondStart);
+      osc.frequency.exponentialRampToValueAtTime(freq * 0.88, secondStart + 0.22);
+
+      gain.gain.setValueAtTime(0.0001, secondStart);
+      gain.gain.exponentialRampToValueAtTime(0.095, secondStart + 0.015);
+      gain.gain.setValueAtTime(0.085, secondStart + 0.16);
+      gain.gain.exponentialRampToValueAtTime(0.0001, secondStart + 0.25);
+
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(secondStart);
+      osc.stop(secondStart + 0.26);
+    });
+  } catch {
+    // Ignore audio context restriction
+  }
+}
+

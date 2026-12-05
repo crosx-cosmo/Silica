@@ -12,7 +12,32 @@ import {
   arrayUnion,
   getDoc,
 } from 'firebase/firestore';
-import { db } from '@/lib/firebase/client';
+import { auth, db } from '@/lib/firebase/client';
+
+let cachedRelayToken = '';
+let cachedRelayTokenExp = 0;
+
+async function getCallRelayAuthHeaders(includeJsonContentType = true): Promise<Record<string, string>> {
+  const headers: Record<string, string> = includeJsonContentType
+    ? { 'Content-Type': 'application/json' }
+    : {};
+  try {
+    const now = Date.now();
+    if (cachedRelayToken && cachedRelayTokenExp > now && auth.currentUser) {
+      headers.Authorization = `Bearer ${cachedRelayToken}`;
+      return headers;
+    }
+    const token = await auth.currentUser?.getIdToken();
+    if (token) {
+      cachedRelayToken = token;
+      cachedRelayTokenExp = now + 45_000;
+      headers.Authorization = `Bearer ${token}`;
+    }
+  } catch {
+    // Fallback if offline
+  }
+  return headers;
+}
 
 export type OnlineCallMode = 'audio' | 'video';
 export type CallSessionStatus = 'ringing' | 'accepted' | 'declined' | 'ended';
@@ -43,6 +68,7 @@ export interface CallSessionDoc {
   callerAudioSeq: number;
   calleeAudioSeq: number;
   isRecording?: boolean;
+  recordingActorId?: string;
   recordingActorName?: string;
   createdAtMs: number;
   updatedAtMs: number;
@@ -93,8 +119,12 @@ let keepAliveOscillator: OscillatorNode | null = null;
 let sharedVoiceMasterInputNode: AudioNode | null = null;
 
 /**
- * Builds or returns a broadcast-grade Web Audio API voice mastering chain:
- * High-Pass Filter (85 Hz rumble cut) -> Presence Boost EQ (2.8 kHz speech clarity) -> DynamicsCompressor (auto-leveling)
+ * Builds or returns a 5-stage broadcast-grade Web Audio API vocal clarity & noise suppression chain:
+ * 1. High-Pass Filter (95 Hz rumble/wind/hum cut)
+ * 2. Low-Mid De-Mud Filter (280 Hz -3.0 dB room boxiness/proximity mud cut)
+ * 3. Vocal Presence & Articulation Boost (2850 Hz +4.2 dB consonant & speech intelligibility)
+ * 4. High-Frequency Hiss Low-Pass Filter (7800 Hz background static/hiss suppression)
+ * 5. Broadcast DynamicsCompressor (auto-leveling & peak protection) + Makeup Gain
  */
 export function getCallAudioMasterOutputNode(ctx: AudioContext): AudioNode {
   if (sharedVoiceMasterInputNode && sharedCallAudioCtx === ctx) {
@@ -103,27 +133,40 @@ export function getCallAudioMasterOutputNode(ctx: AudioContext): AudioNode {
   try {
     const highPass = ctx.createBiquadFilter();
     highPass.type = 'highpass';
-    highPass.frequency.value = 85;
-    highPass.Q.value = 0.7;
+    highPass.frequency.value = 95;
+    highPass.Q.value = 0.75;
+
+    const deMudEq = ctx.createBiquadFilter();
+    deMudEq.type = 'peaking';
+    deMudEq.frequency.value = 280;
+    deMudEq.Q.value = 1.1;
+    deMudEq.gain.value = -3.0;
 
     const presenceEq = ctx.createBiquadFilter();
     presenceEq.type = 'peaking';
-    presenceEq.frequency.value = 2750;
-    presenceEq.Q.value = 1.0;
-    presenceEq.gain.value = 3.2;
+    presenceEq.frequency.value = 2850;
+    presenceEq.Q.value = 1.05;
+    presenceEq.gain.value = 4.2;
+
+    const hissCutLowPass = ctx.createBiquadFilter();
+    hissCutLowPass.type = 'lowpass';
+    hissCutLowPass.frequency.value = 7800;
+    hissCutLowPass.Q.value = 0.7;
 
     const compressor = ctx.createDynamicsCompressor();
     compressor.threshold.value = -24;
-    compressor.knee.value = 18;
-    compressor.ratio.value = 4;
-    compressor.attack.value = 0.003;
-    compressor.release.value = 0.18;
+    compressor.knee.value = 16;
+    compressor.ratio.value = 4.5;
+    compressor.attack.value = 0.002;
+    compressor.release.value = 0.16;
 
     const makeupGain = ctx.createGain();
-    makeupGain.gain.value = 1.28;
+    makeupGain.gain.value = 1.32;
 
-    highPass.connect(presenceEq);
-    presenceEq.connect(compressor);
+    highPass.connect(deMudEq);
+    deMudEq.connect(presenceEq);
+    presenceEq.connect(hissCutLowPass);
+    hissCutLowPass.connect(compressor);
     compressor.connect(makeupGain);
     makeupGain.connect(ctx.destination);
 
@@ -135,8 +178,119 @@ export function getCallAudioMasterOutputNode(ctx: AudioContext): AudioNode {
 }
 
 /**
- * Enhances WebRTC Offer/Answer SDP to enable Opus In-Band Forward Error Correction (FEC),
- * discontinuous transmission (DTX), and low-bandwidth 32kbps speech bitrate for 4G resilience.
+ * Processes an outgoing local microphone MediaStream through a dedicated 5-stage
+ * Noise Suppression & Vocal Clarity DSP chain so the transmitted voice is studio-clear
+ * with minimal ambient rumble, room mud, or high-frequency hiss.
+ */
+export function createNoiseSuppressedVocalStream(rawStream: MediaStream): {
+  processedStream: MediaStream;
+  cleanup: () => void;
+} {
+  if (typeof window === 'undefined' || rawStream.getAudioTracks().length === 0) {
+    return { processedStream: rawStream, cleanup: () => {} };
+  }
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) {
+      return { processedStream: rawStream, cleanup: () => {} };
+    }
+    const ctx = new AudioCtx({ latencyHint: 'interactive' });
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => {});
+    }
+
+    const source = ctx.createMediaStreamSource(rawStream);
+
+    // Stage 1: Steep High-Pass (100 Hz) removes AC hum, traffic rumble, and mic handling noise
+    const hpFilter = ctx.createBiquadFilter();
+    hpFilter.type = 'highpass';
+    hpFilter.frequency.value = 100;
+    hpFilter.Q.value = 0.8;
+
+    // Stage 2: Low-Mid Mud Attenuation (260 Hz, -3.5 dB) clears muffled voice resonance
+    const mudCut = ctx.createBiquadFilter();
+    mudCut.type = 'peaking';
+    mudCut.frequency.value = 260;
+    mudCut.Q.value = 1.15;
+    mudCut.gain.value = -3.5;
+
+    // Stage 3: Vocal Presence & Articulation Boost (2900 Hz, +4.5 dB) sharpens speech clarity
+    const vocalBoost = ctx.createBiquadFilter();
+    vocalBoost.type = 'peaking';
+    vocalBoost.frequency.value = 2900;
+    vocalBoost.Q.value = 1.0;
+    vocalBoost.gain.value = 4.5;
+
+    // Stage 4: High-Frequency Hiss Filter (7600 Hz Low-Pass) eliminates white noise & fan hiss
+    const lpFilter = ctx.createBiquadFilter();
+    lpFilter.type = 'lowpass';
+    lpFilter.frequency.value = 7600;
+    lpFilter.Q.value = 0.7;
+
+    // Stage 5: Studio Vocal Compressor & Gain Leveler
+    const compressor = ctx.createDynamicsCompressor();
+    compressor.threshold.value = -26;
+    compressor.knee.value = 15;
+    compressor.ratio.value = 4.0;
+    compressor.attack.value = 0.002;
+    compressor.release.value = 0.15;
+
+    const outGain = ctx.createGain();
+    outGain.gain.value = 1.24;
+
+    const destination = ctx.createMediaStreamDestination();
+
+    source.connect(hpFilter);
+    hpFilter.connect(mudCut);
+    mudCut.connect(vocalBoost);
+    vocalBoost.connect(lpFilter);
+    lpFilter.connect(compressor);
+    compressor.connect(outGain);
+    outGain.connect(destination);
+
+    const processedAudioTrack = destination.stream.getAudioTracks()[0];
+    if (!processedAudioTrack) {
+      void ctx.close().catch(() => {});
+      return { processedStream: rawStream, cleanup: () => {} };
+    }
+
+    // Preserve any video tracks from the original stream alongside the DSP-cleaned vocal track
+    const combinedTracks: MediaStreamTrack[] = [
+      processedAudioTrack,
+      ...rawStream.getVideoTracks(),
+    ];
+    const processedStream = new MediaStream(combinedTracks);
+
+    return {
+      processedStream,
+      cleanup: () => {
+        try {
+          source.disconnect();
+          hpFilter.disconnect();
+          mudCut.disconnect();
+          vocalBoost.disconnect();
+          lpFilter.disconnect();
+          compressor.disconnect();
+          outGain.disconnect();
+        } catch {
+          // Ignore disconnect errors
+        }
+        if (ctx.state !== 'closed') {
+          void ctx.close().catch(() => {});
+        }
+      },
+    };
+  } catch {
+    return { processedStream: rawStream, cleanup: () => {} };
+  }
+}
+
+/**
+ * Enhances WebRTC Offer/Answer SDP to enable 48kHz studio Opus vocal clarity,
+ * In-Band Forward Error Correction (FEC), discontinuous transmission (DTX),
+ * and high-clarity 96kbps speech bitrate.
  */
 export function enhanceSdpForSmoothMedia(sdp: string): string {
   if (!sdp) return sdp;
@@ -156,7 +310,16 @@ export function enhanceSdpForSmoothMedia(sdp: string): string {
             nextLine += ';minptime=10';
           }
           if (!nextLine.includes('maxaveragebitrate=')) {
-            nextLine += ';maxaveragebitrate=64000';
+            nextLine += ';maxaveragebitrate=96000';
+          }
+          if (!nextLine.includes('maxplaybackrate=')) {
+            nextLine += ';maxplaybackrate=48000';
+          }
+          if (!nextLine.includes('sprop-maxcapturerate=')) {
+            nextLine += ';sprop-maxcapturerate=48000';
+          }
+          if (!nextLine.includes('stereo=')) {
+            nextLine += ';stereo=0';
           }
           return nextLine;
         }
@@ -291,6 +454,8 @@ export function mapCallSessionDoc(
     calleeAudioSeq:
       typeof data.calleeAudioSeq === 'number' ? data.calleeAudioSeq : calleeRelaySeq,
     isRecording: Boolean(data.isRecording),
+    recordingActorId:
+      typeof data.recordingActorId === 'string' ? data.recordingActorId : '',
     recordingActorName:
       typeof data.recordingActorName === 'string' ? data.recordingActorName : '',
     createdAtMs: parseTimestampMs(data.createdAt),
@@ -324,11 +489,13 @@ export async function preRingOutgoingCallSession(params: {
 
   // Reset in-memory relay channel on new outgoing call
   if (typeof window !== 'undefined') {
-    void fetch('/api/call-relay', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ callId, clear: true }),
-    }).catch(() => {});
+    void getCallRelayAuthHeaders(true).then((headers) =>
+      fetch('/api/call-relay', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ callId, clear: true }),
+      }).catch(() => {})
+    );
   }
 
   try {
@@ -617,16 +784,18 @@ export async function pushCallAudioRelayChunk(params: {
   if (!params.callId || !params.audioChunk) return;
 
   if (typeof window !== 'undefined') {
-    void fetch('/api/call-relay', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        callId: params.callId,
-        role: params.role,
-        audioChunk: params.audioChunk,
-        audioSeq: params.audioSeq,
-      }),
-    }).catch(() => {});
+    void getCallRelayAuthHeaders(true).then((headers) =>
+      fetch('/api/call-relay', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          callId: params.callId,
+          role: params.role,
+          audioChunk: params.audioChunk,
+          audioSeq: params.audioSeq,
+        }),
+      }).catch(() => {})
+    );
   }
 
   const shardDocId = `${params.callId}_a_${params.role}`;
@@ -676,16 +845,18 @@ export async function pushCallVideoRelayFrame(params: {
   if (!params.callId || !params.videoFrame) return;
 
   if (typeof window !== 'undefined') {
-    void fetch('/api/call-relay', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        callId: params.callId,
-        role: params.role,
-        videoFrame: params.videoFrame,
-        videoSeq: params.videoSeq,
-      }),
-    }).catch(() => {});
+    void getCallRelayAuthHeaders(true).then((headers) =>
+      fetch('/api/call-relay', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          callId: params.callId,
+          role: params.role,
+          videoFrame: params.videoFrame,
+          videoSeq: params.videoSeq,
+        }),
+      }).catch(() => {})
+    );
   }
 
   const shardDocId = `${params.callId}_v_${params.role}`;
@@ -817,7 +988,8 @@ export function subscribeToRemoteRelayMedia(params: {
             )}&role=${encodeURIComponent(
               params.role
             )}&vSeq=${latestVideoSeq}&aSeq=${latestAudioSeq}`;
-            const res = await fetch(url, { cache: 'no-store' });
+            const headers = await getCallRelayAuthHeaders(false);
+            const res = await fetch(url, { cache: 'no-store', headers });
             if (res.ok) {
               const json = (await res.json()) as {
                 ok?: boolean;
@@ -862,17 +1034,20 @@ export async function updateCallSessionStatus(
 ): Promise<void> {
   if (!callId) return;
   if (typeof window !== 'undefined') {
-    void fetch('/api/call-relay', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ callId, clear: true }),
-    }).catch(() => {});
+    void getCallRelayAuthHeaders(true).then((headers) =>
+      fetch('/api/call-relay', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ callId, clear: true }),
+      }).catch(() => {})
+    );
   }
   const callRef = doc(db, 'calls', callId);
   try {
     await updateDoc(callRef, {
       status,
       isRecording: false,
+      recordingActorId: '',
       recordingActorName: '',
       callerVideoFrame: '',
       calleeVideoFrame: '',
@@ -886,11 +1061,12 @@ export async function updateCallSessionStatus(
 }
 
 /**
- * Synchronizes transparent call recording disclosure state across both participants in real time.
+ * Synchronizes transparent call recording disclosure state and strict starter ownership across both participants in real time.
  */
 export async function updateCallRecordingStatus(params: {
   callId: string;
   isRecording: boolean;
+  actorId?: string | null;
   actorName: string;
 }): Promise<void> {
   if (!params.callId) return;
@@ -898,6 +1074,7 @@ export async function updateCallRecordingStatus(params: {
   try {
     await updateDoc(callRef, {
       isRecording: params.isRecording,
+      recordingActorId: params.isRecording ? String(params.actorId || '').slice(0, 120) : '',
       recordingActorName: params.isRecording ? (params.actorName || 'Participant').slice(0, 60) : '',
       updatedAt: serverTimestamp(),
     });

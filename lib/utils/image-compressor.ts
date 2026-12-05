@@ -127,8 +127,29 @@ export async function compressChatImageAttachment(
   maxDimension = 1600
 ): Promise<{ file: File; inlinePreviewDataUrl?: string }> {
   const lowerType = (file.type || '').toLowerCase();
-  // Skip GIFs (preserve animation) or non-images
-  if (!lowerType.startsWith('image/') || lowerType === 'image/gif') {
+  const isImageByExt = /\.(jpe?g|png|webp|gif|bmp|avif|svg)$/i.test(file.name || '');
+  if (!lowerType.startsWith('image/') && !isImageByExt) {
+    return { file };
+  }
+
+  // For GIFs or SVGs, preserve original animation/vector and include inline Data URL if <= 550 KB
+  if (lowerType === 'image/gif' || lowerType === 'image/svg+xml' || /\.(gif|svg)$/i.test(file.name || '')) {
+    if (file.size <= 550 * 1024) {
+      try {
+        const inlineUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () =>
+            typeof reader.result === 'string'
+              ? resolve(reader.result)
+              : reject(new Error('Invalid data URL'));
+          reader.onerror = () => reject(reader.error || new Error('FileReader error'));
+          reader.readAsDataURL(file);
+        });
+        return { file, inlinePreviewDataUrl: inlineUrl };
+      } catch {
+        return { file };
+      }
+    }
     return { file };
   }
 
@@ -158,27 +179,36 @@ export async function compressChatImageAttachment(
       dataUrl = canvas.toDataURL(outMime, 0.84);
     }
 
-    // Build a compact inline Data URL (<= 260 KB chars) for 0ms instant P2P-like Firestore delivery
+    // Build a guaranteed inline Data URL (<= 520,000 chars) for 0ms instant Firestore delivery & R2-free fallback
     let inlinePreviewDataUrl: string | undefined =
-      dataUrl.length <= 260_000 ? dataUrl : undefined;
+      dataUrl.length <= 520_000 ? dataUrl : undefined;
+
     if (!inlinePreviewDataUrl) {
-      const previewScale = Math.min(1, 960 / Math.max(targetW, targetH));
-      const pW = Math.max(1, Math.round(targetW * previewScale));
-      const pH = Math.max(1, Math.round(targetH * previewScale));
-      const pCanvas = document.createElement('canvas');
-      pCanvas.width = pW;
-      pCanvas.height = pH;
-      const pCtx = pCanvas.getContext('2d');
-      if (pCtx) {
-        pCtx.imageSmoothingEnabled = true;
-        pCtx.imageSmoothingQuality = 'medium';
-        pCtx.drawImage(canvas, 0, 0, pW, pH);
-        let pUrl = pCanvas.toDataURL('image/webp', 0.74);
-        if (!pUrl.startsWith('data:image/webp')) {
-          pUrl = pCanvas.toDataURL('image/jpeg', 0.74);
-        }
-        if (pUrl.length <= 260_000) {
-          inlinePreviewDataUrl = pUrl;
+      const steps = [
+        { maxSide: 1280, quality: 0.78 },
+        { maxSide: 1024, quality: 0.72 },
+        { maxSide: 800, quality: 0.66 },
+      ];
+      for (const step of steps) {
+        const previewScale = Math.min(1, step.maxSide / Math.max(targetW, targetH));
+        const pW = Math.max(1, Math.round(targetW * previewScale));
+        const pH = Math.max(1, Math.round(targetH * previewScale));
+        const pCanvas = document.createElement('canvas');
+        pCanvas.width = pW;
+        pCanvas.height = pH;
+        const pCtx = pCanvas.getContext('2d');
+        if (pCtx) {
+          pCtx.imageSmoothingEnabled = true;
+          pCtx.imageSmoothingQuality = 'high';
+          pCtx.drawImage(canvas, 0, 0, pW, pH);
+          let pUrl = pCanvas.toDataURL('image/webp', step.quality);
+          if (!pUrl.startsWith('data:image/webp')) {
+            pUrl = pCanvas.toDataURL('image/jpeg', step.quality);
+          }
+          if (pUrl.length <= 520_000) {
+            inlinePreviewDataUrl = pUrl;
+            break;
+          }
         }
       }
     }
@@ -207,4 +237,5 @@ export async function compressChatImageAttachment(
     return { file };
   }
 }
+
 

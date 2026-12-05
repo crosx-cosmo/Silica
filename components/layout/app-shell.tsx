@@ -1,6 +1,7 @@
 'use client';
 
 import * as React from 'react';
+import dynamic from 'next/dynamic';
 import { SidebarNav } from './sidebar-nav';
 import { Header } from './header';
 import { ConversationList } from '@/components/chat/conversation-list';
@@ -11,16 +12,41 @@ import { ContactsView } from '@/components/chat/contacts-view';
 import { UserSearchDialog } from '@/components/chat/user-search-dialog';
 import { CreateGroupDialog } from '@/components/chat/create-group-dialog';
 import { StoriesTray } from '@/components/stories/stories-tray';
-import { AddStoryDialog } from '@/components/stories/add-story-dialog';
-import { StoryViewerModal } from '@/components/stories/story-viewer-modal';
 import { AuthContainer } from '@/components/auth/auth-container';
+import { SilicaLandingPage } from '@/components/landing/silica-landing-page';
 import { BiometricVaultGate } from '@/components/auth/biometric-vault-gate';
 import { ProfileSetupDialog } from '@/components/auth/profile-setup-dialog';
-import { ProfileSettingsDialog } from '@/components/profile/profile-settings-dialog';
 import { ContactProfileModal } from '@/components/profile/contact-profile-modal';
 import { AboutCreditsCard } from '@/components/profile/about-credits-card';
-import { EmailSupportDialog } from '@/components/support/email-support-dialog';
 import { SilicaLogo } from '@/components/ui/silica-logo';
+
+const AddStoryDialog = dynamic(
+  () => import('@/components/stories/add-story-dialog').then((m) => m.AddStoryDialog),
+  { ssr: false }
+);
+const StoryViewerModal = dynamic(
+  () => import('@/components/stories/story-viewer-modal').then((m) => m.StoryViewerModal),
+  { ssr: false }
+);
+const ProfileSettingsDialog = dynamic(
+  () =>
+    import('@/components/profile/profile-settings-dialog').then(
+      (m) => m.ProfileSettingsDialog
+    ),
+  { ssr: false }
+);
+const EmailSupportDialog = dynamic(
+  () => import('@/components/support/email-support-dialog').then((m) => m.EmailSupportDialog),
+  { ssr: false }
+);
+const OnlineCallModal = dynamic(
+  () => import('@/components/chat/call/online-call-modal').then((m) => m.OnlineCallModal),
+  { ssr: false }
+);
+const AdminPanelModal = dynamic(
+  () => import('@/components/admin/admin-panel-modal').then((m) => m.AdminPanelModal),
+  { ssr: false }
+);
 import {
   NavigationTab,
   ConversationSummary,
@@ -60,7 +86,6 @@ import {
   type CallSessionDoc,
 } from '@/lib/services/call-service';
 import { IncomingCallBanner } from '@/components/chat/call/incoming-call-banner';
-import { OnlineCallModal } from '@/components/chat/call/online-call-modal';
 import { getSortedParticipants } from '@/lib/firebase/client';
 import {
   NOTIFICATION_SOUNDS,
@@ -125,6 +150,8 @@ import {
   Users,
   Archive,
   Settings,
+  Flame,
+  Shield,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 
@@ -137,6 +164,10 @@ export function AppShell() {
     needsEmailVerification,
     setReadReceiptsEnabled,
     signOut,
+    isAdmin,
+    isImpersonating,
+    impersonatedProfile,
+    stopImpersonatingUser,
   } = useAuth();
   const readReceiptsEnabled = profile?.read_receipts_enabled !== false;
   const [activeTab, setActiveTab] = React.useState<NavigationTab>('chats');
@@ -144,6 +175,7 @@ export function AppShell() {
   const [isMobileNavOpen, setIsMobileNavOpen] = React.useState(false);
   const [isProfileSettingsOpen, setIsProfileSettingsOpen] = React.useState(false);
   const [isSupportDialogOpen, setIsSupportDialogOpen] = React.useState(false);
+  const [isAdminPanelOpen, setIsAdminPanelOpen] = React.useState(false);
   const [isSearchDialogOpen, setIsSearchDialogOpen] = React.useState(false);
   const [isCreateGroupOpen, setIsCreateGroupOpen] = React.useState(false);
   const [isAddStoryOpen, setIsAddStoryOpen] = React.useState(false);
@@ -155,6 +187,11 @@ export function AppShell() {
   }>({ userId: null, groups: [] });
   const [isStartingChat, setIsStartingChat] = React.useState(false);
   const [globalChatSearch, setGlobalChatSearch] = React.useState('');
+  const [showLandingPreview, setShowLandingPreview] = React.useState(true);
+  const [authFlowView, setAuthFlowView] = React.useState<{
+    showAuth: boolean;
+    initialMode: 'login' | 'signup';
+  }>({ showAuth: false, initialMode: 'login' });
 
   const [conversationsState, setConversationsState] = React.useState<{
     userId: string | null;
@@ -203,8 +240,20 @@ export function AppShell() {
 
   const isVaultBiometricallyUnlocked = Boolean(
     user &&
-      (!requireBiometricStep || Boolean(biometricVault.unlockedUserIds[user.id]))
+      (isImpersonating ||
+        !requireBiometricStep ||
+        Boolean(biometricVault.unlockedUserIds[user.id]))
   );
+
+  // When Admin logs into a user's account without password, jump straight into their Messenger workspace
+  React.useEffect(() => {
+    if (isImpersonating) {
+      queueMicrotask(() => {
+        setShowLandingPreview(false);
+        setSelectedConversationId(null);
+      });
+    }
+  }, [isImpersonating, impersonatedProfile?.id]);
 
   // Refs for real-time incoming message alert detection
   const selectedConversationIdRef = React.useRef<string | null>(selectedConversationId);
@@ -586,7 +635,13 @@ export function AppShell() {
               ...conv,
               unread_count: 0,
               last_message: conv.last_message
-                ? { ...conv.last_message, is_read: true }
+                ? {
+                    ...conv.last_message,
+                    is_read:
+                      conv.last_message.sender_id !== uid
+                        ? true
+                        : conv.last_message.is_read,
+                  }
                 : null,
             };
           }
@@ -649,7 +704,18 @@ export function AppShell() {
         let changed = false;
         const nextItems = prev.items.map((item) => {
           if (item.id !== convId) return item;
-          if (item.unread_count === 0 && (!item.last_message || item.last_message.is_read)) {
+          // CRITICAL: When currentUserId reads a conversation, it clears unread_count for incoming messages,
+          // but must NEVER flip an outgoing message (sender_id === user.id) to is_read: true!
+          const isOutgoingLastMsg =
+            item.last_message && item.last_message.sender_id === user.id;
+          const nextIsRead = isOutgoingLastMsg
+            ? item.last_message?.is_read ?? false
+            : true;
+
+          if (
+            item.unread_count === 0 &&
+            (!item.last_message || item.last_message.is_read === nextIsRead)
+          ) {
             return item;
           }
           changed = true;
@@ -657,8 +723,41 @@ export function AppShell() {
             ...item,
             unread_count: 0,
             last_message: item.last_message
-              ? { ...item.last_message, is_read: true }
+              ? { ...item.last_message, is_read: nextIsRead }
               : null,
+          };
+        });
+        return changed ? { ...prev, items: nextItems } : prev;
+      });
+    };
+
+    const handleRecipientReadUpdate = (event: Event) => {
+      const custom = event as CustomEvent<{
+        conversationId?: string;
+        otherLastReadAt?: string | null;
+      }>;
+      const convId = custom.detail?.conversationId;
+      const otherLastReadAt = custom.detail?.otherLastReadAt;
+      if (!convId || !otherLastReadAt) return;
+      const otherReadMs = new Date(otherLastReadAt).getTime();
+      if (Number.isNaN(otherReadMs)) return;
+
+      setConversationsState((prev) => {
+        if (prev.userId !== user.id) return prev;
+        let changed = false;
+        const nextItems = prev.items.map((item) => {
+          if (item.id !== convId || !item.last_message) return item;
+          if (item.last_message.sender_id !== user.id) return item;
+          const lastMsgMs = new Date(item.last_message_at || item.updated_at).getTime();
+          const seenNow = !Number.isNaN(lastMsgMs) && otherReadMs >= lastMsgMs;
+          if (item.last_message.is_read === seenNow) return item;
+          changed = true;
+          return {
+            ...item,
+            last_message: {
+              ...item.last_message,
+              is_read: seenNow,
+            },
           };
         });
         return changed ? { ...prev, items: nextItems } : prev;
@@ -667,9 +766,11 @@ export function AppShell() {
 
     window.addEventListener('silica:conversation-snippet-update', handleSnippetUpdate);
     window.addEventListener('silica:conversation-read-update', handleReadUpdate);
+    window.addEventListener('silica:recipient-read-update', handleRecipientReadUpdate);
     return () => {
       window.removeEventListener('silica:conversation-snippet-update', handleSnippetUpdate);
       window.removeEventListener('silica:conversation-read-update', handleReadUpdate);
+      window.removeEventListener('silica:recipient-read-update', handleRecipientReadUpdate);
     };
   }, [user]);
 
@@ -1326,9 +1427,45 @@ export function AppShell() {
     return <AppShellSkeleton />;
   }
 
-  // 2. Unauthenticated or pending email verification -> Auth screen
-  if (!user || needsEmailVerification) {
-    return <AuthContainer />;
+  // 2. Unauthenticated, pending email verification, or viewing the silica.crosx.in Landing Page
+  if (!user || needsEmailVerification || showLandingPreview) {
+    const showLanding = !needsEmailVerification && ((user && showLandingPreview) || !authFlowView.showAuth);
+    return (
+      <>
+        {needsEmailVerification ? (
+          <AuthContainer onOpenAdminPanel={() => setIsAdminPanelOpen(true)} />
+        ) : showLanding ? (
+          <SilicaLandingPage
+            isAuthenticated={Boolean(user)}
+            userDisplayName={profile?.display_name || user?.displayName || undefined}
+            onEnterWorkspace={() => setShowLandingPreview(false)}
+            onNavigateAuth={(initialMode) => {
+              setShowLandingPreview(false);
+              setAuthFlowView({ showAuth: true, initialMode });
+            }}
+          />
+        ) : (
+          <AuthContainer
+            key={authFlowView.initialMode}
+            initialMode={authFlowView.initialMode}
+            onOpenAdminPanel={() => setIsAdminPanelOpen(true)}
+            onBackToLanding={() => {
+              setShowLandingPreview(true);
+              setAuthFlowView((prev) => ({ ...prev, showAuth: false }));
+            }}
+          />
+        )}
+
+        <AdminPanelModal
+          open={isAdminPanelOpen}
+          onOpenChange={setIsAdminPanelOpen}
+          onStartDirectChatWithUser={(targetUser) => {
+            setShowLandingPreview(false);
+            void handleStartDirectConversation(targetUser);
+          }}
+        />
+      </>
+    );
   }
 
   // 2b. WebAuthn / Google Passkey Biometric Security Gate before accessing the encrypted message store
@@ -1361,6 +1498,51 @@ export function AppShell() {
         open={isSupportDialogOpen}
         onOpenChange={setIsSupportDialogOpen}
       />
+
+      <AdminPanelModal
+        open={isAdminPanelOpen}
+        onOpenChange={setIsAdminPanelOpen}
+        onStartDirectChatWithUser={(targetUser) => {
+          void handleStartDirectConversation(targetUser);
+        }}
+      />
+
+      {/* Super Admin Passwordless Impersonation Docked Control Bar */}
+      {isImpersonating && impersonatedProfile && (
+        <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#5A3721] bg-gradient-to-r from-[#1A100A] via-[#26160D] to-[#1A100A] px-3.5 py-2 text-xs text-white shadow-lg shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#FF7A2F] to-[#E85D04] text-white shadow-[0_0_10px_rgba(232,93,4,0.6)]">
+              <Shield className="h-3.5 w-3.5" />
+            </span>
+            <span className="truncate font-medium text-[#EAD8C9]">
+              <strong className="font-extrabold text-[#FF9254]">ADMIN OVERRIDE:</strong>{' '}
+              Logged into{' '}
+              <strong className="text-white">{impersonatedProfile.display_name}</strong> (
+              <span className="text-[#FF9254]">@{impersonatedProfile.username}</span>) without
+              password · Universal Edit / Delete / Forward active
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setIsAdminPanelOpen(true)}
+              className="inline-flex items-center gap-1 rounded-full border border-[#5A3721] bg-[#2B1A10] px-3 py-1 text-[11px] font-bold text-[#FFE8D9] hover:border-[#FF7A2F] hover:text-white cursor-pointer"
+            >
+              <Flame className="h-3 w-3 text-[#FF7A2F]" />
+              <span>Admin Panel / Switch User</span>
+            </button>
+            <button
+              type="button"
+              onClick={stopImpersonatingUser}
+              className="inline-flex items-center gap-1 rounded-full bg-gradient-to-r from-[#FF7A2F] to-[#E85D04] px-3 py-1 text-[11px] font-bold text-white shadow-xs hover:brightness-110 cursor-pointer"
+            >
+              <LogOut className="h-3 w-3" />
+              <span>Exit User Account</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       <ContactProfileModal
         open={inspectedListProfile !== null}
@@ -2075,6 +2257,24 @@ export function AppShell() {
                       />
                     </div>
                   </div>
+
+                  {/* 1-Tap Button to View the silica.crosx.in Landing Page anytime */}
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setShowLandingPreview(true)}
+                    className="w-full justify-between gap-2.5 text-xs h-10 rounded-xl mt-2 border-[#FFD7C4] bg-[#FFF8F5] hover:bg-[#FFEEE6] dark:border-[#4A2E23] dark:bg-[#241815] dark:hover:bg-[#31201B] cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Sparkles className="h-4 w-4 text-[#FF6B35]" />
+                      <span className="font-semibold text-[#1D1B2B] dark:text-white">
+                        View silica.crosx.in Landing Page
+                      </span>
+                    </span>
+                    <span className="inline-flex items-center gap-1 rounded-md bg-[#FF6B35]/15 px-2 py-0.5 font-mono text-[10px] font-bold text-[#FF6B35]">
+                      Live
+                    </span>
+                  </Button>
 
                   {/* Email-Only Contact Support Button in Settings */}
                   <Button

@@ -25,6 +25,7 @@ import { Avatar } from '@/components/ui/avatar';
 import { cn } from '@/lib/utils';
 import type { UserProfile } from '@/types/database.types';
 import type { ContactBlockStatus } from '@/types/chat.types';
+import { AdminBadge, isAdminUserProfile } from '@/components/ui/admin-badge';
 
 interface ContactProfileModalProps {
   open: boolean;
@@ -624,10 +625,13 @@ export function ContactProfileModal({
                 </div>
               )}
 
-              {/* Name & Presence Status Badge */}
-              <h3 className="mt-3.5 text-center text-lg font-extrabold tracking-tight text-slate-900 dark:text-white">
-                {userProfile.display_name}
-              </h3>
+              {/* Name & Luxury Admin Tag Badge */}
+              <div className="mt-3.5 flex flex-wrap items-center justify-center gap-2">
+                <h3 className="text-center text-lg font-extrabold tracking-tight text-slate-900 dark:text-white">
+                  {userProfile.display_name}
+                </h3>
+                {isAdminUserProfile(userProfile) && <AdminBadge size="md" />}
+              </div>
 
               <div className="mt-1 inline-flex items-center gap-1.5 rounded-full border border-slate-200/80 bg-white/90 px-3 py-0.5 text-[11px] font-medium text-slate-600 shadow-2xs dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
                 <span

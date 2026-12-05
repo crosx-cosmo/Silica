@@ -42,6 +42,7 @@ import {
   addCallIceCandidate,
   answerIncomingCallSession,
   buildCallDocId,
+  createNoiseSuppressedVocalStream,
   enhanceSdpForSmoothMedia,
   fetchCallSession,
   getCallAudioMasterOutputNode,
@@ -61,6 +62,7 @@ import {
 } from '@/lib/services/call-service';
 import {
   announceCallRecordingState,
+  playCallDisconnectSfx,
   playOutgoingRingSfx,
 } from '@/lib/services/sound-fx';
 import { toast } from 'sonner';
@@ -136,6 +138,7 @@ export function OnlineCallModal({
   const [activeFaceFilter, setActiveFaceFilter] = React.useState<VideoFaceFilterId>('none');
   const [showFilterTray, setShowFilterTray] = React.useState(false);
   const [isCallRecording, setIsCallRecording] = React.useState(false);
+  const [recordingActorId, setRecordingActorId] = React.useState<string>('');
   const [recordingActorLabel, setRecordingActorLabel] = React.useState<string>('');
   const prevRecordingStateRef = React.useRef<boolean>(false);
 
@@ -156,6 +159,8 @@ export function OnlineCallModal({
   const relayFallbackAudioRef = React.useRef<HTMLAudioElement | null>(null);
 
   const localStreamRef = React.useRef<MediaStream | null>(null);
+  const rawHardwareStreamRef = React.useRef<MediaStream | null>(null);
+  const vocalDspCleanupRef = React.useRef<(() => void) | null>(null);
   const visualizerStreamRef = React.useRef<MediaStream | null>(null);
   const relayAudioStreamRef = React.useRef<MediaStream | null>(null);
   const relayMediaRecorderRef = React.useRef<MediaRecorder | null>(null);
@@ -581,6 +586,18 @@ export function OnlineCallModal({
       }
       peerConnectionRef.current = null;
     }
+    if (vocalDspCleanupRef.current) {
+      try {
+        vocalDspCleanupRef.current();
+      } catch {
+        // Ignore
+      }
+      vocalDspCleanupRef.current = null;
+    }
+    if (rawHardwareStreamRef.current) {
+      rawHardwareStreamRef.current.getTracks().forEach((t) => t.stop());
+      rawHardwareStreamRef.current = null;
+    }
     if (localStreamRef.current) {
       localStreamRef.current.getTracks().forEach((t) => t.stop());
       localStreamRef.current = null;
@@ -703,6 +720,7 @@ export function OnlineCallModal({
       setHasLocalVideo(false);
       setElapsedSeconds(0);
       setIsCallRecording(false);
+      setRecordingActorId('');
       setRecordingActorLabel('');
       prevRecordingStateRef.current = false;
 
@@ -751,23 +769,24 @@ export function OnlineCallModal({
         },
       });
 
-      // 1. Acquire local camera/microphone with 4G-friendly hardware resolution (640x480 @ 24fps)
-      let localStream: MediaStream | null = null;
+      // 1. Acquire local camera/microphone with HD video (1280x720 / 1080p @ 30fps) & 48kHz studio vocal audio
+      let rawStream: MediaStream | null = null;
       try {
-        localStream = await navigator.mediaDevices.getUserMedia({
+        rawStream = await navigator.mediaDevices.getUserMedia({
           audio: {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true,
-            channelCount: 1,
-            sampleRate: 48000,
+            echoCancellation: { ideal: true },
+            noiseSuppression: { ideal: true },
+            autoGainControl: { ideal: true },
+            channelCount: { ideal: 1 },
+            sampleRate: { ideal: 48000 },
+            sampleSize: { ideal: 16 },
           },
           video:
             mode === 'video'
               ? {
-                  width: { ideal: 640, max: 960 },
-                  height: { ideal: 480, max: 720 },
-                  frameRate: { ideal: 24, max: 30 },
+                  width: { ideal: 1280, max: 1920 },
+                  height: { ideal: 720, max: 1080 },
+                  frameRate: { ideal: 30, max: 60 },
                   facingMode: 'user',
                 }
               : false,
@@ -775,39 +794,53 @@ export function OnlineCallModal({
       } catch {
         if (mode === 'video') {
           try {
-            localStream = await navigator.mediaDevices.getUserMedia({
-              audio: true,
-              video: true,
+            rawStream = await navigator.mediaDevices.getUserMedia({
+              audio: {
+                echoCancellation: true,
+                noiseSuppression: true,
+                autoGainControl: true,
+              },
+              video: {
+                width: { ideal: 960 },
+                height: { ideal: 540 },
+                frameRate: { ideal: 24 },
+              },
             });
           } catch {
             try {
-              localStream = await navigator.mediaDevices.getUserMedia({
+              rawStream = await navigator.mediaDevices.getUserMedia({
                 audio: true,
                 video: false,
               });
               setIsVideoEnabled(false);
             } catch {
-              localStream = null;
+              rawStream = null;
             }
           }
         } else {
           try {
-            localStream = await navigator.mediaDevices.getUserMedia({
+            rawStream = await navigator.mediaDevices.getUserMedia({
               audio: true,
               video: false,
             });
           } catch {
-            localStream = null;
+            rawStream = null;
           }
         }
       }
 
       if (cancelled) {
-        localStream?.getTracks().forEach((t) => t.stop());
+        rawStream?.getTracks().forEach((t) => t.stop());
         return;
       }
 
-      if (localStream) {
+      let localStream: MediaStream | null = rawStream;
+      if (rawStream) {
+        rawHardwareStreamRef.current = rawStream;
+        const { processedStream, cleanup } = createNoiseSuppressedVocalStream(rawStream);
+        vocalDspCleanupRef.current = cleanup;
+        localStream = processedStream;
+
         localStream.getAudioTracks().forEach((track) => {
           try {
             if ('contentHint' in track) {
@@ -880,7 +913,7 @@ export function OnlineCallModal({
                 }
                 const srcNode = ctx.createMediaStreamSource(remoteAudioStreamRef.current);
                 const gainNode = ctx.createGain();
-                gainNode.gain.value = callMetaRef.current.isSpeakerOn ? 1.15 : 0;
+                gainNode.gain.value = callMetaRef.current.isSpeakerOn ? 1.22 : 0;
                 const masterOut = getCallAudioMasterOutputNode(ctx);
                 srcNode.connect(gainNode);
                 gainNode.connect(masterOut);
@@ -1054,21 +1087,22 @@ export function OnlineCallModal({
           const sender = pc.addTrack(track, localStream!);
           try {
             const params = sender.getParameters();
-            params.degradationPreference = 'maintain-framerate';
+            params.degradationPreference = 'balanced';
             if (!params.encodings || params.encodings.length === 0) {
               params.encodings = [{}];
             }
-            // Start at 380 kbps (~47 KB/s) so 148 KB/s 4G links never drop keyframes or freeze
-            params.encodings[0].maxBitrate = 380_000;
-            params.encodings[0].maxFramerate = 24;
+            // Start at high-clarity 1.25 Mbps HD (@ 30fps) and dynamically adapt across network tiers
+            params.encodings[0].maxBitrate = 1_250_000;
+            params.encodings[0].maxFramerate = 30;
             void sender.setParameters(params).catch(() => {});
           } catch {
             // Ignore if browser defers setParameters
           }
           return sender;
         });
-      if (mode === 'video' && (!addedVideo || addedVideo.length === 0)) {
+      if (!addedVideo || addedVideo.length === 0) {
         try {
+          // Always register a video transceiver even on audio calls so upgrading to screen share or camera works smoothly
           pc.addTransceiver('video', { direction: 'recvonly' });
         } catch {
           // Ignore
@@ -1229,19 +1263,23 @@ export function OnlineCallModal({
 
         // Mandatory Call Recording Disclosure Sync (Notifies BOTH participants immediately)
         const nextRecording = Boolean(session.isRecording);
+        const incomingActorId = session.recordingActorId || '';
         const incomingActor = session.recordingActorName || '';
         if (nextRecording !== prevRecordingStateRef.current) {
           prevRecordingStateRef.current = nextRecording;
           setIsCallRecording(nextRecording);
-          setRecordingActorLabel(incomingActor);
+          setRecordingActorId(nextRecording ? incomingActorId : '');
+          setRecordingActorLabel(nextRecording ? incomingActor : '');
           announceCallRecordingState(nextRecording);
         } else if (nextRecording) {
+          setRecordingActorId((prev) => (prev === incomingActorId ? prev : incomingActorId));
           setRecordingActorLabel((prev) => (prev === incomingActor ? prev : incomingActor));
         }
 
         if (session.status === 'declined' || session.status === 'ended') {
           if (!closedByRemoteRef.current) {
             closedByRemoteRef.current = true;
+            playCallDisconnectSfx(true);
             if (session.status === 'declined' && role === 'caller') {
               toast.info(`${callMetaRef.current.title} declined the call.`);
             }
@@ -1674,17 +1712,17 @@ export function OnlineCallModal({
                 params.encodings = [{}];
               }
               if (nextQuality === 'low') {
-                params.encodings[0].maxBitrate = 140_000;
-                params.encodings[0].scaleResolutionDownBy = 2.0;
-                params.encodings[0].maxFramerate = 16;
+                params.encodings[0].maxBitrate = 320_000;
+                params.encodings[0].scaleResolutionDownBy = 1.5;
+                params.encodings[0].maxFramerate = 20;
               } else if (nextQuality === 'good') {
-                params.encodings[0].maxBitrate = 340_000;
-                params.encodings[0].scaleResolutionDownBy = 1.35;
-                params.encodings[0].maxFramerate = 22;
-              } else {
-                params.encodings[0].maxBitrate = 680_000;
-                params.encodings[0].scaleResolutionDownBy = 1.0;
+                params.encodings[0].maxBitrate = 850_000;
+                params.encodings[0].scaleResolutionDownBy = 1.15;
                 params.encodings[0].maxFramerate = 28;
+              } else {
+                params.encodings[0].maxBitrate = 1_800_000;
+                params.encodings[0].scaleResolutionDownBy = 1.0;
+                params.encodings[0].maxFramerate = 30;
               }
               void videoSender.setParameters(params).catch(() => {});
             } catch {
@@ -1732,15 +1770,44 @@ export function OnlineCallModal({
       ) {
         try {
           const isLowNet = networkQualityRef.current === 'low';
-          const targetW = isLowNet ? 136 : 184;
-          const targetH = isLowNet ? 180 : 244;
-          const compressQuality = isLowNet ? 0.28 : 0.38;
+          const isLandscape = vidEl.videoWidth >= vidEl.videoHeight || meta.isScreenSharing;
+          const targetW = meta.isScreenSharing
+            ? isLowNet
+              ? 480
+              : 640
+            : isLandscape
+            ? isLowNet
+              ? 320
+              : 480
+            : isLowNet
+            ? 240
+            : 360;
+          const targetH = meta.isScreenSharing
+            ? isLowNet
+              ? 270
+              : 360
+            : isLandscape
+            ? isLowNet
+              ? 240
+              : 360
+            : isLowNet
+            ? 320
+            : 480;
+          const compressQuality = meta.isScreenSharing
+            ? isLowNet
+              ? 0.56
+              : 0.72
+            : isLowNet
+            ? 0.52
+            : 0.68;
 
           if (canvas.width !== targetW || canvas.height !== targetH) {
             canvas.width = targetW;
             canvas.height = targetH;
           }
 
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = 'high';
           ctx.drawImage(vidEl, 0, 0, canvas.width, canvas.height);
           const currentFilter = activeFaceFilterRef.current;
           if (currentFilter !== 'none' && !meta.isScreenSharing && faceTrackerRef.current) {
@@ -1862,19 +1929,39 @@ export function OnlineCallModal({
 
   const toggleCallRecording = () => {
     const callId = activeCallIdRef.current || buildCallDocId(conversationId);
+    const currentActorId = currentUserId || '';
+    const currentActorName = currentUserName || 'Participant';
+
+    // Strict Call Recording Ownership: Only the participant who started the call recording can stop it!
+    if (isCallRecording) {
+      const isStartedByOtherUser =
+        (recordingActorId && currentActorId && recordingActorId !== currentActorId) ||
+        (!recordingActorId &&
+          recordingActorLabel &&
+          recordingActorLabel !== currentActorName);
+
+      if (isStartedByOtherUser) {
+        toast.error(
+          `Only ${recordingActorLabel || 'the participant who started recording'} can stop this call recording.`
+        );
+        return;
+      }
+    }
+
     const nextRec = !isCallRecording;
-    const actor = currentUserName || 'Participant';
     prevRecordingStateRef.current = nextRec;
     setIsCallRecording(nextRec);
-    setRecordingActorLabel(nextRec ? actor : '');
+    setRecordingActorId(nextRec ? currentActorId : '');
+    setRecordingActorLabel(nextRec ? currentActorName : '');
     announceCallRecordingState(nextRec);
     void updateCallRecordingStatus({
       callId,
       isRecording: nextRec,
-      actorName: actor,
+      actorId: currentActorId,
+      actorName: currentActorName,
     });
     if (nextRec) {
-      toast.warning('🔴 Call Recording Active — Both participants have been notified.');
+      toast.warning('🔴 Call Recording Active — Only you can stop your call recording.');
     } else {
       toast.info('Call recording stopped.');
     }
@@ -1887,6 +1974,69 @@ export function OnlineCallModal({
       localStreamRef.current.getAudioTracks().forEach((track) => {
         track.enabled = !nextMuted;
       });
+    }
+    if (rawHardwareStreamRef.current) {
+      rawHardwareStreamRef.current.getAudioTracks().forEach((track) => {
+        track.enabled = !nextMuted;
+      });
+    }
+  };
+
+  const renegotiateLiveVideoTrackOnPeerConnection = async (track: MediaStreamTrack) => {
+    const pc = peerConnectionRef.current;
+    if (!pc || pc.signalingState === 'closed') return;
+    const callId = activeCallIdRef.current || buildCallDocId(conversationId);
+
+    const existingVideoSender = pc
+      .getSenders()
+      .find((s) => s.track?.kind === 'video');
+    if (existingVideoSender) {
+      await existingVideoSender.replaceTrack(track);
+      return;
+    }
+
+    // Check if there is a recvonly video transceiver we can upgrade to sendrecv
+    const videoTransceiver = pc
+      .getTransceivers()
+      .find(
+        (t) =>
+          t.receiver?.track?.kind === 'video' ||
+          t.sender?.track?.kind === 'video'
+      );
+    if (videoTransceiver) {
+      try {
+        await videoTransceiver.sender.replaceTrack(track);
+        videoTransceiver.direction = 'sendrecv';
+      } catch {
+        if (localStreamRef.current) {
+          pc.addTrack(track, localStreamRef.current);
+        }
+      }
+    } else if (localStreamRef.current) {
+      pc.addTrack(track, localStreamRef.current);
+    }
+
+    // Renegotiate SDP offer if we are the caller or in stable state
+    if (pc.signalingState === 'stable') {
+      try {
+        const newOffer = await pc.createOffer();
+        const enhancedOffer: RTCSessionDescriptionInit = {
+          type: newOffer.type,
+          sdp: enhanceSdpForSmoothMedia(newOffer.sdp || ''),
+        };
+        await pc.setLocalDescription(enhancedOffer);
+        const finalOffer = pc.localDescription || enhancedOffer;
+        const offerJson = JSON.stringify(finalOffer);
+        lastAppliedOfferSdpRef.current = offerJson;
+        lastAppliedAnswerSdpRef.current = '';
+        remoteDescSetRef.current = false;
+        await publishIceRestartOffer({
+          callId,
+          offerSdp: offerJson,
+        });
+      } catch {
+        // Hybrid relay canvas automatically streams screen-share/video frames in parallel
+      }
     }
   };
 
@@ -1904,25 +2054,28 @@ export function OnlineCallModal({
       } else {
         try {
           const camStream = await navigator.mediaDevices.getUserMedia({
-            video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' },
+            video: {
+              width: { ideal: 1280, max: 1920 },
+              height: { ideal: 720, max: 1080 },
+              frameRate: { ideal: 30, max: 60 },
+              facingMode: 'user',
+            },
           });
           const videoTrack = camStream.getVideoTracks()[0];
           if (videoTrack) {
+            try {
+              if ('contentHint' in videoTrack) {
+                videoTrack.contentHint = 'motion';
+              }
+            } catch {
+              // Ignore
+            }
             if (localStreamRef.current) {
               localStreamRef.current.addTrack(videoTrack);
-              if (peerConnectionRef.current) {
-                const sender = peerConnectionRef.current
-                  .getSenders()
-                  .find((s) => s.track?.kind === 'video');
-                if (sender) {
-                  await sender.replaceTrack(videoTrack);
-                } else {
-                  peerConnectionRef.current.addTrack(videoTrack, localStreamRef.current);
-                }
-              }
             } else {
               localStreamRef.current = camStream;
             }
+            await renegotiateLiveVideoTrackOnPeerConnection(videoTrack);
             bindAndPlayMedia(localVideoRef.current, localStreamRef.current, true);
             setIsVideoEnabled(true);
             setHasLocalVideo(true);
@@ -1956,38 +2109,71 @@ export function OnlineCallModal({
         }
       }
       setIsScreenSharing(false);
+      if (!camTrack) {
+        setIsVideoEnabled(false);
+      }
       if (localVideoRef.current && localStreamRef.current) {
         bindAndPlayMedia(localVideoRef.current, localStreamRef.current, true);
       }
       setStreamRevision((n) => n + 1);
+      toast.info('Screen sharing stopped.');
+      return;
+    }
+
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices ||
+      typeof navigator.mediaDevices.getDisplayMedia !== 'function'
+    ) {
+      toast.error('Screen sharing is not supported on this browser.');
       return;
     }
 
     try {
       const displayStream = await navigator.mediaDevices.getDisplayMedia({
-        video: true,
+        video: {
+          width: { ideal: 1920, max: 1920 },
+          height: { ideal: 1080, max: 1080 },
+          frameRate: { ideal: 30, max: 60 },
+        },
+        audio: false,
       });
       screenStreamRef.current = displayStream;
       setIsScreenSharing(true);
       setIsVideoEnabled(true);
+      setHasLocalVideo(true);
 
       const screenTrack = displayStream.getVideoTracks()[0];
-      if (screenTrack && peerConnectionRef.current) {
-        const sender = peerConnectionRef.current
-          .getSenders()
-          .find((s) => s.track?.kind === 'video');
-        if (sender) {
-          void sender.replaceTrack(screenTrack);
+      if (screenTrack) {
+        try {
+          if ('contentHint' in screenTrack) {
+            screenTrack.contentHint = 'detail';
+          }
+        } catch {
+          // Ignore
         }
+        await renegotiateLiveVideoTrackOnPeerConnection(screenTrack);
       }
 
       bindAndPlayMedia(localVideoRef.current, displayStream, true);
       setStreamRevision((n) => n + 1);
+      toast.success('Screen sharing is now live.');
 
       if (screenTrack) {
         screenTrack.onended = () => {
           setIsScreenSharing(false);
           screenStreamRef.current = null;
+          const camTrack = localStreamRef.current?.getVideoTracks()[0];
+          if (camTrack && peerConnectionRef.current) {
+            const sender = peerConnectionRef.current
+              .getSenders()
+              .find((s) => s.track?.kind === 'video');
+            if (sender) {
+              void sender.replaceTrack(camTrack);
+            }
+          } else {
+            setIsVideoEnabled(false);
+          }
           if (localVideoRef.current && localStreamRef.current) {
             bindAndPlayMedia(localVideoRef.current, localStreamRef.current, true);
           }
@@ -2023,6 +2209,7 @@ export function OnlineCallModal({
   };
 
   const handleEndCall = () => {
+    playCallDisconnectSfx(true);
     setCallState('ending');
     if (document.fullscreenElement) {
       document.exitFullscreen().catch(() => {});
@@ -2576,14 +2763,14 @@ export function OnlineCallModal({
               )}
             </button>
 
-            {/* Toggle Screen Share */}
+            {/* Toggle Screen Share (Enabled across all viewports) */}
             <button
               type="button"
               onClick={(e) => {
                 triggerDockButtonPulse(e.currentTarget);
                 void toggleScreenShare();
               }}
-              className={`hidden sm:flex h-12 w-12 items-center justify-center rounded-full transition-all cursor-pointer ${
+              className={`flex h-11 w-11 sm:h-12 sm:w-12 items-center justify-center rounded-full transition-all cursor-pointer ${
                 isScreenSharing
                   ? 'bg-[#D9F99D] text-[#1A2E05] shadow-[0_0_16px_rgba(217,249,157,0.5)]'
                   : 'bg-white/12 text-white hover:bg-white/20'
@@ -2598,21 +2785,25 @@ export function OnlineCallModal({
               )}
             </button>
 
-            {/* Toggle Transparent Call Recording (With Mandatory Two-Way Disclosure) */}
+            {/* Toggle Transparent Call Recording (Only the starter can stop their own recording) */}
             <button
               type="button"
               onClick={(e) => {
                 triggerDockButtonPulse(e.currentTarget);
                 toggleCallRecording();
               }}
-              className={`flex h-12 w-12 items-center justify-center rounded-full transition-all cursor-pointer ${
+              className={`flex h-11 w-11 sm:h-12 sm:w-12 items-center justify-center rounded-full transition-all cursor-pointer ${
                 isCallRecording
-                  ? 'bg-red-600 text-white ring-2 ring-red-300 shadow-[0_0_20px_rgba(239,68,68,0.85)] animate-pulse'
+                  ? recordingActorId && currentUserId && recordingActorId !== currentUserId
+                    ? 'bg-red-900/75 text-red-200 ring-2 ring-red-400/60 opacity-85'
+                    : 'bg-red-600 text-white ring-2 ring-red-300 shadow-[0_0_20px_rgba(239,68,68,0.85)] animate-pulse'
                   : 'bg-white/12 text-white hover:bg-white/20'
               }`}
               title={
                 isCallRecording
-                  ? 'Stop Call Recording'
+                  ? recordingActorId && currentUserId && recordingActorId !== currentUserId
+                    ? `Recording started by ${recordingActorLabel || 'other participant'} (Only they can stop it)`
+                    : 'Stop Your Call Recording'
                   : 'Record Call (Notifies both participants)'
               }
               aria-label={isCallRecording ? 'Stop Call Recording' : 'Record Call'}

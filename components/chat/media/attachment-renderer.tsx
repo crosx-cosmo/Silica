@@ -22,6 +22,7 @@ import {
   downloadAttachmentFile,
   fetchAttachmentBlobUrl,
   formatFileSize,
+  inferClientMimeType,
 } from '@/lib/services/attachment-service';
 import { ImageLightbox } from './image-lightbox';
 import { cn } from '@/lib/utils';
@@ -55,7 +56,10 @@ function parseDurationFromFileName(fileName: string): number {
 
 function getMimeType(att: MessageAttachment): string {
   const legacyFileType = (att as unknown as { file_type?: string }).file_type;
-  return (att.mime_type || legacyFileType || 'application/octet-stream').toLowerCase();
+  return inferClientMimeType(
+    att.file_name,
+    att.mime_type || legacyFileType || 'application/octet-stream'
+  );
 }
 
 export const AttachmentRenderer = React.memo(function AttachmentRenderer({
@@ -155,20 +159,28 @@ export const AttachmentRenderer = React.memo(function AttachmentRenderer({
     [attachments]
   );
 
-  const handleDownload = React.useCallback(async (attachment: MessageAttachment) => {
-    try {
-      setDownloadingId(attachment.id);
-      const res = await downloadAttachmentFile(attachment.storage_path, attachment.file_name);
-      if (!res.success && res.error) {
-        toast.error(res.error);
+  const handleDownload = React.useCallback(
+    async (attachment: MessageAttachment) => {
+      try {
+        setDownloadingId(attachment.id);
+        const directUrl = urlMap[attachment.storage_path] || attachment.signedUrl || null;
+        const res = await downloadAttachmentFile(
+          attachment.storage_path,
+          attachment.file_name,
+          directUrl
+        );
+        if (!res.success && res.error) {
+          toast.error(res.error);
+        }
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : 'Download failed';
+        toast.error(msg);
+      } finally {
+        setDownloadingId(null);
       }
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Download failed';
-      toast.error(msg);
-    } finally {
-      setDownloadingId(null);
-    }
-  }, []);
+    },
+    [urlMap]
+  );
 
   return (
     <div className={cn('flex flex-col gap-1.5 w-full', hasTextContent && 'mb-2')}>

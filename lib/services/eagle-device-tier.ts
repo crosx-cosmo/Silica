@@ -122,8 +122,10 @@ export function getCachedEagleTierDiagnostics(): EagleTierDiagnostics | null {
     if (raw) {
       const parsed = JSON.parse(raw) as EagleTierDiagnostics;
       if (parsed && (parsed.tier === 'high' || parsed.tier === 'mid' || parsed.tier === 'low')) {
-        cachedDiagnostics = parsed;
-        return parsed;
+        const normalizedTier: EagleDeviceTier = parsed.tier === 'low' ? 'mid' : parsed.tier;
+        const normalized: EagleTierDiagnostics = { ...parsed, tier: normalizedTier };
+        cachedDiagnostics = normalized;
+        return normalized;
       }
     }
   } catch {
@@ -138,8 +140,11 @@ export function getCachedEagleDeviceTier(): EagleDeviceTier {
   if (typeof window !== 'undefined') {
     try {
       const saved = window.localStorage.getItem(TIER_STORAGE_KEY);
-      if (saved === 'high' || saved === 'mid' || saved === 'low') {
+      if (saved === 'high' || saved === 'mid') {
         return saved;
+      }
+      if (saved === 'low') {
+        return 'mid';
       }
     } catch {
       // Ignore
@@ -160,20 +165,18 @@ function saveTierDiagnostics(diag: EagleTierDiagnostics): void {
 }
 
 /**
- * Permanently downgrades the device to the next lower tier when a 3D flight drops below ~30 FPS
+ * Permanently downgrades the device to the mid tier when a 3D flight drops below ~30 FPS
  * or encounters a runtime WebGL error.
  */
 export function downgradeEagleDeviceTier(reason = 'Frame rate dropped below 30 FPS'): EagleDeviceTier {
-  const current = getCachedEagleDeviceTier();
-  const nextTier: EagleDeviceTier =
-    current === 'high' ? 'mid' : 'low';
+  const nextTier: EagleDeviceTier = 'mid';
 
   const existing = getCachedEagleTierDiagnostics();
   const updated: EagleTierDiagnostics = existing
     ? { ...existing, tier: nextTier, downgradedReason: reason }
     : {
         tier: nextTier,
-        hasWebGL2: nextTier !== 'low',
+        hasWebGL2: true,
         isSoftwareRenderer: false,
         rendererName: 'Auto-Downgraded GPU',
         deviceMemoryGb: null,
@@ -181,7 +184,7 @@ export function downgradeEagleDeviceTier(reason = 'Frame rate dropped below 30 F
           typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 4 : 4,
         effectiveType: '4g',
         saveData: false,
-        measuredFps: 28,
+        measuredFps: 30,
         downgradedReason: reason,
       };
 
@@ -193,8 +196,9 @@ export function downgradeEagleDeviceTier(reason = 'Frame rate dropped below 30 F
  * Allows manual tier override from Settings -> About -> Credits / Diagnostics.
  */
 export function setEagleDeviceTierOverride(tier: EagleDeviceTier): EagleTierDiagnostics {
+  const safeTier: EagleDeviceTier = tier === 'low' ? 'mid' : tier;
   const existing = getCachedEagleTierDiagnostics() || {
-    tier,
+    tier: safeTier,
     hasWebGL2: true,
     isSoftwareRenderer: false,
     rendererName: 'Manual Tier Override',
@@ -206,7 +210,7 @@ export function setEagleDeviceTierOverride(tier: EagleDeviceTier): EagleTierDiag
   };
   const updated: EagleTierDiagnostics = {
     ...existing,
-    tier,
+    tier: safeTier,
     downgradedReason: undefined,
   };
   saveTierDiagnostics(updated);
@@ -258,19 +262,12 @@ export async function detectEagleDeviceTierInIdle(
       let tier: EagleDeviceTier = 'mid';
 
       if (
-        !hasWebGL2 ||
-        isSoftwareRenderer ||
-        (deviceMemoryGb !== null && deviceMemoryGb <= 3) ||
-        hardwareConcurrency <= 2 ||
-        isSlowNetwork ||
-        measuredFps < 40
-      ) {
-        tier = 'low';
-      } else if (
+        hasWebGL2 &&
+        !isSoftwareRenderer &&
         (deviceMemoryGb !== null ? deviceMemoryGb >= 6 : hardwareConcurrency >= 6) &&
         hardwareConcurrency >= 4 &&
         !isSlowNetwork &&
-        measuredFps >= 52
+        measuredFps >= 50
       ) {
         tier = 'high';
       } else {

@@ -76,7 +76,7 @@ function getGradientIndex(text?: string): number {
   return Math.abs(hash) % avatarGradients.length;
 }
 
-export function Avatar({
+export const Avatar = React.memo(function Avatar({
   src,
   alt = 'Avatar',
   fallbackText,
@@ -97,42 +97,50 @@ export function Avatar({
     src && (src.startsWith('data:image/') || src.startsWith('blob:'))
   );
 
+  const innerClassName = `relative flex items-center justify-center overflow-hidden rounded-full ring-2 ring-violet-500/20 font-medium text-white shadow-xs ${sizeClasses[size]} ${
+    !src || imageError ? `bg-gradient-to-br ${gradient}` : 'bg-zinc-200 dark:bg-zinc-800'
+  }`;
+
+  const innerContent =
+    src && !imageError ? (
+      isDataOrBlobUrl ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src={src}
+          alt={alt}
+          decoding="async"
+          loading="lazy"
+          className="h-full w-full rounded-full object-cover"
+          referrerPolicy="no-referrer"
+          onError={() => setFailedSrc(src)}
+        />
+      ) : (
+        <Image
+          src={src}
+          alt={alt}
+          width={px}
+          height={px}
+          className="h-full w-full rounded-full object-cover"
+          referrerPolicy="no-referrer"
+          onError={() => setFailedSrc(src)}
+        />
+      )
+    ) : (
+      <span className="tracking-tight font-semibold">{initials}</span>
+    );
+
   return (
     <div
       className={`relative inline-flex shrink-0 select-none rounded-full ${className}`}
       {...props}
     >
-      <motion.div
-        layoutId={layoutId}
-        className={`relative flex items-center justify-center overflow-hidden rounded-full ring-2 ring-violet-500/20 font-medium text-white shadow-xs ${sizeClasses[size]} ${
-          !src || imageError ? `bg-gradient-to-br ${gradient}` : 'bg-zinc-200 dark:bg-zinc-800'
-        }`}
-      >
-        {src && !imageError ? (
-          isDataOrBlobUrl ? (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img
-              src={src}
-              alt={alt}
-              className="h-full w-full rounded-full object-cover"
-              referrerPolicy="no-referrer"
-              onError={() => setFailedSrc(src)}
-            />
-          ) : (
-            <Image
-              src={src}
-              alt={alt}
-              width={px}
-              height={px}
-              className="h-full w-full rounded-full object-cover"
-              referrerPolicy="no-referrer"
-              onError={() => setFailedSrc(src)}
-            />
-          )
-        ) : (
-          <span className="tracking-tight font-semibold">{initials}</span>
-        )}
-      </motion.div>
+      {layoutId ? (
+        <motion.div layoutId={layoutId} className={innerClassName}>
+          {innerContent}
+        </motion.div>
+      ) : (
+        <div className={innerClassName}>{innerContent}</div>
+      )}
 
       {status && showStatus && (
         <span
@@ -142,4 +150,4 @@ export function Avatar({
       )}
     </div>
   );
-}
+});

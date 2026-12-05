@@ -9,17 +9,87 @@ export const MAX_FILE_SIZE = 25 * 1024 * 1024;
 const VERCEL_SERVERLESS_BODY_LIMIT = 4.4 * 1024 * 1024;
 
 const DANGEROUS_EXTENSIONS = new Set([
-  'exe', 'bat', 'cmd', 'sh', 'php', 'vbs', 'js', 'mjs', 'cjs',
+  'exe', 'bat', 'cmd', 'vbs', 'vbe', 'wsf', 'wsh',
   'scr', 'msi', 'dll', 'com', 'pif', 'application', 'gadget',
-  'msp', 'hta', 'cpl', 'jar', 'reg', 'ps1', 'ps2', 'vbe', 'wsf',
-  'html', 'htm', 'svg', 'xhtml',
+  'msp', 'hta', 'cpl', 'reg', 'ps1', 'ps2',
 ]);
+
+const CLIENT_EXTENSION_MIME_MAP: Record<string, string> = {
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  webp: 'image/webp',
+  gif: 'image/gif',
+  bmp: 'image/bmp',
+  svg: 'image/svg+xml',
+  avif: 'image/avif',
+  heic: 'image/heic',
+  heif: 'image/heif',
+  mp4: 'video/mp4',
+  m4v: 'video/x-m4v',
+  webm: 'video/webm',
+  mov: 'video/quicktime',
+  ogv: 'video/ogg',
+  '3gp': 'video/3gpp',
+  mkv: 'video/x-matroska',
+  avi: 'video/x-msvideo',
+  mp3: 'audio/mpeg',
+  wav: 'audio/wav',
+  ogg: 'audio/ogg',
+  oga: 'audio/ogg',
+  opus: 'audio/ogg',
+  m4a: 'audio/mp4',
+  aac: 'audio/aac',
+  flac: 'audio/flac',
+  pdf: 'application/pdf',
+  txt: 'text/plain',
+  md: 'text/markdown',
+  log: 'text/plain',
+  csv: 'text/csv',
+  json: 'application/json',
+  xml: 'application/xml',
+  yaml: 'text/yaml',
+  yml: 'text/yaml',
+  zip: 'application/zip',
+  rar: 'application/vnd.rar',
+  '7z': 'application/x-7z-compressed',
+  tar: 'application/x-tar',
+  gz: 'application/gzip',
+  doc: 'application/msword',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xls: 'application/vnd.ms-excel',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  ppt: 'application/vnd.ms-powerpoint',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  rtf: 'application/rtf',
+};
+
+export function inferClientMimeType(fileName?: string, rawMimeType?: string): string {
+  const cleanMime = (rawMimeType || '').split(';')[0].trim().toLowerCase();
+  const ext = ((fileName || '').split('.').pop() || '').trim().toLowerCase();
+
+  if (cleanMime && cleanMime !== 'application/octet-stream') {
+    if (cleanMime === 'audio/mp3') return 'audio/mpeg';
+    if (cleanMime === 'audio/x-wav') return 'audio/wav';
+    if (cleanMime === 'application/x-zip-compressed' || cleanMime === 'application/x-zip') {
+      return 'application/zip';
+    }
+    return cleanMime;
+  }
+
+  if (ext && CLIENT_EXTENSION_MIME_MAP[ext]) {
+    return CLIENT_EXTENSION_MIME_MAP[ext];
+  }
+
+  return cleanMime || 'application/octet-stream';
+}
 
 export interface FileValidationResult {
   valid: boolean;
   error?: string;
   category: 'image' | 'audio' | 'video' | 'file';
   sanitizedName: string;
+  mimeType: string;
 }
 
 const signedUrlCache = new Map<string, { url: string; expiresAt: number }>();
@@ -45,6 +115,15 @@ async function readFileMagicBytesHex(file: File, byteCount = 16): Promise<string
   } catch {
     return '';
   }
+}
+
+function fileToDataUrl(file: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Failed to encode attachment.'));
+    reader.readAsDataURL(file);
+  });
 }
 
 /**
@@ -91,7 +170,13 @@ function putFileDirectToPresignedUrl(
 
 export function validateAttachmentFile(file: File): FileValidationResult {
   if (!file) {
-    return { valid: false, error: 'No file provided.', category: 'file', sanitizedName: '' };
+    return {
+      valid: false,
+      error: 'No file provided.',
+      category: 'file',
+      sanitizedName: '',
+      mimeType: 'application/octet-stream',
+    };
   }
   const name = file.name || 'attachment';
   const parts = name.split('.');
@@ -100,13 +185,14 @@ export function validateAttachmentFile(file: File): FileValidationResult {
   if (DANGEROUS_EXTENSIONS.has(ext)) {
     return {
       valid: false,
-      error: `Executable or active file type (.${ext}) is not permitted for security reasons.`,
+      error: `Executable file type (.${ext}) is not permitted for security reasons.`,
       category: 'file',
       sanitizedName: name,
+      mimeType: 'application/octet-stream',
     };
   }
 
-  const mime = file.type?.toLowerCase() || '';
+  const mime = inferClientMimeType(name, file.type);
   const category: 'image' | 'audio' | 'video' | 'file' = mime.startsWith('image/')
     ? 'image'
     : mime.startsWith('audio/')
@@ -122,7 +208,13 @@ export function validateAttachmentFile(file: File): FileValidationResult {
       : MAX_FILE_SIZE;
 
   if (file.size <= 0) {
-    return { valid: false, error: 'File is empty (0 bytes).', category, sanitizedName: name };
+    return {
+      valid: false,
+      error: 'File is empty (0 bytes).',
+      category,
+      sanitizedName: name,
+      mimeType: mime,
+    };
   }
   if (file.size > maxSize) {
     return {
@@ -130,10 +222,12 @@ export function validateAttachmentFile(file: File): FileValidationResult {
       error: `File exceeds maximum allowed size of ${Math.round(maxSize / (1024 * 1024))}MB for ${category} attachments.`,
       category,
       sanitizedName: name,
+      mimeType: mime,
     };
   }
 
-  return { valid: true, category, sanitizedName: name.replace(/[^\w.-]/g, '_') };
+  const sanitizedName = name.replace(/[^\w.-]/g, '_') || 'attachment';
+  return { valid: true, category, sanitizedName, mimeType: mime };
 }
 
 export function getCachedSignedAttachmentUrl(storagePath: string): string | null {
@@ -146,11 +240,11 @@ export function getCachedSignedAttachmentUrl(storagePath: string): string | null
 }
 
 /**
- * Hybrid Direct-to-R2 Presigned Upload Engine (Vercel 4.5 MB Serverless Bypass):
- * 1. Compresses large photos client-side (5-12 MB -> ~180-320 KB WebP/JPEG) and generates an instant inline preview.
- * 2. Requests a signed PutObject URL from `/api/attachments/presign-upload` (~300B JSON request).
- * 3. Streams the binary file directly from the browser to Cloudflare R2 with real XHR progress.
- * 4. Automatically falls back to `/api/attachments/upload` for files < 4.4 MB if direct R2 PUT is blocked by network/CORS.
+ * Hybrid Direct-to-R2 + Local Server Fallback + Encrypted Firestore Inline Upload Engine:
+ * 1. Compresses large photos client-side (5-15 MB -> ~150-320 KB WebP/JPEG) and generates an instant inline Data URL.
+ * 2. Generates an inline Data URL for compact documents, voice notes, audio, and video clips (<= 600 KB) for 0ms Firestore delivery.
+ * 3. Attempts presigned direct PUT to Cloudflare R2 if configured.
+ * 4. Automatically falls back to `/api/attachments/upload` (which stores to R2 or server `/tmp/aurora-r2-fallback`) and/or client inlineData so attachments succeed 100% of the time with or without R2 credentials.
  */
 export async function uploadAttachmentToStorage(
   conversationId: string,
@@ -178,30 +272,27 @@ export async function uploadAttachmentToStorage(
     const validation = validateAttachmentFile(file);
     if (!validation.valid) return { payload: null, error: validation.error };
 
-    onProgress?.(12);
+    const normalizedMime = validation.mimeType;
+
+    // Ensure compact files (documents, PDFs, voice notes, audio clips, compact videos/images <= 600 KB)
+    // always have an inline Data URL ready for instant 0ms Firestore sync & fallback
+    if (!inlinePreviewDataUrl && file.size <= 600 * 1024 && typeof window !== 'undefined') {
+      try {
+        const encoded = await fileToDataUrl(file);
+        if (encoded.startsWith('data:') && encoded.length <= 830_000) {
+          inlinePreviewDataUrl = encoded;
+        }
+      } catch {
+        // Non-fatal
+      }
+    }
+
+    onProgress?.(14);
     const headerHex = await readFileMagicBytesHex(file, 16);
-    const normalizedMime = (file.type || 'application/octet-stream')
-      .split(';')[0]
-      .trim()
-      .toLowerCase();
 
     // Step 1: Request lightweight S3 PutObject Presigned URL from Next.js API route
-    const presignRes = await fetch('/api/attachments/presign-upload', {
-      method: 'POST',
-      headers: {
-        ...headers,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        conversationId,
-        fileName: file.name || validation.sanitizedName,
-        mimeType: normalizedMime,
-        fileSize: file.size,
-        headerHex,
-      }),
-    });
-
-    const presignData = (await presignRes.json().catch(() => ({}))) as {
+    let presignRes: Response | null = null;
+    let presignData: {
       uploadUrl?: string;
       storagePath?: string;
       fileName?: string;
@@ -210,10 +301,30 @@ export async function uploadAttachmentToStorage(
       signedUrl?: string;
       expiresIn?: number;
       error?: string;
-    };
+    } = {};
 
-    if (presignRes.ok && presignData.uploadUrl && presignData.storagePath) {
-      onProgress?.(20);
+    try {
+      presignRes = await fetch('/api/attachments/presign-upload', {
+        method: 'POST',
+        headers: {
+          ...headers,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          conversationId,
+          fileName: file.name || validation.sanitizedName,
+          mimeType: normalizedMime,
+          fileSize: file.size,
+          headerHex,
+        }),
+      });
+      presignData = (await presignRes.json().catch(() => ({}))) as typeof presignData;
+    } catch {
+      presignRes = null;
+    }
+
+    if (presignRes?.ok && presignData.uploadUrl && presignData.storagePath) {
+      onProgress?.(22);
       const directPutOk = await putFileDirectToPresignedUrl(
         presignData.uploadUrl,
         file,
@@ -245,29 +356,83 @@ export async function uploadAttachmentToStorage(
           },
         };
       }
+    } else if (presignRes && (presignRes.status === 401 || presignRes.status === 403)) {
+      return {
+        payload: null,
+        error: presignData.error || `Access denied (HTTP ${presignRes.status}).`,
+      };
+    }
 
-      // If file > 4.4MB and direct R2 PUT failed (e.g. network firewall blocked R2 endpoint)
-      if (file.size > VERCEL_SERVERLESS_BODY_LIMIT) {
+    // Step 2: Upload via `/api/attachments/upload` (supports R2 or server local fallback `/tmp/aurora-r2-fallback`)
+    onProgress?.(40);
+    const formData = new FormData();
+    formData.append('conversationId', conversationId);
+    formData.append('file', file);
+    onProgress?.(68);
+
+    try {
+      const response = await fetch('/api/attachments/upload', {
+        method: 'POST',
+        headers,
+        body: formData,
+      });
+      const data = (await response.json().catch(() => ({}))) as {
+        storagePath?: string;
+        fileName?: string;
+        mimeType?: string;
+        fileSize?: number;
+        signedUrl?: string | null;
+        expiresIn?: number;
+        error?: string;
+      };
+
+      if (response.ok && data.storagePath) {
+        if (data.signedUrl) {
+          const ttlMs = (data.expiresIn || 900) * 1000;
+          signedUrlCache.set(data.storagePath, {
+            url: data.signedUrl,
+            expiresAt: Date.now() + ttlMs,
+          });
+        } else if (inlinePreviewDataUrl) {
+          signedUrlCache.set(data.storagePath, {
+            url: inlinePreviewDataUrl,
+            expiresAt: Date.now() + 24 * 3600 * 1000,
+          });
+        } else if (typeof window !== 'undefined') {
+          // Cache a local blob URL for the sender's current session so large videos/files play in 0ms
+          signedUrlCache.set(data.storagePath, {
+            url: URL.createObjectURL(file),
+            expiresAt: Date.now() + 2 * 3600 * 1000,
+          });
+        }
+
+        onProgress?.(100);
         return {
-          payload: null,
-          error:
-            'Direct upload to Cloudflare R2 failed. Ensure your R2 bucket allows PUT requests in CORS settings for files over 4.5MB.',
+          payload: {
+            storagePath: data.storagePath,
+            fileName: data.fileName || file.name || validation.sanitizedName,
+            mimeType: data.mimeType || normalizedMime,
+            fileSize: data.fileSize || file.size,
+            ...(inlinePreviewDataUrl ? { inlineData: inlinePreviewDataUrl } : {}),
+          },
         };
       }
-    } else if (
-      presignRes.status === 503 &&
-      file.size <= 580 * 1024 &&
-      auth.currentUser
-    ) {
-      // Automatic encrypted Firestore inline fallback for voice messages & compact media when R2 is not configured
-      onProgress?.(45);
-      const dataUrl = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result || ''));
-        reader.onerror = () => reject(new Error('Failed to encode media attachment.'));
-        reader.readAsDataURL(file);
-      });
 
+      // If server upload failed (e.g. body limit or offline) but we have an inline Data URL, succeed via Firestore inline fallback
+      if (!inlinePreviewDataUrl) {
+        return {
+          payload: null,
+          error: data?.error || `Upload failed (HTTP ${response.status}).`,
+        };
+      }
+    } catch (uploadErr) {
+      if (!inlinePreviewDataUrl) {
+        throw uploadErr;
+      }
+    }
+
+    // Step 3: Pure Client-Side Encrypted Firestore Inline Fallback when server upload is unavailable
+    if (inlinePreviewDataUrl && auth.currentUser) {
       const cleanConvId = conversationId.trim().replace(/[^a-zA-Z0-9_-]/g, '');
       const uniqueSuffix = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
       const fallbackStoragePath = cleanConvId.startsWith('story_')
@@ -275,7 +440,7 @@ export async function uploadAttachmentToStorage(
         : `${cleanConvId}/${auth.currentUser.uid}_${uniqueSuffix}_${validation.sanitizedName}`;
 
       signedUrlCache.set(fallbackStoragePath, {
-        url: dataUrl,
+        url: inlinePreviewDataUrl,
         expiresAt: Date.now() + 24 * 3600 * 1000,
       });
 
@@ -286,56 +451,14 @@ export async function uploadAttachmentToStorage(
           fileName: file.name || validation.sanitizedName,
           mimeType: normalizedMime,
           fileSize: file.size,
-          inlineData: dataUrl,
+          inlineData: inlinePreviewDataUrl,
         },
       };
-    } else if (!presignRes.ok && presignRes.status !== 404) {
-      // If presign returned a 400/401/403/503 validation or config error, surface it immediately
-      return {
-        payload: null,
-        error: presignData.error || `Upload failed (HTTP ${presignRes.status}).`,
-      };
     }
 
-    // Step 2: Fallback to server-proxied multipart upload for files within the 4.4 MB limit
-    onProgress?.(35);
-    const formData = new FormData();
-    formData.append('conversationId', conversationId);
-    formData.append('file', file);
-    onProgress?.(60);
-
-    const response = await fetch('/api/attachments/upload', {
-      method: 'POST',
-      headers,
-      body: formData,
-    });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) {
-      return { payload: null, error: data?.error || `Upload failed (HTTP ${response.status}).` };
-    }
-
-    if (data.storagePath && data.signedUrl) {
-      const ttlMs = (data.expiresIn || 900) * 1000;
-      signedUrlCache.set(data.storagePath, {
-        url: data.signedUrl,
-        expiresAt: Date.now() + ttlMs,
-      });
-    } else if (data.storagePath && inlinePreviewDataUrl) {
-      signedUrlCache.set(data.storagePath, {
-        url: inlinePreviewDataUrl,
-        expiresAt: Date.now() + 24 * 3600 * 1000,
-      });
-    }
-
-    onProgress?.(100);
     return {
-      payload: {
-        storagePath: data.storagePath,
-        fileName: data.fileName || file.name || validation.sanitizedName,
-        mimeType: data.mimeType || file.type || 'application/octet-stream',
-        fileSize: data.fileSize || file.size,
-        ...(inlinePreviewDataUrl ? { inlineData: inlinePreviewDataUrl } : {}),
-      },
+      payload: null,
+      error: 'Unable to upload attachment. Please try a smaller file.',
     };
   } catch (err: unknown) {
     return {
@@ -365,6 +488,21 @@ export async function resolveAttachmentsSignedUrls(
 ): Promise<MessageAttachment[]> {
   if (!attachments || attachments.length === 0) return [];
   const now = Date.now();
+
+  // Seed signedUrlCache with any existing inline data: or blob: URLs on the attachments
+  attachments.forEach((att) => {
+    if (
+      att.storage_path &&
+      att.signedUrl &&
+      (att.signedUrl.startsWith('data:') || att.signedUrl.startsWith('blob:'))
+    ) {
+      signedUrlCache.set(att.storage_path, {
+        url: att.signedUrl,
+        expiresAt: now + 24 * 3600 * 1000,
+      });
+    }
+  });
+
   const pathsToSign = attachments
     .map((a) => a.storage_path)
     .filter((p) => {
@@ -427,6 +565,10 @@ export async function fetchAttachmentBlobUrl(
   fileName: string = 'image'
 ): Promise<string | null> {
   if (!storagePath) return null;
+  const cached = signedUrlCache.get(storagePath);
+  if (cached && (cached.url.startsWith('data:') || cached.url.startsWith('blob:'))) {
+    return cached.url;
+  }
   const headers = await getAuthHeaders();
   if (!headers) return null;
   try {
@@ -436,7 +578,12 @@ export async function fetchAttachmentBlobUrl(
       headers,
     });
     if (!response.ok) return null;
-    return URL.createObjectURL(await response.blob());
+    const blobUrl = URL.createObjectURL(await response.blob());
+    signedUrlCache.set(storagePath, {
+      url: blobUrl,
+      expiresAt: Date.now() + 2 * 3600 * 1000,
+    });
+    return blobUrl;
   } catch {
     return null;
   }
@@ -444,13 +591,42 @@ export async function fetchAttachmentBlobUrl(
 
 export async function downloadAttachmentFile(
   storagePath: string,
-  fileName: string
+  fileName: string,
+  directDataOrSignedUrl?: string | null
 ): Promise<{ success: boolean; error?: string }> {
-  // First try direct signed R2 URL download to avoid Vercel 4.5MB response streaming limits for large videos/files
-  const directSignedUrl = await getSignedAttachmentUrl(storagePath);
-  if (directSignedUrl) {
+  const candidateUrl =
+    directDataOrSignedUrl ||
+    signedUrlCache.get(storagePath)?.url ||
+    (await getSignedAttachmentUrl(storagePath));
+
+  if (candidateUrl) {
+    if (candidateUrl.startsWith('data:') || candidateUrl.startsWith('blob:')) {
+      try {
+        const res = await fetch(candidateUrl);
+        const blob = await res.blob();
+        const blobUrl = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = blobUrl;
+        link.download = fileName || 'download';
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+        return { success: true };
+      } catch {
+        // Fallback to direct anchor href if fetch on data URL fails
+        const link = document.createElement('a');
+        link.href = candidateUrl;
+        link.download = fileName || 'download';
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        return { success: true };
+      }
+    }
+
     try {
-      const directRes = await fetch(directSignedUrl);
+      const directRes = await fetch(candidateUrl);
       if (directRes.ok) {
         const blobUrl = URL.createObjectURL(await directRes.blob());
         const link = document.createElement('a');
@@ -459,7 +635,7 @@ export async function downloadAttachmentFile(
         document.body.appendChild(link);
         link.click();
         document.body.removeChild(link);
-        URL.revokeObjectURL(blobUrl);
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
         return { success: true };
       }
     } catch {
@@ -486,7 +662,7 @@ export async function downloadAttachmentFile(
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
-    URL.revokeObjectURL(blobUrl);
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
     return { success: true };
   } catch (err: unknown) {
     return {

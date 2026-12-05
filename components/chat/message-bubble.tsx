@@ -44,6 +44,7 @@ import {
   QUICK_REACTION_EMOJIS,
 } from '@/components/chat/emoji-reaction-picker';
 import { parseEphemeralStoryReactionContent } from '@/lib/services/story-service';
+import { AdminBadge, isAdminUserProfile } from '@/components/ui/admin-badge';
 
 /**
  * Highlights search query terms safely as React nodes without raw HTML injection.
@@ -227,6 +228,7 @@ export interface MessageBubbleProps {
   searchHighlight?: string;
   isActiveSearchMatch?: boolean;
   showAvatar?: boolean;
+  isAdminOverride?: boolean;
 }
 
 export function areReactionGroupsEqual(
@@ -340,7 +342,8 @@ export function areMessageBubblePropsEqual(
     prev.isActiveSearchMatch !== next.isActiveSearchMatch ||
     prev.searchHighlight !== next.searchHighlight ||
     prev.showAvatar !== next.showAvatar ||
-    prev.otherParticipantName !== next.otherParticipantName
+    prev.otherParticipantName !== next.otherParticipantName ||
+    prev.isAdminOverride !== next.isAdminOverride
   ) {
     return false;
   }
@@ -467,6 +470,7 @@ function MessageBubbleComponent({
   searchHighlight,
   isActiveSearchMatch = false,
   showAvatar = true,
+  isAdminOverride = false,
 }: MessageBubbleProps) {
   const [copied, setCopied] = React.useState(false);
   const [showReactionPicker, setShowReactionPicker] = React.useState(false);
@@ -512,13 +516,13 @@ function MessageBubbleComponent({
 
   const editRemainingMs = Math.max(0, createdAtMs + EDIT_MESSAGE_WINDOW_MS - nowTick);
   const canEditWithin5Min = Boolean(
-    isCurrentUser &&
+    (isCurrentUser || isAdminOverride) &&
       !isDeleted &&
       !isSending &&
       !isError &&
       Boolean(message.content) &&
       message.message_type !== 'system' &&
-      editRemainingMs > 0
+      (editRemainingMs > 0 || isAdminOverride)
   );
 
   const deleteEveryoneRemainingMs =
@@ -527,46 +531,58 @@ function MessageBubbleComponent({
       : DELETE_EVERYONE_AFTER_SEEN_WINDOW_MS;
 
   const canDeleteForEveryone = Boolean(
-    isCurrentUser &&
+    (isCurrentUser || isAdminOverride) &&
       !isDeleted &&
       !isSending &&
       !isError &&
-      (!seenAtMs || Number.isNaN(seenAtMs) || deleteEveryoneRemainingMs > 0)
+      (!seenAtMs ||
+        Number.isNaN(seenAtMs) ||
+        deleteEveryoneRemainingMs > 0 ||
+        isAdminOverride)
   );
 
-  // Refresh countdown clock while message is inside an active 5-minute Edit, Delete-after-seen, or Disappearing timer window
+  // Refresh countdown clock on-demand when hold/delete menu is open or when a disappearing message is in its final 60s
   React.useEffect(() => {
-    const withinEditWindow =
-      isCurrentUser &&
-      !isDeleted &&
-      Date.now() - createdAtMs <= EDIT_MESSAGE_WINDOW_MS + 5000;
-    const withinSeenDeleteWindow =
-      isCurrentUser &&
-      !isDeleted &&
-      seenAtMs !== null &&
-      Date.now() - seenAtMs <= DELETE_EVERYONE_AFTER_SEEN_WINDOW_MS + 5000;
-    const hasAutoDeleteExpiry = Boolean(!isDeleted && message.expires_at);
+    const now = Date.now();
+    const editExpiryRemaining =
+      isCurrentUser && !isDeleted
+        ? createdAtMs + EDIT_MESSAGE_WINDOW_MS - now
+        : -1;
+    const seenDeleteExpiryRemaining =
+      isCurrentUser && !isDeleted && seenAtMs !== null
+        ? seenAtMs + DELETE_EVERYONE_AFTER_SEEN_WINDOW_MS - now
+        : -1;
+    const autoDeleteRemaining =
+      !isDeleted && message.expires_at
+        ? new Date(message.expires_at).getTime() - now
+        : Infinity;
 
-    if (
-      !withinEditWindow &&
-      !withinSeenDeleteWindow &&
-      !hasAutoDeleteExpiry &&
-      !showHoldMenu &&
-      !showDeleteConfirm
-    ) {
-      return;
+    const isMenuOpen = showHoldMenu || showDeleteConfirm;
+    const isFinalMinuteDisappearing =
+      autoDeleteRemaining > 0 && autoDeleteRemaining <= 60_000;
+
+    if (isMenuOpen || isFinalMinuteDisappearing) {
+      const intervalId = window.setInterval(() => {
+        setNowTick(Date.now());
+      }, 1000);
+      return () => window.clearInterval(intervalId);
     }
 
-    const expiresRemainingMs = message.expires_at
-      ? Math.max(0, new Date(message.expires_at).getTime() - Date.now())
-      : Infinity;
-    const intervalMs =
-      showHoldMenu || showDeleteConfirm || expiresRemainingMs <= 600_000 ? 1000 : 15000;
-    const timer = window.setInterval(() => {
-      setNowTick(Date.now());
-    }, intervalMs);
+    // Otherwise, schedule a single lightweight boundary timeout when edit/delete window or disappearing message expires
+    const upcomingBoundaries = [
+      editExpiryRemaining,
+      seenDeleteExpiryRemaining,
+      autoDeleteRemaining <= 600_000 ? autoDeleteRemaining : -1,
+    ].filter((ms) => ms > 0 && Number.isFinite(ms));
 
-    return () => window.clearInterval(timer);
+    if (upcomingBoundaries.length === 0) return;
+
+    const nextBoundaryMs = Math.min(...upcomingBoundaries) + 250;
+    const timeoutId = window.setTimeout(() => {
+      setNowTick(Date.now());
+    }, nextBoundaryMs);
+
+    return () => window.clearTimeout(timeoutId);
   }, [
     isCurrentUser,
     isDeleted,
@@ -784,6 +800,7 @@ function MessageBubbleComponent({
   const displayName =
     senderProfile?.display_name || message.sender_profile?.display_name || 'Encrypted User';
   const avatarUrl = senderProfile?.avatar_url || message.sender_profile?.avatar_url;
+  const isSenderAdmin = isAdminUserProfile(senderProfile || message.sender_profile);
 
   const formattedTimestamp = React.useMemo(
     () => formatTimestamp(message.created_at),
@@ -958,9 +975,11 @@ function MessageBubbleComponent({
             </button>
           ) : (
             <span className="font-semibold text-[12px] text-[#1D1B2B] dark:text-[#F4F3FA]">
-              {isCurrentUser ? 'You' : displayName}
+              {isCurrentUser ? `${displayName} (You)` : displayName}
             </span>
           )}
+
+          {isSenderAdmin && <AdminBadge size="xs" />}
 
           <span className="text-[#C7C3DA] dark:text-[#4F4B6B]" aria-hidden="true">
             •
@@ -1079,28 +1098,33 @@ function MessageBubbleComponent({
                   </button>
                 )}
 
-                {isCurrentUser && !isDeleted && message.message_type === 'text' && onStartEdit && (
-                  <button
-                    type="button"
-                    disabled={!canEditWithin5Min}
-                    onClick={() => {
-                      if (!canEditWithin5Min) return;
-                      setShowHoldMenu(false);
-                      onStartEdit(message.id);
-                    }}
-                    className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 font-medium text-[#1D1B2B] hover:bg-[#F3F0FF] disabled:opacity-45 dark:text-[#F4F3FA] dark:hover:bg-[#28253E] cursor-pointer"
-                  >
-                    <span className="flex items-center gap-2">
-                      <Pencil className="h-3.5 w-3.5 text-[#6D5CE7] dark:text-[#C5BAFF]" />
-                      <span>Edit Message</span>
-                    </span>
-                    <span className="font-mono text-[10px] text-[#7D7896] dark:text-[#A8A3C2]">
-                      {canEditWithin5Min
-                        ? `${formatRemainingWindow(editRemainingMs)} left`
-                        : '5m expired'}
-                    </span>
-                  </button>
-                )}
+                {(isCurrentUser || isAdminOverride) &&
+                  !isDeleted &&
+                  Boolean(message.content) &&
+                  onStartEdit && (
+                    <button
+                      type="button"
+                      disabled={!canEditWithin5Min}
+                      onClick={() => {
+                        if (!canEditWithin5Min) return;
+                        setShowHoldMenu(false);
+                        onStartEdit(message.id);
+                      }}
+                      className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 font-medium text-[#1D1B2B] hover:bg-[#F3F0FF] disabled:opacity-45 dark:text-[#F4F3FA] dark:hover:bg-[#28253E] cursor-pointer"
+                    >
+                      <span className="flex items-center gap-2">
+                        <Pencil className="h-3.5 w-3.5 text-[#6D5CE7] dark:text-[#C5BAFF]" />
+                        <span>Edit Message</span>
+                      </span>
+                      <span className="font-mono text-[10px] text-[#7D7896] dark:text-[#A8A3C2]">
+                        {isAdminOverride
+                          ? 'Admin Override'
+                          : canEditWithin5Min
+                          ? `${formatRemainingWindow(editRemainingMs)} left`
+                          : '5m expired'}
+                      </span>
+                    </button>
+                  )}
 
                 {!isDeleted && message.content && (
                   <button
@@ -1115,7 +1139,7 @@ function MessageBubbleComponent({
                   </button>
                 )}
 
-                {(onDeleteForMe || (isCurrentUser && onDelete)) && (
+                {(onDeleteForMe || ((isCurrentUser || isAdminOverride) && onDelete)) && (
                   <button
                     type="button"
                     onClick={() => {
@@ -1152,7 +1176,9 @@ function MessageBubbleComponent({
               </button>
             </div>
             <p className="text-[11px] text-[#7D7896] dark:text-[#A49FC0] mb-3 leading-relaxed">
-              {isCurrentUser
+              {isAdminOverride
+                ? "Super Admin Override • You can delete this message from everyone's view or just for yourself."
+                : isCurrentUser
                 ? seenAtMs
                   ? canDeleteForEveryone
                     ? `Seen by recipient • Delete From Everyone's available for ${formatRemainingWindow(
@@ -1164,7 +1190,7 @@ function MessageBubbleComponent({
             </p>
 
             <div className="flex flex-col gap-1.5">
-              {isCurrentUser && onDelete && !isDeleted && (
+              {(isCurrentUser || isAdminOverride) && onDelete && !isDeleted && (
                 <button
                   type="button"
                   onClick={() => void handleDeleteForEveryoneConfirmed()}
@@ -1179,10 +1205,15 @@ function MessageBubbleComponent({
                     )}
                     <span>Delete From Everyone&apos;s</span>
                   </span>
-                  {seenAtMs && canDeleteForEveryone && (
-                    <span className="font-mono text-[10px] opacity-90">
-                      {formatRemainingWindow(deleteEveryoneRemainingMs)}
-                    </span>
+                  {isAdminOverride ? (
+                    <span className="font-mono text-[10px] opacity-90">Admin</span>
+                  ) : (
+                    seenAtMs &&
+                    canDeleteForEveryone && (
+                      <span className="font-mono text-[10px] opacity-90">
+                        {formatRemainingWindow(deleteEveryoneRemainingMs)}
+                      </span>
+                    )
                   )}
                 </button>
               )}
@@ -1535,16 +1566,20 @@ function MessageBubbleComponent({
               </button>
             )}
 
-            {/* Edit Button (Own text messages within 5 minutes of sending) */}
-            {isCurrentUser &&
-              message.message_type === 'text' &&
+            {/* Edit Button (Own text messages within 5 minutes OR Super Admin override on any message) */}
+            {(isCurrentUser || isAdminOverride) &&
+              Boolean(message.content) &&
               onStartEdit &&
               canEditWithin5Min && (
                 <button
                   type="button"
                   onClick={() => onStartEdit(message.id)}
                   className="rounded-full p-1.5 text-[#7D7896] hover:bg-[#F3F0FF] hover:text-[#232133] dark:hover:bg-[#2C2845] dark:hover:text-white transition-[transform,background-color,color] duration-150 ease-out hover:scale-110 active:scale-90 cursor-pointer"
-                  title={`Edit message (${formatRemainingWindow(editRemainingMs)} left)`}
+                  title={
+                    isAdminOverride
+                      ? 'Edit message (Super Admin Override)'
+                      : `Edit message (${formatRemainingWindow(editRemainingMs)} left)`
+                  }
                   aria-label="Edit message"
                 >
                   <Pencil className="h-3.5 w-3.5" />
@@ -1567,7 +1602,7 @@ function MessageBubbleComponent({
             </button>
 
             {/* Delete Button (Opens Delete From Me / Delete From Everyone's options) */}
-            {(onDeleteForMe || (isCurrentUser && onDelete)) && (
+            {(onDeleteForMe || ((isCurrentUser || isAdminOverride) && onDelete)) && (
               <button
                 type="button"
                 onClick={() => {

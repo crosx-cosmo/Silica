@@ -30,6 +30,7 @@ import { formatTimestamp } from '@/lib/services/conversation-service';
 import type { UserProfile } from '@/types/database.types';
 import { useAuth } from '@/hooks/use-auth';
 import { cn } from '@/lib/utils';
+import { AdminBadge, isAdminUserProfile } from '@/components/ui/admin-badge';
 
 function highlightMatch(text: string, query: string): React.ReactNode {
   const trimmed = query.trim();
@@ -582,6 +583,9 @@ export const ConversationList = React.memo(function ConversationList({
                       >
                         {highlightMatch(displayName, searchQuery)}
                       </span>
+                      {!isGroup && isAdminUserProfile(chat.other_participant) && (
+                        <AdminBadge size="xs" showVerifiedIcon={false} />
+                      )}
                       {isGroup ? (
                         <span
                           className={cn(

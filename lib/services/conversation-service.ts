@@ -189,26 +189,41 @@ export async function createOrGetDirectConversation(
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-    }
 
-    // 3. Ensure current user's member document exists, and best-effort initialize recipient's member doc
-    await Promise.allSettled(
-      participantsPair.map((uid) =>
-        setDoc(
-          doc(db, 'conversations', conversationId, 'members', uid),
-          {
-            conversationId,
-            userId: uid,
-            participants: participantsPair,
-            role: 'member',
-            joinedAt: serverTimestamp(),
-            lastReadAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          },
-          { merge: true }
+      // 3. Initialize member docs on new conversation creation:
+      // Only the creator (currentUserId) has read the chat right now; targetUserId starts with lastReadAt: null
+      await Promise.allSettled(
+        participantsPair.map((uid) =>
+          setDoc(
+            doc(db, 'conversations', conversationId, 'members', uid),
+            {
+              conversationId,
+              userId: uid,
+              participants: participantsPair,
+              role: 'member',
+              joinedAt: serverTimestamp(),
+              lastReadAt: uid === currentUserId ? serverTimestamp() : null,
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          )
         )
-      )
-    );
+      );
+    } else {
+      // Conversation already exists: ONLY update currentUserId's member doc so we NEVER overwrite the recipient's lastReadAt!
+      await setDoc(
+        doc(db, 'conversations', conversationId, 'members', currentUserId),
+        {
+          conversationId,
+          userId: currentUserId,
+          participants: participantsPair,
+          role: 'member',
+          lastReadAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      ).catch(() => {});
+    }
 
     return { conversationId };
   } catch (err: unknown) {
@@ -281,7 +296,7 @@ export async function createGroupConversation(params: {
       updatedAt: serverTimestamp(),
     });
 
-    // 2. Initialize member docs for every participant
+    // 2. Initialize member docs for every participant (only creator has read at creation time)
     await Promise.all(
       participants.map((uid) =>
         setDoc(doc(db, 'conversations', conversationId, 'members', uid), {
@@ -290,7 +305,7 @@ export async function createGroupConversation(params: {
           participants,
           role: uid === currentUserId ? 'owner' : 'member',
           joinedAt: serverTimestamp(),
-          lastReadAt: serverTimestamp(),
+          lastReadAt: uid === currentUserId ? serverTimestamp() : null,
           updatedAt: serverTimestamp(),
         })
       )
@@ -460,7 +475,7 @@ export async function addGroupMembers(
       updatedAt: serverTimestamp(),
     });
 
-    // 2. Create /members docs for newly added users
+    // 2. Create /members docs for newly added users (lastReadAt: null until they actually open the group)
     await Promise.all(
       uniqueAdditions
         .filter((uid) => nextParticipants.includes(uid))
@@ -471,7 +486,7 @@ export async function addGroupMembers(
             participants: nextParticipants,
             role: 'member',
             joinedAt: serverTimestamp(),
-            lastReadAt: serverTimestamp(),
+            lastReadAt: null,
             updatedAt: serverTimestamp(),
           })
         )
@@ -667,10 +682,38 @@ async function buildConversationSummaries(
             (!Number.isNaN(lastMessageAtMs) && lastMessageAtMs > effectiveMyLastReadMs + 1000))
       );
 
+      const myReadReceiptsEnabled = getLocalReadReceiptsPreference(currentUserId);
+
       if (isGroup) {
-        const resolvedProfiles = (
-          await Promise.all(participants.map((uid) => resolvePartnerProfile(uid)))
-        ).filter((p): p is UserProfile => Boolean(p));
+        const otherMemberUids = participants.filter((uid) => uid !== currentUserId);
+        const [resolvedProfiles, otherGroupMemberSnaps] = await Promise.all([
+          Promise.all(participants.map((uid) => resolvePartnerProfile(uid))),
+          lastMessageSenderId === currentUserId && otherMemberUids.length > 0
+            ? Promise.all(
+                otherMemberUids.map((uid) =>
+                  getDoc(doc(db, 'conversations', id, 'members', uid)).catch(() => null)
+                )
+              )
+            : Promise.resolve([]),
+        ]);
+        const validProfiles = resolvedProfiles.filter((p): p is UserProfile => Boolean(p));
+
+        let isGroupOutgoingSeenByAnyMember = false;
+        if (lastMessageSenderId === currentUserId && myReadReceiptsEnabled && !Number.isNaN(lastMessageAtMs)) {
+          isGroupOutgoingSeenByAnyMember = otherGroupMemberSnaps.some((snap) => {
+            if (!snap || !snap.exists()) return false;
+            const mData = snap.data() as Record<string, unknown>;
+            if (!mData?.lastReadAt) return false;
+            const memberReadIso = tsToIso(mData.lastReadAt);
+            const memberReadMs = new Date(memberReadIso).getTime();
+            return !Number.isNaN(memberReadMs) && memberReadMs >= lastMessageAtMs;
+          });
+        }
+
+        const isGroupLastMessageRead =
+          lastMessageSenderId === currentUserId
+            ? isGroupOutgoingSeenByAnyMember
+            : !isUnread;
 
         const summary: ConversationSummary = {
           id,
@@ -683,7 +726,7 @@ async function buildConversationSummaries(
           direct_user_b: null,
           disappearing_timer_seconds: disappearingTimerSeconds,
           participants,
-          participant_profiles: resolvedProfiles,
+          participant_profiles: validProfiles,
           admin_ids: adminIds,
           created_at: createdAtIso,
           updated_at: updatedAtIso,
@@ -698,7 +741,7 @@ async function buildConversationSummaries(
                 content: lastMessageText,
                 sender_id: lastMessageSenderId,
                 created_at: formatTimestamp(lastMessageAtIso),
-                is_read: !isUnread,
+                is_read: isGroupLastMessageRead,
               }
             : null,
         };
@@ -720,8 +763,8 @@ async function buildConversationSummaries(
       const otherLastReadIso = otherMemberData?.lastReadAt
         ? tsToIso(otherMemberData.lastReadAt)
         : null;
+      const otherLastReadMs = otherLastReadIso ? new Date(otherLastReadIso).getTime() : 0;
 
-      const myReadReceiptsEnabled = getLocalReadReceiptsPreference(currentUserId);
       const partnerReadReceiptsEnabled = otherProfile?.read_receipts_enabled !== false;
 
       const isOutgoingReadByRecipient =
@@ -730,8 +773,9 @@ async function buildConversationSummaries(
               myReadReceiptsEnabled &&
                 partnerReadReceiptsEnabled &&
                 otherLastReadIso &&
-                new Date(otherLastReadIso).getTime() + 1000 >=
-                  new Date(lastMessageAtIso).getTime()
+                !Number.isNaN(otherLastReadMs) &&
+                !Number.isNaN(lastMessageAtMs) &&
+                otherLastReadMs >= lastMessageAtMs
             )
           : !isUnread;
 
@@ -888,15 +932,70 @@ export function subscribeUserConversations(
     where('participants', 'array-contains', currentUserId)
   );
 
-  return onSnapshot(
+  let latestRawDocs: Array<{ id: string; data: Record<string, unknown> }> = [];
+  const memberUnsubsByConv = new Map<string, Unsubscribe>();
+  let isActive = true;
+  let rebuildTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const scheduleRebuild = () => {
+    if (!isActive || latestRawDocs.length === 0) return;
+    if (rebuildTimer) clearTimeout(rebuildTimer);
+    rebuildTimer = setTimeout(async () => {
+      if (!isActive) return;
+      const summaries = await buildConversationSummaries(latestRawDocs, currentUserId);
+      if (isActive) {
+        onData(summaries);
+      }
+    }, 80);
+  };
+
+  const unsubConversations = onSnapshot(
     q,
     async (snapshot) => {
+      if (!isActive) return;
       const rawDocs = snapshot.docs.map((d) => ({
         id: d.id,
         data: d.data() as Record<string, unknown>,
       }));
+      latestRawDocs = rawDocs;
+
+      // Maintain real-time listeners on /members for conversations where currentUserId sent the last message
+      // so the Chat List read receipt updates the instant an offline recipient comes online and views the chat
+      const activeIds = new Set(rawDocs.map((d) => d.id));
+      for (const [convId, unsub] of memberUnsubsByConv.entries()) {
+        if (!activeIds.has(convId)) {
+          unsub();
+          memberUnsubsByConv.delete(convId);
+        }
+      }
+
+      rawDocs.slice(0, 25).forEach(({ id, data }) => {
+        const lastSenderId = String(data.lastMessageSenderId || '');
+        if (lastSenderId === currentUserId && !memberUnsubsByConv.has(id)) {
+          const membersQ = query(
+            collection(db, 'conversations', id, 'members'),
+            where('participants', 'array-contains', currentUserId)
+          );
+          let isInitialMemberSnap = true;
+          const unsubMem = onSnapshot(
+            membersQ,
+            () => {
+              if (isInitialMemberSnap) {
+                isInitialMemberSnap = false;
+                return;
+              }
+              scheduleRebuild();
+            },
+            () => {}
+          );
+          memberUnsubsByConv.set(id, unsubMem);
+        }
+      });
+
       const summaries = await buildConversationSummaries(rawDocs, currentUserId);
-      onData(summaries);
+      if (isActive) {
+        onData(summaries);
+      }
     },
     (error) => {
       try {
@@ -906,6 +1005,16 @@ export function subscribeUserConversations(
       }
     }
   );
+
+  return () => {
+    isActive = false;
+    if (rebuildTimer) clearTimeout(rebuildTimer);
+    unsubConversations();
+    for (const unsub of memberUnsubsByConv.values()) {
+      unsub();
+    }
+    memberUnsubsByConv.clear();
+  };
 }
 
 /**

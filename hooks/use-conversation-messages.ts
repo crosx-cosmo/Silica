@@ -235,6 +235,7 @@ export function useConversationMessages({
     }
 
     const activeConvId = conversationId;
+    let isEffectActive = true;
     const messagesPath = `conversations/${activeConvId}/messages`;
     const legacyReactionsPath = `conversations/${activeConvId}/reactions`;
     const membersPath = `conversations/${activeConvId}/members`;
@@ -259,6 +260,7 @@ export function useConversationMessages({
     const unsubMessages = onSnapshot(
       messagesQuery,
       (snapshot) => {
+        if (!isEffectActive) return;
         const parsed = snapshot.docs.map((docSnap) =>
           mapFirestoreMessageDoc(
             docSnap.id,
@@ -273,6 +275,7 @@ export function useConversationMessages({
         );
 
         const applyMessagesState = (resolvedMessages: ExtendedMessage[]) => {
+          if (!isEffectActive) return;
           setThreadState((prev) => ({
             conversationId: activeConvId,
             rawMessages: resolvedMessages,
@@ -292,6 +295,7 @@ export function useConversationMessages({
 
         if (needsAsyncDecryption) {
           void Promise.all(parsed.map((m) => decryptExtendedMessage(m))).then((decrypted) => {
+            if (!isEffectActive) return;
             applyMessagesState(decrypted);
           });
         } else {
@@ -302,6 +306,7 @@ export function useConversationMessages({
         const allAttachments = parsed.flatMap((m) => m.attachments || []);
         if (allAttachments.length > 0) {
           resolveAttachmentsSignedUrls(allAttachments).then((hydrated) => {
+            if (!isEffectActive) return;
             const updates: Record<string, string> = {};
             hydrated.forEach((att) => {
               if (att.signedUrl) {
@@ -338,6 +343,7 @@ export function useConversationMessages({
         }
       },
       (err) => {
+        if (!isEffectActive) return;
         let errorMessage = err.message;
         try {
           handleFirestoreError(err, OperationType.LIST, messagesPath);
@@ -361,6 +367,7 @@ export function useConversationMessages({
     const unsubLegacyReactions = onSnapshot(
       legacyReactionsQuery,
       (snapshot) => {
+        if (!isEffectActive) return;
         const nextLegacy: Record<string, Array<{ emoji: string; userId: string }>> = {};
         snapshot.docs.forEach((d) => {
           const data = d.data() as { messageId?: string; emoji?: string; userId?: string };
@@ -397,6 +404,7 @@ export function useConversationMessages({
     const unsubMembers = onSnapshot(
       membersQuery,
       (snapshot) => {
+        if (!isEffectActive) return;
         let latestOtherReadIso: string | null = null;
         let latestOtherReadMs = 0;
 
@@ -445,25 +453,34 @@ export function useConversationMessages({
           }
         });
 
-        if (latestOtherReadIso) {
-          setThreadState((prev) => {
-            if (
-              prev.conversationId === activeConvId &&
-              prev.otherLastReadAt === latestOtherReadIso
-            ) {
-              return prev;
-            }
-            return {
-              conversationId: activeConvId,
-              rawMessages: prev.conversationId === activeConvId ? prev.rawMessages : [],
-              nestedReactionsByMsg:
-                prev.conversationId === activeConvId ? prev.nestedReactionsByMsg : {},
-              legacyReactionsByMsg:
-                prev.conversationId === activeConvId ? prev.legacyReactionsByMsg : {},
-              otherLastReadAt: latestOtherReadIso,
-              error: prev.conversationId === activeConvId ? prev.error : null,
-            };
-          });
+        setThreadState((prev) => {
+          if (
+            prev.conversationId === activeConvId &&
+            prev.otherLastReadAt === latestOtherReadIso
+          ) {
+            return prev;
+          }
+          return {
+            conversationId: activeConvId,
+            rawMessages: prev.conversationId === activeConvId ? prev.rawMessages : [],
+            nestedReactionsByMsg:
+              prev.conversationId === activeConvId ? prev.nestedReactionsByMsg : {},
+            legacyReactionsByMsg:
+              prev.conversationId === activeConvId ? prev.legacyReactionsByMsg : {},
+            otherLastReadAt: latestOtherReadIso,
+            error: prev.conversationId === activeConvId ? prev.error : null,
+          };
+        });
+
+        if (latestOtherReadIso && typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('silica:recipient-read-update', {
+              detail: {
+                conversationId: activeConvId,
+                otherLastReadAt: latestOtherReadIso,
+              },
+            })
+          );
         }
 
         const scheduleExpiryCheck = (entries: Array<{ uid: string; typingMs: number }>) => {
@@ -544,6 +561,7 @@ export function useConversationMessages({
     }
 
     return () => {
+      isEffectActive = false;
       unsubMessages();
       unsubLegacyReactions();
       unsubMembers();
@@ -807,19 +825,28 @@ export function useConversationMessages({
 
     const sweepExpired = () => {
       const nowMs = Date.now();
-      setExpiryTick(nowMs);
+      let hasNewlyExpired = false;
 
       for (const msg of rawList) {
         if (!msg.expires_at || msg.id.startsWith('temp_')) continue;
-        if (purgedExpiredIdsRef.current.has(msg.id)) continue;
 
         const expiresMs = new Date(msg.expires_at).getTime();
+        if (!Number.isNaN(expiresMs) && nowMs >= expiresMs) {
+          hasNewlyExpired = true;
+        }
+
+        if (purgedExpiredIdsRef.current.has(msg.id)) continue;
+
         // Wait 2.5s after expiration before calling deleteDoc so Firestore server time is guaranteed >= expiresAt
         if (!Number.isNaN(expiresMs) && nowMs >= expiresMs + 2500) {
           purgedExpiredIdsRef.current.add(msg.id);
           const attachmentPaths = (msg.attachments || []).map((a) => a.storage_path);
           void purgeExpiredMessage(activeConvId, msg.id, attachmentPaths);
         }
+      }
+
+      if (hasNewlyExpired) {
+        setExpiryTick(nowMs);
       }
     };
 

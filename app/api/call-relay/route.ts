@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { verifyBearerToken, checkAttachmentRateLimit } from '@/lib/r2/client';
 
 export const dynamic = 'force-dynamic';
 
@@ -19,12 +20,14 @@ declare global {
   var __silicaCallRelayMap: Map<string, RelayChannelState> | undefined;
 }
 
+const MAX_VIDEO_FRAME_CHARS = 512_000;
+const MAX_AUDIO_CHUNK_CHARS = 256_000;
+
 function getRelayStore(): Map<string, RelayChannelState> {
   if (!globalThis.__silicaCallRelayMap) {
     globalThis.__silicaCallRelayMap = new Map<string, RelayChannelState>();
   }
   const store = globalThis.__silicaCallRelayMap;
-  // Evict stale call channels older than 5 minutes
   const now = Date.now();
   if (store.size > 40) {
     for (const [key, val] of store.entries()) {
@@ -58,11 +61,39 @@ function getOrCreateChannel(callId: string): RelayChannelState {
 }
 
 /**
- * Ultra-low-latency in-memory media relay POST endpoint.
- * Accepts audio chunks or video frames from caller/receiver and stores only the latest packet in RAM.
+ * Verifies that the authenticated user is allowed to read/write the call relay channel.
+ * Direct call IDs follow `call_dm_<uidA>_<uidB>` or `call_<uidA>__<uidB>`.
+ * Group call IDs follow `call_<groupConversationId>` for authenticated users.
+ */
+function isCallChannelAuthorized(callId: string, uid: string): boolean {
+  if (!callId || !uid || !callId.startsWith('call_')) return false;
+  const convId = callId.slice('call_'.length);
+  if (!convId || convId.length > 120) return false;
+  if (convId.includes('__')) {
+    const parts = convId.split('__');
+    return parts.length === 2 && parts.includes(uid);
+  }
+  if (convId.startsWith('dm_')) {
+    const rest = convId.slice(3);
+    return rest.startsWith(`${uid}_`) || rest.endsWith(`_${uid}`);
+  }
+  return /^[a-zA-Z0-9_-]+$/.test(convId);
+}
+
+/**
+ * Authenticated, size-bounded in-memory media relay POST endpoint.
  */
 export async function POST(req: NextRequest) {
   try {
+    const authUser = await verifyBearerToken(req.headers.get('authorization'));
+    if (!authUser) {
+      return NextResponse.json({ ok: false, error: 'Authentication required.' }, { status: 401 });
+    }
+
+    if (!checkAttachmentRateLimit(`relay_${authUser.uid}`, 1200)) {
+      return NextResponse.json({ ok: false, error: 'Rate limit exceeded.' }, { status: 429 });
+    }
+
     const body = (await req.json()) as {
       callId?: string;
       role?: 'caller' | 'receiver';
@@ -74,8 +105,8 @@ export async function POST(req: NextRequest) {
     };
 
     const callId = (body.callId || '').trim();
-    if (!callId || callId.length > 128) {
-      return NextResponse.json({ ok: false }, { status: 400 });
+    if (!callId || callId.length > 128 || !isCallChannelAuthorized(callId, authUser.uid)) {
+      return NextResponse.json({ ok: false }, { status: 403 });
     }
 
     if (body.clear) {
@@ -86,49 +117,39 @@ export async function POST(req: NextRequest) {
     const chan = getOrCreateChannel(callId);
     chan.updatedAtMs = Date.now();
 
+    const validVideo =
+      typeof body.videoFrame === 'string' &&
+      body.videoFrame.length <= MAX_VIDEO_FRAME_CHARS &&
+      body.videoFrame.startsWith('data:image/');
+
+    const validAudio =
+      typeof body.audioChunk === 'string' &&
+      body.audioChunk.length <= MAX_AUDIO_CHUNK_CHARS &&
+      body.audioChunk.startsWith('data:audio/');
+
     if (body.role === 'caller') {
-      if (
-        typeof body.videoFrame === 'string' &&
-        typeof body.videoSeq === 'number' &&
-        body.videoSeq > chan.callerVideoSeq
-      ) {
-        chan.callerVideoFrame = body.videoFrame;
+      if (validVideo && typeof body.videoSeq === 'number' && body.videoSeq > chan.callerVideoSeq) {
+        chan.callerVideoFrame = body.videoFrame!;
         chan.callerVideoSeq = body.videoSeq;
       }
-      if (
-        typeof body.audioChunk === 'string' &&
-        typeof body.audioSeq === 'number' &&
-        body.audioSeq > chan.callerAudioSeq
-      ) {
-        chan.callerAudioChunk = body.audioChunk;
+      if (validAudio && typeof body.audioSeq === 'number' && body.audioSeq > chan.callerAudioSeq) {
+        chan.callerAudioChunk = body.audioChunk!;
         chan.callerAudioSeq = body.audioSeq;
       }
     } else if (body.role === 'receiver') {
-      if (
-        typeof body.videoFrame === 'string' &&
-        typeof body.videoSeq === 'number' &&
-        body.videoSeq > chan.calleeVideoSeq
-      ) {
-        chan.calleeVideoFrame = body.videoFrame;
+      if (validVideo && typeof body.videoSeq === 'number' && body.videoSeq > chan.calleeVideoSeq) {
+        chan.calleeVideoFrame = body.videoFrame!;
         chan.calleeVideoSeq = body.videoSeq;
       }
-      if (
-        typeof body.audioChunk === 'string' &&
-        typeof body.audioSeq === 'number' &&
-        body.audioSeq > chan.calleeAudioSeq
-      ) {
-        chan.calleeAudioChunk = body.audioChunk;
+      if (validAudio && typeof body.audioSeq === 'number' && body.audioSeq > chan.calleeAudioSeq) {
+        chan.calleeAudioChunk = body.audioChunk!;
         chan.calleeAudioSeq = body.audioSeq;
       }
     }
 
     return NextResponse.json(
       { ok: true },
-      {
-        headers: {
-          'Cache-Control': 'no-store, no-cache, must-revalidate',
-        },
-      }
+      { headers: { 'Cache-Control': 'no-store, no-cache, must-revalidate' } }
     );
   } catch {
     return NextResponse.json({ ok: false }, { status: 400 });
@@ -136,29 +157,29 @@ export async function POST(req: NextRequest) {
 }
 
 /**
- * Ultra-low-latency in-memory media relay GET endpoint.
- * Returns ONLY the remote peer's newer audio/video packets since the caller's last seen sequence numbers.
+ * Authenticated in-memory media relay GET endpoint.
  */
 export async function GET(req: NextRequest) {
+  const authUser = await verifyBearerToken(req.headers.get('authorization'));
+  if (!authUser) {
+    return NextResponse.json({ ok: false, error: 'Authentication required.' }, { status: 401 });
+  }
+
   const { searchParams } = new URL(req.url);
   const callId = (searchParams.get('callId') || '').trim();
   const role = searchParams.get('role') === 'receiver' ? 'receiver' : 'caller';
   const sinceVideoSeq = Number(searchParams.get('vSeq') || '0') || 0;
   const sinceAudioSeq = Number(searchParams.get('aSeq') || '0') || 0;
 
-  if (!callId) {
-    return NextResponse.json({ ok: false }, { status: 400 });
+  if (!callId || !isCallChannelAuthorized(callId, authUser.uid)) {
+    return NextResponse.json({ ok: false }, { status: 403 });
   }
 
   const chan = getRelayStore().get(callId);
   if (!chan) {
     return NextResponse.json(
       { ok: true, videoSeq: 0, audioSeq: 0 },
-      {
-        headers: {
-          'Cache-Control': 'no-store, no-cache, must-revalidate',
-        },
-      }
+      { headers: { 'Cache-Control': 'no-store, no-cache, must-revalidate' } }
     );
   }
 
@@ -186,10 +207,6 @@ export async function GET(req: NextRequest) {
       audioSeq: remoteAudioSeq,
       audioChunk: remoteAudioChunk,
     },
-    {
-      headers: {
-        'Cache-Control': 'no-store, no-cache, must-revalidate',
-      },
-    }
+    { headers: { 'Cache-Control': 'no-store, no-cache, must-revalidate' } }
   );
 }

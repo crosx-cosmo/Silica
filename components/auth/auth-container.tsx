@@ -22,6 +22,7 @@ import {
   Sparkles,
   Fingerprint,
   KeyRound,
+  Shield,
 } from 'lucide-react';
 import { motion } from 'motion/react';
 import {
@@ -32,7 +33,17 @@ import {
 
 type AuthMode = 'login' | 'signup' | 'forgot';
 
-export function AuthContainer() {
+export interface AuthContainerProps {
+  initialMode?: AuthMode;
+  onBackToLanding?: () => void;
+  onOpenAdminPanel?: () => void;
+}
+
+export function AuthContainer({
+  initialMode = 'login',
+  onBackToLanding,
+  onOpenAdminPanel,
+}: AuthContainerProps = {}) {
   const {
     user,
     needsEmailVerification,
@@ -46,7 +57,7 @@ export function AuthContainer() {
     isLoading,
   } = useAuth();
 
-  const [mode, setMode] = useState<AuthMode>('login');
+  const [mode, setMode] = useState<AuthMode>(initialMode);
   const [displayName, setDisplayName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -238,6 +249,20 @@ export function AuthContainer() {
 
   return (
     <div className="relative flex min-h-dvh w-full max-w-[100vw] overflow-x-hidden flex-col items-center justify-center p-4 sm:p-6 bg-[#ECEEFF] dark:bg-[#0C0C14] reading:bg-[#EFE7D6] transition-colors">
+      {/* Top-left Back to Landing Page button */}
+      {onBackToLanding && !needsEmailVerification && (
+        <div className="fixed left-4 top-4 z-20 sm:left-6 sm:top-6">
+          <button
+            type="button"
+            onClick={onBackToLanding}
+            className="inline-flex items-center gap-2 rounded-xl border border-black/10 bg-white/85 px-3.5 py-2 text-xs font-bold text-[#1D1B2B] shadow-xs backdrop-blur-md transition-all hover:-translate-x-0.5 hover:bg-white dark:border-white/15 dark:bg-[#171625]/85 dark:text-white dark:hover:bg-[#1E1C30]"
+          >
+            <ArrowLeft className="h-3.5 w-3.5 text-[#FF6B35]" />
+            <span>silica.crosx.in</span>
+          </button>
+        </div>
+      )}
+
       {/* Top-right Luxury Segmented Theme Toggle */}
       <div className="fixed right-4 top-4 z-20 sm:right-6 sm:top-6">
         <ThemeToggle variant="pill" showLabels />
@@ -683,6 +708,19 @@ export function AuthContainer() {
                       </>
                     )}
                   </Button>
+
+                  {mode === 'login' && onOpenAdminPanel && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={onOpenAdminPanel}
+                      disabled={busy}
+                      className="w-full h-10 rounded-xl border-[#E8C5B0] bg-gradient-to-r from-[#FFF7F2] to-[#FFEDE2] text-[#2A170C] hover:brightness-98 dark:border-[#5A3721] dark:from-[#1E130C] dark:to-[#2B1A10] dark:text-white dark:hover:brightness-110 font-bold text-xs gap-2 cursor-pointer"
+                    >
+                      <Shield className="h-4 w-4 text-[#E85D04] dark:text-[#FF7A2F]" />
+                      <span>Admin Panel</span>
+                    </Button>
+                  )}
                 </div>
               </>
             )}

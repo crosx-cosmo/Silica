@@ -48,14 +48,38 @@ export function ClientSecurityGuard() {
       }
     };
 
+    const handleChunkError = (event: ErrorEvent) => {
+      const msg = String(event?.message || '');
+      const filename = String(event?.filename || '');
+      if (
+        msg.includes("Unexpected token '<'") ||
+        msg.includes('ChunkLoadError') ||
+        (filename.includes('/_next/static/') && msg.includes('SyntaxError'))
+      ) {
+        event.preventDefault();
+        try {
+          const reloadKey = 'silica_chunk_recovery_ts';
+          const lastReload = Number(sessionStorage.getItem(reloadKey) || '0');
+          if (Date.now() - lastReload > 10000) {
+            sessionStorage.setItem(reloadKey, String(Date.now()));
+            window.location.reload();
+          }
+        } catch {
+          // Ignore storage access errors
+        }
+      }
+    };
+
     window.addEventListener('keydown', handleKeyDown, { capture: true });
     window.addEventListener('contextmenu', handleContextMenu);
     window.addEventListener('dragstart', handleDragStart);
+    window.addEventListener('error', handleChunkError, true);
 
     return () => {
       window.removeEventListener('keydown', handleKeyDown, { capture: true });
       window.removeEventListener('contextmenu', handleContextMenu);
       window.removeEventListener('dragstart', handleDragStart);
+      window.removeEventListener('error', handleChunkError, true);
     };
   }, []);
 

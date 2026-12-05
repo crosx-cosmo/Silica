@@ -8,6 +8,8 @@ import {
   validateServerUploadFile,
   sanitizeHeaderFileName,
   checkAttachmentRateLimit,
+  inferServerMimeType,
+  saveLocalFallbackAttachment,
 } from '@/lib/r2/client';
 
 const SIGNED_URL_TTL_SECONDS = 900; // 15 minutes
@@ -30,16 +32,6 @@ export async function POST(req: NextRequest) {
     }
 
     const r2 = getR2Client();
-    if (!r2) {
-      return NextResponse.json(
-        {
-          error:
-            'Cloudflare R2 storage is not configured on the server. Add R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, and R2_BUCKET_NAME.',
-          r2Configured: false,
-        },
-        { status: 503 }
-      );
-    }
 
     const formData = await req.formData();
     const file = formData.get('file');
@@ -90,41 +82,64 @@ export async function POST(req: NextRequest) {
     const arrayBuffer = await file.arrayBuffer();
     const buffer = Buffer.from(arrayBuffer);
     const headerBytes = new Uint8Array(arrayBuffer.slice(0, 16));
-    const normalizedMime = (file.type || 'application/octet-stream')
-      .split(';')[0]
-      .trim()
-      .toLowerCase();
+    const normalizedMime = inferServerMimeType(file.name, file.type);
 
     const fileCheck = validateServerUploadFile(
       normalizedMime,
       buffer.byteLength,
-      headerBytes
+      headerBytes,
+      file.name
     );
     if (!fileCheck.valid) {
       return NextResponse.json({ error: fileCheck.error }, { status: 400 });
     }
 
-    await r2.client.send(
-      new PutObjectCommand({
-        Bucket: r2.bucketName,
-        Key: storagePath,
-        Body: buffer,
-        ContentType: normalizedMime,
-        ContentDisposition: `inline; filename="${safeFileName}"`,
-        Metadata: {
-          uploadedBy: authUser.uid,
-          originalName: safeFileName,
-        },
-      })
-    );
+    if (r2) {
+      try {
+        await r2.client.send(
+          new PutObjectCommand({
+            Bucket: r2.bucketName,
+            Key: storagePath,
+            Body: buffer,
+            ContentType: normalizedMime,
+            ContentDisposition: `inline; filename="${safeFileName}"`,
+            Metadata: {
+              uploadedBy: authUser.uid,
+              originalName: safeFileName,
+            },
+          })
+        );
 
-    const getCommand = new GetObjectCommand({
-      Bucket: r2.bucketName,
-      Key: storagePath,
-    });
-    const signedUrl = await getSignedUrl(r2.client, getCommand, {
-      expiresIn: SIGNED_URL_TTL_SECONDS,
-    });
+        const getCommand = new GetObjectCommand({
+          Bucket: r2.bucketName,
+          Key: storagePath,
+        });
+        const signedUrl = await getSignedUrl(r2.client, getCommand, {
+          expiresIn: SIGNED_URL_TTL_SECONDS,
+        });
+
+        return NextResponse.json(
+          {
+            storagePath,
+            fileName: file.name || safeFileName,
+            mimeType: normalizedMime,
+            fileSize: buffer.byteLength,
+            signedUrl,
+            expiresIn: SIGNED_URL_TTL_SECONDS,
+          },
+          {
+            headers: {
+              'X-Content-Type-Options': 'nosniff',
+              'Cache-Control': 'private, no-store',
+            },
+          }
+        );
+      } catch {
+        // Fall through to local fallback storage if R2 bucket is unreachable
+      }
+    }
+
+    await saveLocalFallbackAttachment(storagePath, buffer, normalizedMime);
 
     return NextResponse.json(
       {
@@ -132,8 +147,10 @@ export async function POST(req: NextRequest) {
         fileName: file.name || safeFileName,
         mimeType: normalizedMime,
         fileSize: buffer.byteLength,
-        signedUrl,
+        signedUrl: null,
         expiresIn: SIGNED_URL_TTL_SECONDS,
+        r2Configured: false,
+        storedLocally: true,
       },
       {
         headers: {
@@ -143,7 +160,8 @@ export async function POST(req: NextRequest) {
       }
     );
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Failed to upload file to R2.';
+    const message = err instanceof Error ? err.message : 'Failed to upload file.';
     return NextResponse.json({ error: message }, { status: 500 });
   }
 }
+

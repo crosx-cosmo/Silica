@@ -9,8 +9,17 @@ import {
   normalizeDisappearingTimerSeconds,
 } from '@/lib/services/conversation-service';
 import { fetchDiscoverableUsers } from '@/lib/services/user-service';
-import type { ConversationSummary, ExtendedMessage } from '@/types/chat.types';
+import type {
+  ConversationSummary,
+  ExtendedMessage,
+  MessageAttachment,
+} from '@/types/chat.types';
 import type { DisappearingTimerSeconds, UserProfile } from '@/types/database.types';
+import {
+  downloadAttachmentFile,
+  formatFileSize,
+  inferClientMimeType,
+} from '@/lib/services/attachment-service';
 import {
   Shield,
   Link2,
@@ -49,6 +58,7 @@ import {
   setConversationPassphrase,
   type ConversationSafetyFingerprint,
 } from '@/lib/crypto/e2ee-service';
+import { AdminBadge, isAdminUserProfile } from '@/components/ui/admin-badge';
 
 interface ConversationDetailsPanelProps {
   conversation: ConversationSummary | null;
@@ -100,6 +110,10 @@ export function ConversationDetailsPanel({
   const [isBioExpanded, setIsBioExpanded] = React.useState(false);
   const [copiedHandle, setCopiedHandle] = React.useState(false);
   const [isUpdatingTimer, setIsUpdatingTimer] = React.useState(false);
+  const [activeVaultTab, setActiveVaultTab] = React.useState<
+    'media' | 'files' | 'voice' | null
+  >(null);
+  const [downloadingVaultId, setDownloadingVaultId] = React.useState<string | null>(null);
 
   // Group management states
   const [isEditingGroup, setIsEditingGroup] = React.useState(false);
@@ -227,31 +241,52 @@ export function ConversationDetailsPanel({
         : 'Select any encrypted thread to inspect verified participant identity, handle links, and live shared media statistics.');
 
   const mediaStats = React.useMemo(() => {
-    let images = 0;
-    let files = 0;
-    let voice = 0;
+    const mediaList: MessageAttachment[] = [];
+    const fileList: MessageAttachment[] = [];
+    const voiceList: MessageAttachment[] = [];
 
     for (const msg of messages) {
       if (msg.deleted_at || !msg.attachments) continue;
       for (const att of msg.attachments) {
-        const mime = att.mime_type?.toLowerCase() || '';
+        const mime = inferClientMimeType(att.file_name, att.mime_type);
         if (mime.startsWith('image/') || mime.startsWith('video/')) {
-          images += 1;
+          mediaList.push(att);
         } else if (mime.startsWith('audio/')) {
-          voice += 1;
+          voiceList.push(att);
         } else {
-          files += 1;
+          fileList.push(att);
         }
       }
     }
 
     return {
-      images,
-      files,
-      voice,
+      images: mediaList.length,
+      files: fileList.length,
+      voice: voiceList.length,
+      mediaList: mediaList.slice().reverse(),
+      fileList: fileList.slice().reverse(),
+      voiceList: voiceList.slice().reverse(),
       totalMessages: messages.filter((m) => !m.deleted_at && m.message_type !== 'system').length,
     };
   }, [messages]);
+
+  const handleVaultDownload = async (att: MessageAttachment) => {
+    try {
+      setDownloadingVaultId(att.id);
+      const res = await downloadAttachmentFile(
+        att.storage_path,
+        att.file_name,
+        att.signedUrl || null
+      );
+      if (!res.success && res.error) {
+        toast.error(res.error);
+      }
+    } catch {
+      toast.error('Unable to download attachment');
+    } finally {
+      setDownloadingVaultId(null);
+    }
+  };
 
   const handleCopyHandle = async () => {
     const textToCopy = `@${username}`;
@@ -475,10 +510,13 @@ export function ConversationDetailsPanel({
             </form>
           ) : (
             <>
-              <div className="flex items-center justify-center gap-1.5 max-w-full">
+              <div className="flex flex-wrap items-center justify-center gap-1.5 max-w-full">
                 <h3 className="text-[15px] font-semibold tracking-tight text-white truncate">
                   {displayName}
                 </h3>
+                {!isGroup && isAdminUserProfile(otherUser) && (
+                  <AdminBadge size="xs" />
+                )}
                 {isGroup && isAdmin && onUpdateGroup ? (
                   <button
                     type="button"
@@ -691,9 +729,12 @@ export function ConversationDetailsPanel({
                         showStatus
                       />
                       <div className="min-w-0">
-                        <p className="text-[11.5px] font-semibold text-white truncate">
-                          {isSelf ? `${member.display_name} (You)` : member.display_name}
-                        </p>
+                        <div className="flex items-center gap-1.5">
+                          <p className="text-[11.5px] font-semibold text-white truncate">
+                            {isSelf ? `${member.display_name} (You)` : member.display_name}
+                          </p>
+                          {isAdminUserProfile(member) && <AdminBadge size="xs" />}
+                        </div>
                         <p className="text-[10px] text-[#9D98B5] truncate">
                           @{member.username}
                         </p>
@@ -701,10 +742,10 @@ export function ConversationDetailsPanel({
                     </button>
 
                     <div className="flex items-center gap-1 shrink-0">
-                      {memberIsAdmin && (
+                      {memberIsAdmin && !isAdminUserProfile(member) && (
                         <span className="inline-flex items-center gap-0.5 rounded-full bg-[#7A68F0]/25 px-1.5 py-0.5 text-[9.5px] font-semibold text-[#D5CEFF]">
                           <Crown className="h-2.5 w-2.5" />
-                          <span>Admin</span>
+                          <span>Group Host</span>
                         </span>
                       )}
                       {isAdmin && !isSelf && onRemoveGroupMember && (
@@ -977,32 +1018,129 @@ export function ConversationDetailsPanel({
           </p>
         </div>
 
-        {/* Middle Live Metrics */}
-        <div className="relative z-10 my-4 grid grid-cols-3 gap-2">
-          <div className="rounded-xl bg-white/6 border border-white/8 p-2.5 text-center backdrop-blur-xs">
+        {/* Middle Live Interactive Vault Metrics (Click to Browse Shared Media, Files & Voice) */}
+        <div className="relative z-10 my-3.5 grid grid-cols-3 gap-2">
+          <button
+            type="button"
+            onClick={() =>
+              setActiveVaultTab((prev) => (prev === 'media' ? null : 'media'))
+            }
+            className={`rounded-xl border p-2.5 text-center backdrop-blur-xs transition-all cursor-pointer ${
+              activeVaultTab === 'media'
+                ? 'bg-[#D9F99D]/20 border-[#D9F99D]/60 ring-1 ring-[#D9F99D]/40'
+                : 'bg-white/6 border-white/8 hover:bg-white/12'
+            }`}
+            title="View shared photos & videos"
+          >
             <ImageIcon className="mx-auto h-3.5 w-3.5 text-[#D9F99D] mb-1" />
             <div className="text-sm font-bold font-mono tabular-nums text-white">
               {mediaStats.images}
             </div>
             <div className="text-[10px] text-[#A29EB8]">Media</div>
-          </div>
+          </button>
 
-          <div className="rounded-xl bg-white/6 border border-white/8 p-2.5 text-center backdrop-blur-xs">
+          <button
+            type="button"
+            onClick={() =>
+              setActiveVaultTab((prev) => (prev === 'files' ? null : 'files'))
+            }
+            className={`rounded-xl border p-2.5 text-center backdrop-blur-xs transition-all cursor-pointer ${
+              activeVaultTab === 'files'
+                ? 'bg-[#B4A7FF]/20 border-[#B4A7FF]/60 ring-1 ring-[#B4A7FF]/40'
+                : 'bg-white/6 border-white/8 hover:bg-white/12'
+            }`}
+            title="View shared documents & files"
+          >
             <FileText className="mx-auto h-3.5 w-3.5 text-[#B4A7FF] mb-1" />
             <div className="text-sm font-bold font-mono tabular-nums text-white">
               {mediaStats.files}
             </div>
             <div className="text-[10px] text-[#A29EB8]">Files</div>
-          </div>
+          </button>
 
-          <div className="rounded-xl bg-white/6 border border-white/8 p-2.5 text-center backdrop-blur-xs">
+          <button
+            type="button"
+            onClick={() =>
+              setActiveVaultTab((prev) => (prev === 'voice' ? null : 'voice'))
+            }
+            className={`rounded-xl border p-2.5 text-center backdrop-blur-xs transition-all cursor-pointer ${
+              activeVaultTab === 'voice'
+                ? 'bg-[#93C5FD]/20 border-[#93C5FD]/60 ring-1 ring-[#93C5FD]/40'
+                : 'bg-white/6 border-white/8 hover:bg-white/12'
+            }`}
+            title="View shared voice & audio clips"
+          >
             <Mic className="mx-auto h-3.5 w-3.5 text-[#93C5FD] mb-1" />
             <div className="text-sm font-bold font-mono tabular-nums text-white">
               {mediaStats.voice}
             </div>
             <div className="text-[10px] text-[#A29EB8]">Voice</div>
-          </div>
+          </button>
         </div>
+
+        {/* Expandable Vault Attachment List */}
+        {activeVaultTab && (
+          <div className="relative z-10 mb-3.5 rounded-xl border border-white/12 bg-black/45 p-2.5 backdrop-blur-md">
+            <div className="mb-2 flex items-center justify-between text-[11px] font-semibold text-white">
+              <span className="capitalize">
+                Shared {activeVaultTab === 'media' ? 'Photos & Videos' : activeVaultTab}
+              </span>
+              <button
+                type="button"
+                onClick={() => setActiveVaultTab(null)}
+                className="rounded-md p-0.5 text-[#A29EB8] hover:bg-white/10 hover:text-white cursor-pointer"
+                aria-label="Close vault drawer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            {(() => {
+              const activeItems =
+                activeVaultTab === 'media'
+                  ? mediaStats.mediaList
+                  : activeVaultTab === 'files'
+                  ? mediaStats.fileList
+                  : mediaStats.voiceList;
+
+              if (activeItems.length === 0) {
+                return (
+                  <p className="py-3 text-center text-[11px] text-[#9A96B0]">
+                    No shared {activeVaultTab} in this conversation yet.
+                  </p>
+                );
+              }
+
+              return (
+                <div className="max-h-40 space-y-1.5 overflow-y-auto pr-0.5">
+                  {activeItems.map((att) => (
+                    <button
+                      key={att.id}
+                      type="button"
+                      onClick={() => void handleVaultDownload(att)}
+                      disabled={downloadingVaultId === att.id}
+                      className="flex w-full items-center justify-between gap-2 rounded-lg border border-white/8 bg-white/6 px-2.5 py-1.5 text-left text-xs text-white hover:bg-white/14 transition-colors cursor-pointer"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-[11px] font-medium text-white">
+                          {att.file_name}
+                        </p>
+                        <p className="font-mono text-[10px] text-[#A29EB8]">
+                          {formatFileSize(att.file_size)}
+                        </p>
+                      </div>
+                      {downloadingVaultId === att.id ? (
+                        <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#D9F99D]" />
+                      ) : (
+                        <Download className="h-3.5 w-3.5 shrink-0 text-[#D9F99D]" />
+                      )}
+                    </button>
+                  ))}
+                </div>
+              );
+            })()}
+          </div>
+        )}
 
         {/* Bottom Real Action Buttons */}
         <div className="relative z-10 flex flex-col gap-[0.5rem]">

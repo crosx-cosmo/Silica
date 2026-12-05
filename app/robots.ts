@@ -9,12 +9,20 @@ export default function robots(): MetadataRoute.Robots {
     rules: [
       {
         userAgent: '*',
-        allow: '/',
+        allow: ['/', '/assets/'],
         disallow: ['/api/', '/_next/'],
       },
       {
-        userAgent: ['Googlebot', 'Bingbot', 'DuckDuckBot', 'Applebot'],
-        allow: '/',
+        userAgent: [
+          'Googlebot',
+          'Googlebot-Image',
+          'Bingbot',
+          'DuckDuckBot',
+          'Applebot',
+          'Twitterbot',
+          'facebookexternalhit',
+        ],
+        allow: ['/', '/assets/'],
         disallow: ['/api/'],
       },
     ],

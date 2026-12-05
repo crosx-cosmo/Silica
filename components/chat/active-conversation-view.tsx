@@ -21,18 +21,31 @@ import {
   formatDisappearingTimerLabel,
   normalizeDisappearingTimerSeconds,
 } from '@/lib/services/conversation-service';
+import dynamic from 'next/dynamic';
 import {
   CHAT_THEME_PRESETS,
   useConversationChatTheme,
 } from '@/lib/services/chat-theme-service';
-import { ChatThemePickerModal } from '@/components/chat/chat-theme-picker-modal';
-import { ChatExportModal } from '@/components/chat/chat-export-modal';
-import { ForwardMessageDialog } from '@/components/chat/forward-message-dialog';
-import {
-  OnlineCallModal,
-  type OnlineCallMode,
-} from '@/components/chat/call/online-call-modal';
+import type { OnlineCallMode } from '@/components/chat/call/online-call-modal';
 import { ContactProfileModal } from '@/components/profile/contact-profile-modal';
+import { AdminBadge, isAdminUserProfile } from '@/components/ui/admin-badge';
+
+const ChatThemePickerModal = dynamic(
+  () => import('@/components/chat/chat-theme-picker-modal').then((m) => m.ChatThemePickerModal),
+  { ssr: false }
+);
+const ChatExportModal = dynamic(
+  () => import('@/components/chat/chat-export-modal').then((m) => m.ChatExportModal),
+  { ssr: false }
+);
+const ForwardMessageDialog = dynamic(
+  () => import('@/components/chat/forward-message-dialog').then((m) => m.ForwardMessageDialog),
+  { ssr: false }
+);
+const OnlineCallModal = dynamic(
+  () => import('@/components/chat/call/online-call-modal').then((m) => m.OnlineCallModal),
+  { ssr: false }
+);
 import { unlockCallAudioOutput } from '@/lib/services/call-service';
 import type { ConversationSummary, ExtendedMessage } from '@/types/chat.types';
 import type { DisappearingTimerSeconds, UserProfile } from '@/types/database.types';
@@ -120,7 +133,7 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
   onRemoveGroupMember,
   onLeaveGroup,
 }: ActiveConversationViewProps) {
-  const { user, profile } = useAuth();
+  const { user, profile, isAdmin, isImpersonating } = useAuth();
   const currentUserId = user?.id || null;
   const isGroup = conversation.type === 'group';
   const otherUser = conversation.other_participant;
@@ -482,9 +495,22 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
     }
   };
 
+  const hasInitialScrolledForConvRef = React.useRef<string | null>(null);
+  const prevMessagesCountForConvRef = React.useRef<{ convId: string; count: number }>({
+    convId: '',
+    count: 0,
+  });
+
   const scrollToBottom = React.useCallback((behavior: ScrollBehavior = 'smooth') => {
+    const container = scrollContainerRef.current;
+    if (behavior === 'instant' && container) {
+      container.scrollTop = container.scrollHeight;
+      return;
+    }
     if (bottomAnchorRef.current) {
       bottomAnchorRef.current.scrollIntoView({ behavior });
+    } else if (container) {
+      container.scrollTop = container.scrollHeight;
     }
   }, []);
 
@@ -572,11 +598,48 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
     }
   };
 
-  React.useEffect(() => {
-    if (!isLoading && (messages.length > 0 || isOtherTyping)) {
-      if (!isUserScrolledUpRef.current && !isSearchOpen) {
-        scrollToBottom('smooth');
+  // Synchronously position at the LAST message before browser first paint whenever a conversation opens
+  // so the user never sees the 1st message at the top or a 1ms flash of a previous chat
+  React.useLayoutEffect(() => {
+    const container = scrollContainerRef.current;
+    if (!container) return;
+
+    if (hasInitialScrolledForConvRef.current !== conversation.id) {
+      isUserScrolledUpRef.current = false;
+      setShowScrollBottom(false);
+      container.scrollTop = container.scrollHeight;
+
+      if (!isLoading) {
+        hasInitialScrolledForConvRef.current = conversation.id;
+        prevMessagesCountForConvRef.current = {
+          convId: conversation.id,
+          count: messages.length,
+        };
+        const raf1 = window.requestAnimationFrame(() => {
+          if (scrollContainerRef.current) {
+            scrollContainerRef.current.scrollTop = scrollContainerRef.current.scrollHeight;
+          }
+        });
+        return () => window.cancelAnimationFrame(raf1);
       }
+    }
+  }, [conversation.id, isLoading, messages.length]);
+
+  // Smoothly scroll to bottom when NEW messages arrive or typing starts in an already-open conversation
+  React.useEffect(() => {
+    if (isLoading || hasInitialScrolledForConvRef.current !== conversation.id) return;
+
+    const prevCount =
+      prevMessagesCountForConvRef.current.convId === conversation.id
+        ? prevMessagesCountForConvRef.current.count
+        : 0;
+    prevMessagesCountForConvRef.current = {
+      convId: conversation.id,
+      count: messages.length,
+    };
+
+    if ((messages.length > prevCount || isOtherTyping) && !isUserScrolledUpRef.current && !isSearchOpen) {
+      scrollToBottom('smooth');
     }
   }, [conversation.id, isLoading, messages.length, isOtherTyping, isSearchOpen, scrollToBottom]);
 
@@ -662,10 +725,8 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
     [toggleReaction]
   );
 
-  const [windowStartIdx, setWindowStartIdx] = React.useState(0);
-
   const feedRenderItems = React.useMemo(() => {
-    const fullItems = messages.map((msg, index) => {
+    return messages.map((msg, index) => {
       const isCurrentUser = msg.sender_id === currentUserId;
       const prevMsg = messages[index - 1];
       const showDate =
@@ -687,11 +748,6 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
         otherParticipantName: resolvedSenderProfile?.display_name || displayName,
       };
     });
-    if (fullItems.length <= 80 || isSearchOpen) {
-      return fullItems;
-    }
-    const safeStart = Math.max(0, Math.min(windowStartIdx, fullItems.length - 60));
-    return fullItems.slice(safeStart);
   }, [
     messages,
     currentUserId,
@@ -699,8 +755,6 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
     profile,
     otherUser,
     displayName,
-    isSearchOpen,
-    windowStartIdx,
   ]);
 
   const handleQuickPrompt = async (text: string) => {
@@ -717,8 +771,12 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
 
   return (
     <div className="relative flex h-full w-full gap-3 overflow-hidden">
-      {/* Column 3: Active Chat Card */}
-      <div
+      {/* Column 3: Active Chat Card (Smooth Framer Motion entrance keyed by conversation.id) */}
+      <motion.div
+        key={conversation.id}
+        initial={{ opacity: 0, y: 8, scale: 0.992 }}
+        animate={{ opacity: 1, y: 0, scale: 1 }}
+        transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
         onDragEnter={handleDragEnter}
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
@@ -781,7 +839,6 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
                   fallbackText={displayName}
                   size="md"
                   status={!isGroup ? status : null}
-                  layoutId={!isGroup && otherUser?.id ? `avatar-${otherUser.id}` : undefined}
                 />
               )}
             </button>
@@ -806,6 +863,9 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
                 <h2 className="text-[0.90625rem] font-bold tracking-tight text-[#1D1B2B] group-hover/hdr:text-[#6D5CE7] dark:text-white dark:group-hover/hdr:text-[#D9F99D] truncate transition-colors">
                   {displayName}
                 </h2>
+                {!isGroup && isAdminUserProfile(otherUser) && (
+                  <AdminBadge size="xs" />
+                )}
                 {conversation.is_pinned && (
                   <Pin className="h-[0.75rem] w-[0.75rem] shrink-0 text-[#6B5CE7] dark:text-[#C5BAFF]" />
                 )}
@@ -1565,6 +1625,7 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
                           activeSearchMatchId && activeSearchMatchId === msg.id
                         )}
                         showAvatar={true}
+                        isAdminOverride={Boolean(isAdmin || isImpersonating)}
                       />
                     </React.Fragment>
                   );
@@ -1746,7 +1807,7 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
             }
           />
         )}
-      </div>
+      </motion.div>
 
       {/* Column 4: Desktop Right Info & Shared Vault Panel */}
       {showDetailsPanel && (

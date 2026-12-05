@@ -21,6 +21,7 @@ import { SilicaLogo } from '@/components/ui/silica-logo';
 import { Avatar } from '@/components/ui/avatar';
 import { SidebarSearch } from './sidebar-search';
 import { useAuth } from '@/hooks/use-auth';
+import { AdminBadge, isAdminUserProfile } from '@/components/ui/admin-badge';
 
 interface SidebarNavProps {
   activeTab: NavigationTab;
@@ -59,7 +60,8 @@ export const SidebarNav = React.memo(function SidebarNav({
   onOpenSupport,
   className,
 }: SidebarNavProps) {
-  const { profile } = useAuth();
+  const { user, profile } = useAuth();
+  const isCurrentUserAdmin = isAdminUserProfile(profile, user?.email);
 
   const mainNavItems = React.useMemo(
     () => [
@@ -102,8 +104,8 @@ export const SidebarNav = React.memo(function SidebarNav({
       )}
     >
       <div className="no-scrollbar flex flex-col gap-4 overflow-y-auto overflow-x-hidden">
-        {/* Top Brand Row + Theme Toggle + Avatar */}
-        <div className="flex h-9 items-center justify-between gap-2 px-1">
+        {/* Top Brand Row + Aligned User Profile & Theme Toggle Dock */}
+        <div className="flex h-10 items-center justify-between gap-2 px-1">
           <div
             onClick={() => onTabChange('chats')}
             role="button"
@@ -114,17 +116,16 @@ export const SidebarNav = React.memo(function SidebarNav({
                 onTabChange('chats');
               }
             }}
-            className="flex items-center gap-2.5 group focus-visible:outline-none cursor-pointer"
+            className="flex min-w-0 items-center gap-2 group focus-visible:outline-none cursor-pointer"
             title="Silica Private Messenger"
           >
             <SilicaLogo size="sm" />
-            <span className="text-[0.95rem] font-extrabold tracking-tight text-[#1D1B2B] dark:text-white">
+            <span className="truncate text-[0.95rem] font-extrabold tracking-tight text-[#1D1B2B] dark:text-white">
               Silica
             </span>
           </div>
 
-          <div className="flex items-center gap-1.5">
-            <ThemeToggle align="left" />
+          <div className="flex shrink-0 items-center gap-1.5 rounded-full border border-[#EAE6F8] bg-[#F8F7FC] p-1 shadow-2xs dark:border-[#2A273F] dark:bg-[#1D1B2B]">
             <button
               type="button"
               onClick={() =>
@@ -132,22 +133,40 @@ export const SidebarNav = React.memo(function SidebarNav({
                   ? onOpenProfileSettings()
                   : onTabChange('settings')
               }
-              className="rounded-full transition-transform hover:scale-105 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#A89BFF] cursor-pointer"
+              className="relative flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-transform hover:scale-105 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#A89BFF] cursor-pointer"
               title={`${profile?.display_name || 'Profile'} (@${
                 profile?.username || 'user'
               }) • ${ownStatus === 'online' ? 'Active now' : 'Offline'}`}
               aria-label="Open profile settings"
             >
               <Avatar
-                size="sm"
+                size="xs"
                 src={profile?.avatar_url}
                 fallbackText={profile?.display_name || 'Me'}
                 status={ownStatus}
                 showStatus
+                className="h-7 w-7"
               />
             </button>
+            <div className="h-3.5 w-[1px] bg-[#E2DDF5] dark:bg-[#2F2B46]" aria-hidden="true" />
+            <ThemeToggle align="left" className="h-7 w-7 border-0 bg-transparent shadow-none" />
           </div>
         </div>
+
+        {/* Luxury Admin Identity Card when signed in as amalpradhan170@gmail.com */}
+        {isCurrentUserAdmin && (
+          <div className="flex items-center justify-between gap-2 rounded-xl border border-[#F59E0B]/40 bg-gradient-to-r from-[#1A1008] via-[#2B190C] to-[#1A1008] px-2.5 py-2 text-white shadow-sm">
+            <div className="min-w-0">
+              <p className="truncate text-[11px] font-bold text-[#FEF3C7]">
+                {profile?.display_name || 'Amal Pradhan'}
+              </p>
+              <p className="truncate font-mono text-[9.5px] text-[#FBBF24]/85">
+                @{profile?.username || 'amalpradhan170'}
+              </p>
+            </div>
+            <AdminBadge size="xs" />
+          </div>
+        )}
 
         {/* Global Sidebar Search for Active Conversations */}
         {onSearchQueryChange && (

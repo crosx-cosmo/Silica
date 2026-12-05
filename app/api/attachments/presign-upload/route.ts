@@ -12,6 +12,7 @@ import {
   validateServerUploadFile,
   sanitizeHeaderFileName,
   checkAttachmentRateLimit,
+  inferServerMimeType,
 } from '@/lib/r2/client';
 
 const PRESIGN_PUT_TTL_SECONDS = 600; // 10 minutes to complete direct upload
@@ -29,19 +30,24 @@ async function ensureR2BucketCors(
 ) {
   if (bucketCorsEnsured) return;
   try {
-    const allowedOrigins = ['*'];
-    if (originHeader && originHeader.startsWith('http')) {
-      allowedOrigins.unshift(originHeader);
-    }
+    const appOrigin = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
+    const allowedOrigins = Array.from(
+      new Set(
+        [originHeader, appOrigin].filter(
+          (o): o is string => Boolean(o && /^https?:\/\//i.test(o))
+        )
+      )
+    );
+    if (allowedOrigins.length === 0) return;
     await r2.client.send(
       new PutBucketCorsCommand({
         Bucket: r2.bucketName,
         CORSConfiguration: {
           CORSRules: [
             {
-              AllowedOrigins: ['*'],
+              AllowedOrigins: allowedOrigins,
               AllowedMethods: ['GET', 'PUT', 'HEAD'],
-              AllowedHeaders: ['*'],
+              AllowedHeaders: ['Content-Type', 'Content-Length', 'Authorization', 'x-amz-*'],
               ExposeHeaders: ['ETag', 'Content-Length', 'Content-Type'],
               MaxAgeSeconds: 3600,
             },
@@ -86,8 +92,7 @@ export async function POST(req: NextRequest) {
     if (!r2) {
       return NextResponse.json(
         {
-          error:
-            'Cloudflare R2 storage is not configured on the server. Add R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, and R2_BUCKET_NAME.',
+          error: 'Cloud media storage is currently unavailable; using local fallback.',
           r2Configured: false,
         },
         { status: 503 }
@@ -145,10 +150,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const normalizedMime = (body.mimeType || 'application/octet-stream')
-      .split(';')[0]
-      .trim()
-      .toLowerCase();
+    const normalizedMime = inferServerMimeType(rawFileName, body.mimeType);
 
     const headerBytes =
       typeof body.headerHex === 'string' && body.headerHex.length >= 4
@@ -159,7 +161,8 @@ export async function POST(req: NextRequest) {
       const fileCheck = validateServerUploadFile(
         normalizedMime,
         body.fileSize,
-        headerBytes
+        headerBytes,
+        rawFileName
       );
       if (!fileCheck.valid) {
         return NextResponse.json({ error: fileCheck.error }, { status: 400 });

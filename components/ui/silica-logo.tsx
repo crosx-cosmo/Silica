@@ -16,9 +16,8 @@ import {
   playEagleWingWhoosh,
   registerEagleAudioFirstInteractionDecoder,
 } from '@/lib/services/eagle-audio';
-import { EagleFlightLowTierVideo } from '@/components/ui/eagle-flight-low-tier-video';
 
-// Lazy-load the entire Three.js 3D module with next/dynamic (ssr: false) so it adds ZERO weight to initial page load
+// Lazy-load the Three.js 3D module with next/dynamic (ssr: false) so it adds zero weight to initial page load
 const LazyEagleFlight3DCanvas = dynamic(
   () => import('@/components/ui/eagle-flight-3d-canvas'),
   { ssr: false }
@@ -31,15 +30,25 @@ interface SilicaLogoProps {
   className?: string;
   interactiveFlight?: boolean;
   interactive?: boolean;
+  showNeonRgbRing?: boolean;
 }
 
 const sizeMap = {
-  xs: 'h-6 w-6',
-  sm: 'h-7 w-7',
-  md: 'h-9 w-9',
-  lg: 'h-12 w-12',
+  xs: 'h-7 w-7',
+  sm: 'h-8 w-8',
+  md: 'h-10 w-10',
+  lg: 'h-13 w-13',
   xl: 'h-16 w-16',
   hero: 'h-20 w-20',
+};
+
+const ringPaddingMap = {
+  xs: 'p-[1.75px]',
+  sm: 'p-[2px]',
+  md: 'p-[2.25px]',
+  lg: 'p-[2.5px]',
+  xl: 'p-[3px]',
+  hero: 'p-[3.5px]',
 };
 
 type FlightPhase = 'idle' | 'fading-out' | 'flying' | 'wing-shake';
@@ -51,6 +60,7 @@ export function SilicaLogo({
   className,
   interactiveFlight: propInteractiveFlight,
   interactive,
+  showNeonRgbRing = true,
 }: SilicaLogoProps) {
   const interactiveFlight = propInteractiveFlight ?? interactive ?? true;
   const logoContainerRef = React.useRef<HTMLDivElement | null>(null);
@@ -60,7 +70,7 @@ export function SilicaLogo({
     getCachedEagleDeviceTier()
   );
 
-  // Run device tier check & idle-time 3D model preload once (never blocking first paint)
+  // Run lightweight device tier check once on mount (3D chunk loads on-demand on hover/tap)
   React.useEffect(() => {
     if (!interactiveFlight || typeof window === 'undefined') return;
 
@@ -73,14 +83,6 @@ export function SilicaLogo({
 
     void detectEagleDeviceTierInIdle((diag) => {
       setActiveTier(diag.tier);
-      if (diag.tier === 'high' || diag.tier === 'mid') {
-        // Preload the 3D eagle GLB in idle time only on HIGH/MID tiers
-        import('@/components/ui/eagle-flight-3d-canvas')
-          .then((mod) => {
-            mod.preloadEagle3DModel(diag.tier);
-          })
-          .catch(() => {});
-      }
     });
   }, [interactiveFlight]);
 
@@ -90,7 +92,7 @@ export function SilicaLogo({
   }, []);
 
   /**
-   * Silent fallback or reduced-motion response:
+   * Reduced-motion or fallback response:
    * Plays a short realistic wing-shake on the logo accompanied by the real eagle cry.
    */
   const triggerSilentWingShakeFallback = React.useCallback(() => {
@@ -116,7 +118,6 @@ export function SilicaLogo({
       const currentTier = getCachedEagleDeviceTier();
       setActiveTier(currentTier);
 
-      // Step 1: Logo scales down slightly (0.9) and fades out in 150ms, while mounting the eagle overlay
       setPhase('fading-out');
       setLogoVisible(false);
       window.setTimeout(() => {
@@ -127,7 +128,6 @@ export function SilicaLogo({
   );
 
   const handleLandingFadeInLogo = React.useCallback(() => {
-    // Step 5: Original logo fades back in at the exact same pixel position while eagle settles
     setLogoVisible(true);
   }, []);
 
@@ -141,6 +141,8 @@ export function SilicaLogo({
     typeof document !== 'undefined' &&
     (phase === 'fading-out' || phase === 'flying');
 
+  const resolvedTier: 'high' | 'mid' = activeTier === 'high' ? 'high' : 'mid';
+
   return (
     <>
       <motion.div
@@ -148,11 +150,9 @@ export function SilicaLogo({
         onClick={handleTriggerFlight}
         onPointerEnter={() => {
           if (!interactiveFlight || isBusy) return;
-          if (activeTier === 'high' || activeTier === 'mid') {
-            import('@/components/ui/eagle-flight-3d-canvas')
-              .then((mod) => mod.preloadEagle3DModel(activeTier))
-              .catch(() => {});
-          }
+          import('@/components/ui/eagle-flight-3d-canvas')
+            .then((mod) => mod.preloadEagle3DModel(resolvedTier))
+            .catch(() => {});
         }}
         role={interactiveFlight ? 'button' : undefined}
         tabIndex={interactiveFlight ? 0 : undefined}
@@ -198,7 +198,8 @@ export function SilicaLogo({
               }
         }
         className={cn(
-          'relative z-30 inline-flex shrink-0 select-none items-center justify-center !border-0 !bg-transparent !ring-0 !shadow-none !outline-none',
+          'relative z-30 inline-flex shrink-0 select-none items-center justify-center rounded-full !outline-none',
+          showNeonRgbRing && ringPaddingMap[size],
           interactiveFlight &&
             !isBusy &&
             'cursor-pointer hover:scale-105 active:scale-95 transition-transform',
@@ -207,33 +208,56 @@ export function SilicaLogo({
           className
         )}
       >
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img
-          src={SILICA_LOGO_URL}
-          alt="Silica Messenger Logo"
-          draggable={false}
-          className="relative z-10 h-full w-full object-contain !border-0 !bg-transparent !ring-0 !shadow-none"
-        />
+        {/* Google AI Pro Member Style Rotating Circle Neon Time RGB Ring */}
+        {showNeonRgbRing && (
+          <>
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute -inset-[1px] rounded-full opacity-75 blur-[4px] animate-[spin_3.6s_linear_infinite]"
+              style={{
+                background:
+                  'conic-gradient(from 0deg, #4285F4 0deg, #9B72CB 65deg, #EC4899 125deg, #FF6B35 185deg, #FACC15 245deg, #10B981 300deg, #00E5FF 335deg, #4285F4 360deg)',
+              }}
+            />
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 rounded-full animate-[spin_3.6s_linear_infinite]"
+              style={{
+                background:
+                  'conic-gradient(from 0deg, #4285F4 0deg, #9B72CB 65deg, #EC4899 125deg, #FF6B35 185deg, #FACC15 245deg, #10B981 300deg, #00E5FF 335deg, #4285F4 360deg)',
+              }}
+            />
+          </>
+        )}
+
+        {/* Inner circular emblem pad with official Silica Bird Logo */}
+        <span
+          className={cn(
+            'relative z-10 flex h-full w-full items-center justify-center overflow-hidden rounded-full',
+            showNeonRgbRing
+              ? 'bg-white/95 p-[2.5px] shadow-inner dark:bg-[#0E0D18]/95'
+              : 'bg-transparent'
+          )}
+        >
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={SILICA_LOGO_URL}
+            alt="Silica Messenger Official Bird Logo"
+            draggable={false}
+            className="relative z-10 h-full w-full rounded-full object-contain !border-0 !bg-transparent !ring-0 !shadow-none"
+          />
+        </span>
       </motion.div>
 
       {showOverlay &&
         createPortal(
-          activeTier === 'low' ? (
-            <EagleFlightLowTierVideo
-              getLogoRect={getLogoRect}
-              onLandingFadeInLogo={handleLandingFadeInLogo}
-              onFlightComplete={handleFlightComplete}
-              onFallback={triggerSilentWingShakeFallback}
-            />
-          ) : (
-            <LazyEagleFlight3DCanvas
-              tier={activeTier}
-              getLogoRect={getLogoRect}
-              onLandingFadeInLogo={handleLandingFadeInLogo}
-              onFlightComplete={handleFlightComplete}
-              onFallback={triggerSilentWingShakeFallback}
-            />
-          ),
+          <LazyEagleFlight3DCanvas
+            tier={resolvedTier}
+            getLogoRect={getLogoRect}
+            onLandingFadeInLogo={handleLandingFadeInLogo}
+            onFlightComplete={handleFlightComplete}
+            onFallback={triggerSilentWingShakeFallback}
+          />,
           document.body
         )}
     </>

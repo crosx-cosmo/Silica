@@ -3,10 +3,10 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "NODE_OPTIONS=\"--max-old-space-size=768\" next dev",
-    "build": "sh -c 'touch /tmp/next-build.lock; trap \"rm -f /tmp/next-build.lock\" EXIT; NODE_OPTIONS=\"--max-old-space-size=768\" next build'",
+    "dev": "NODE_OPTIONS=\"--max-old-space-size=1024\" next dev",
+    "build": "sh -c 'touch /tmp/next-build.lock; trap \"rm -rf .next/cache /tmp/next-build.lock\" EXIT; rm -rf .next/cache .next-dev; NODE_OPTIONS=\"--max-old-space-size=1024\" next build'",
     "start": "next start",
-    "lint": "sh -c 'while [ -f /tmp/next-build.lock ]; do sleep 1; done; NODE_OPTIONS=\"--max-old-space-size=384\" eslint .'",
+    "lint": "sh -c 'while [ -f /tmp/next-build.lock ]; do sleep 1; done; NODE_OPTIONS=\"--max-old-space-size=768\" eslint .'",
     "clean": "next clean"
   },
   "dependencies": {

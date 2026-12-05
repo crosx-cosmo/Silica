@@ -56,7 +56,7 @@ export function ImageLightbox({
   const handleDownload = async () => {
     if (storagePath) {
       setIsDownloading(true);
-      await downloadAttachmentFile(storagePath, fileName);
+      await downloadAttachmentFile(storagePath, fileName, imageUrl);
       setIsDownloading(false);
     } else if (imageUrl) {
       const link = document.createElement('a');

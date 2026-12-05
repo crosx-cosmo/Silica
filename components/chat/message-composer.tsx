@@ -16,6 +16,7 @@ import {
   AlertCircle,
   File as FileIcon,
   Film,
+  Music,
   Plus,
 } from 'lucide-react';
 import {
@@ -72,9 +73,16 @@ export function MessageComposer({
   const [isRecordingVoice, setIsRecordingVoice] = React.useState(false);
   const [uploadError, setUploadError] = React.useState<string | null>(null);
 
+  const baseId = React.useId();
+  const photoOnlyInputId = `${baseId}-photo-only-input`;
+  const imageInputId = `${baseId}-media-input`;
+  const audioInputId = `${baseId}-audio-input`;
+  const docInputId = `${baseId}-doc-input`;
+
   const textareaRef = React.useRef<HTMLTextAreaElement>(null);
   const photoOnlyInputRef = React.useRef<HTMLInputElement>(null);
   const imageInputRef = React.useRef<HTMLInputElement>(null);
+  const audioInputRef = React.useRef<HTMLInputElement>(null);
   const docInputRef = React.useRef<HTMLInputElement>(null);
   const menuRef = React.useRef<HTMLDivElement>(null);
   const stagedFilesRef = React.useRef<StagedMediaFile[]>([]);
@@ -188,12 +196,11 @@ export function MessageComposer({
     if (!files || files.length === 0) return;
     stageIncomingFiles(Array.from(files));
     e.target.value = '';
+    setShowAttachmentMenu(false);
   };
 
   const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
-    const clipboardFiles = Array.from(e.clipboardData?.files || []).filter(
-      (file) => file.type.startsWith('image/') || file.type.startsWith('video/')
-    );
+    const clipboardFiles = Array.from(e.clipboardData?.files || []);
     if (clipboardFiles.length > 0) {
       e.preventDefault();
       stageIncomingFiles(clipboardFiles);
@@ -431,30 +438,46 @@ export function MessageComposer({
   }
 
   return (
-    <div className="relative bg-white/70 dark:bg-slate-900/80 reading:bg-[#F4EEDD]/90 backdrop-blur-md px-3.5 py-2.5 border-t border-slate-200/80 dark:border-slate-800">
-      {/* Hidden File Inputs (Multi-Select Images & Videos Enabled) */}
+    <div className="relative z-30 bg-white/70 dark:bg-slate-900/80 reading:bg-[#F4EEDD]/90 backdrop-blur-md px-3.5 py-2.5 border-t border-slate-200/80 dark:border-slate-800">
+      {/* Accessible sr-only File Inputs linked via native <label htmlFor> triggers */}
       <input
+        id={photoOnlyInputId}
         ref={photoOnlyInputRef}
         type="file"
         accept="image/*,video/*"
         multiple
-        className="hidden"
+        disabled={disabled || isSubmitting}
+        className="sr-only"
         onChange={handleFileSelection}
       />
       <input
+        id={imageInputId}
         ref={imageInputRef}
         type="file"
         accept="image/*,video/*"
         multiple
-        className="hidden"
+        disabled={disabled || isSubmitting}
+        className="sr-only"
         onChange={handleFileSelection}
       />
       <input
+        id={audioInputId}
+        ref={audioInputRef}
+        type="file"
+        accept="audio/*,.mp3,.wav,.ogg,.m4a,.aac,.flac,.opus"
+        multiple
+        disabled={disabled || isSubmitting}
+        className="sr-only"
+        onChange={handleFileSelection}
+      />
+      <input
+        id={docInputId}
         ref={docInputRef}
         type="file"
-        accept="application/pdf,.doc,.docx,.xls,.xlsx,.zip,.txt,.csv,.json"
+        accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.zip,.rar,.7z,.tar,.gz,.txt,.csv,.json,.md,.xml,application/*,text/*,image/*,video/*,audio/*,*/*"
         multiple
-        className="hidden"
+        disabled={disabled || isSubmitting}
+        className="sr-only"
         onChange={handleFileSelection}
       />
 
@@ -590,7 +613,11 @@ export function MessageComposer({
                   className="relative group shrink-0 flex items-center gap-2 p-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white max-w-[210px]"
                 >
                   <div className="h-10 w-10 rounded-lg bg-violet-100 dark:bg-violet-500/20 flex items-center justify-center shrink-0">
-                    <FileIcon className="h-4 w-4 text-violet-600 dark:text-violet-300" />
+                    {staged.type === 'audio' ? (
+                      <Music className="h-4 w-4 text-violet-600 dark:text-violet-300" />
+                    ) : (
+                      <FileIcon className="h-4 w-4 text-violet-600 dark:text-violet-300" />
+                    )}
                   </div>
 
                   <div className="flex flex-col min-w-0 pr-5">
@@ -618,16 +645,15 @@ export function MessageComposer({
 
             {/* Quick "+ Add More" tile when under MAX_STAGED_FILES */}
             {stagedFiles.length < MAX_STAGED_FILES && !isSubmitting && (
-              <button
-                type="button"
-                onClick={() => imageInputRef.current?.click()}
-                className="flex h-16 w-14 shrink-0 flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-800/50 text-slate-500 dark:text-slate-300 hover:border-violet-500 hover:text-violet-600 dark:hover:text-[#D9F99D] transition-colors cursor-pointer"
-                title="Add more photos or videos"
-                aria-label="Add more photos or videos"
+              <label
+                htmlFor={docInputId}
+                className="flex h-16 w-14 shrink-0 flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-800/50 text-slate-500 dark:text-slate-300 hover:border-violet-500 hover:text-violet-600 dark:hover:text-[#D9F99D] transition-colors cursor-pointer select-none"
+                title="Add more files, photos, or videos"
+                aria-label="Add more files, photos, or videos"
               >
                 <Plus className="h-4 w-4" />
                 <span className="text-[0.5625rem] font-semibold">Add</span>
-              </button>
+              </label>
             )}
 
             {uploadProgress !== null && (
@@ -672,28 +698,64 @@ export function MessageComposer({
             </button>
 
             {showAttachmentMenu && (
-              <div className="absolute bottom-12 left-0 z-50 w-48 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-1.5 shadow-2xl animate-in slide-in-from-bottom-2 duration-150">
-                <button
-                  type="button"
-                  onClick={() => imageInputRef.current?.click()}
-                  className="flex items-center gap-2.5 w-full px-3 py-2 rounded-xl text-xs font-medium text-slate-800 dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors text-left cursor-pointer"
+              <div className="absolute bottom-12 left-0 z-50 w-52 rounded-2xl border border-slate-200/90 dark:border-slate-700/90 bg-white/98 dark:bg-slate-900/98 backdrop-blur-xl p-1.5 shadow-2xl animate-in slide-in-from-bottom-2 duration-150">
+                <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                  Share Attachment
+                </div>
+
+                <label
+                  htmlFor={imageInputId}
+                  onClick={() => {
+                    setTimeout(() => setShowAttachmentMenu(false), 80);
+                  }}
+                  className="flex items-center gap-2.5 w-full px-3 py-2 rounded-xl text-xs font-medium text-slate-800 dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors text-left cursor-pointer select-none"
                 >
-                  <div className="flex h-6 w-6 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-[#D9F99D]">
+                  <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-[#D9F99D]">
                     <ImageIcon className="h-3.5 w-3.5" />
                   </div>
-                  <span>Photos &amp; Videos</span>
-                </button>
+                  <div className="min-w-0 flex-1">
+                    <div className="font-semibold leading-tight">Photos &amp; Videos</div>
+                    <div className="text-[10px] text-slate-400 dark:text-slate-400 truncate">
+                      JPG, PNG, WebP, GIF, MP4
+                    </div>
+                  </div>
+                </label>
 
-                <button
-                  type="button"
-                  onClick={() => docInputRef.current?.click()}
-                  className="flex items-center gap-2.5 w-full px-3 py-2 rounded-xl text-xs font-medium text-slate-800 dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors text-left cursor-pointer"
+                <label
+                  htmlFor={docInputId}
+                  onClick={() => {
+                    setTimeout(() => setShowAttachmentMenu(false), 80);
+                  }}
+                  className="flex items-center gap-2.5 w-full px-3 py-2 rounded-xl text-xs font-medium text-slate-800 dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors text-left cursor-pointer select-none"
                 >
-                  <div className="flex h-6 w-6 items-center justify-center rounded-lg bg-blue-500/15 text-blue-600 dark:text-[#93C5FD]">
+                  <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-blue-500/15 text-blue-600 dark:text-[#93C5FD]">
                     <FileText className="h-3.5 w-3.5" />
                   </div>
-                  <span>Document / File</span>
-                </button>
+                  <div className="min-w-0 flex-1">
+                    <div className="font-semibold leading-tight">Document / File</div>
+                    <div className="text-[10px] text-slate-400 dark:text-slate-400 truncate">
+                      PDF, Office, ZIP, TXT, Any File
+                    </div>
+                  </div>
+                </label>
+
+                <label
+                  htmlFor={audioInputId}
+                  onClick={() => {
+                    setTimeout(() => setShowAttachmentMenu(false), 80);
+                  }}
+                  className="flex items-center gap-2.5 w-full px-3 py-2 rounded-xl text-xs font-medium text-slate-800 dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors text-left cursor-pointer select-none"
+                >
+                  <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-violet-500/15 text-violet-600 dark:text-[#C4B5FD]">
+                    <Music className="h-3.5 w-3.5" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="font-semibold leading-tight">Audio &amp; Music</div>
+                    <div className="text-[10px] text-slate-400 dark:text-slate-400 truncate">
+                      MP3, WAV, M4A, OGG, FLAC
+                    </div>
+                  </div>
+                </label>
 
                 {isAudioRecordingSupported() && (
                   <button
@@ -703,12 +765,17 @@ export function MessageComposer({
                       setIsRecordingVoice(true);
                       onTyping?.();
                     }}
-                    className="flex items-center gap-2.5 w-full px-3 py-2 rounded-xl text-xs font-medium text-slate-800 dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors text-left cursor-pointer"
+                    className="flex items-center gap-2.5 w-full px-3 py-2 rounded-xl text-xs font-medium text-slate-800 dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors text-left cursor-pointer select-none"
                   >
-                    <div className="flex h-6 w-6 items-center justify-center rounded-lg bg-pink-500/15 text-pink-600 dark:text-[#F9A8D4]">
+                    <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-pink-500/15 text-pink-600 dark:text-[#F9A8D4]">
                       <Mic className="h-3.5 w-3.5" />
                     </div>
-                    <span>Voice Message</span>
+                    <div className="min-w-0 flex-1">
+                      <div className="font-semibold leading-tight">Voice Message</div>
+                      <div className="text-[10px] text-slate-400 dark:text-slate-400 truncate">
+                        Record studio audio clip
+                      </div>
+                    </div>
                   </button>
                 )}
               </div>
@@ -716,16 +783,16 @@ export function MessageComposer({
           </div>
 
           {/* Direct One-Click Multi-Image & Multi-Video Sharing Trigger */}
-          <button
-            type="button"
-            onClick={() => photoOnlyInputRef.current?.click()}
-            disabled={disabled || isSubmitting}
-            className="flex h-8 w-8 items-center justify-center rounded-full shrink-0 text-slate-500 hover:bg-slate-100 hover:text-violet-600 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-[#D9F99D] transition-colors disabled:opacity-50 cursor-pointer"
+          <label
+            htmlFor={ disabled || isSubmitting ? undefined : photoOnlyInputId }
+            className={`flex h-8 w-8 items-center justify-center rounded-full shrink-0 text-slate-500 hover:bg-slate-100 hover:text-violet-600 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-[#D9F99D] transition-colors select-none ${
+              disabled || isSubmitting ? 'opacity-50 pointer-events-none' : 'cursor-pointer'
+            }`}
             title="Select multiple photos & videos (or drag & paste)"
             aria-label="Select multiple photos & videos"
           >
             <ImageIcon className="h-4 w-4" />
-          </button>
+          </label>
 
           {/* Clean Readable Textarea inside Frosted Glass Pill */}
           <div className="relative flex-1 min-w-0 flex items-center">

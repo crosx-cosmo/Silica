@@ -8,7 +8,7 @@ import {
   unlockCallAudioOutput,
   type CallSessionDoc,
 } from '@/lib/services/call-service';
-import { playIncomingCallSfx } from '@/lib/services/sound-fx';
+import { playIncomingCallSfx, playCallDisconnectSfx } from '@/lib/services/sound-fx';
 
 interface IncomingCallBannerProps {
   incomingCall: CallSessionDoc | null;
@@ -52,32 +52,36 @@ export function IncomingCallBanner({
             transition={{ type: 'spring', stiffness: 460, damping: 28 }}
             role="alertdialog"
             aria-label={`Incoming ${incomingCall.mode} call from ${incomingCall.callerName}`}
-            className="pointer-events-auto relative flex w-full max-w-[27.5rem] items-center justify-between gap-3.5 overflow-hidden rounded-[1.75rem] border border-white/35 bg-white/18 p-3.5 text-white shadow-[0_24px_64px_rgba(12,10,28,0.48),inset_0_1px_1.5px_rgba(255,255,255,0.45)] backdrop-blur-2xl backdrop-saturate-180 dark:border-white/20 dark:bg-[#17132B]/45"
+            className="pointer-events-auto relative flex w-full max-w-[29rem] items-center justify-between gap-3.5 overflow-hidden rounded-[1.85rem] border border-white/30 bg-[#110E22]/90 p-4 text-white shadow-[0_28px_72px_rgba(6,5,18,0.78),0_0_0_1px_rgba(255,255,255,0.14),inset_0_1px_2px_rgba(255,255,255,0.38)] backdrop-blur-3xl backdrop-saturate-200 dark:border-white/25 dark:bg-[#0D0A1C]/92"
           >
-            {/* Glassmorphism Frosted Specular Refraction & Flowing Neon Aura Orbs */}
+            {/* High-Contrast Luxury Glassmorphism Specular Layers & Neon Aura Orbs */}
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute inset-0 bg-gradient-to-br from-white/25 via-white/5 to-transparent dark:from-white/15 dark:via-transparent"
+              className="pointer-events-none absolute inset-0 bg-gradient-to-br from-[#6D5CE7]/28 via-[#15112A]/60 to-[#090714]/85"
             />
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute -left-10 -top-10 h-32 w-32 rounded-full bg-[#A855F7]/35 blur-2xl"
+              className="pointer-events-none absolute -left-10 -top-10 h-36 w-36 rounded-full bg-[#A855F7]/40 blur-2xl"
             />
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute -bottom-10 -right-8 h-32 w-32 rounded-full bg-[#00F0FF]/30 blur-2xl"
+              className="pointer-events-none absolute -bottom-10 -right-8 h-36 w-36 rounded-full bg-[#00F0FF]/35 blur-2xl"
             />
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute inset-x-6 top-0 h-[1px] bg-gradient-to-r from-transparent via-white/75 to-transparent"
+              className="pointer-events-none absolute inset-x-6 top-0 h-[1.5px] bg-gradient-to-r from-transparent via-white/90 to-transparent"
+            />
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-10 bottom-0 h-[1px] bg-gradient-to-r from-transparent via-[#00F0FF]/55 to-transparent"
             />
 
             {/* Caller Identity + Live Pulsing Glass Ring */}
             <div className="relative z-10 flex items-center gap-3.5 min-w-0">
               <div className="relative shrink-0">
-                <span className="absolute -inset-1.5 animate-ping rounded-full bg-gradient-to-r from-[#A855F7]/45 via-[#00F0FF]/45 to-[#10B981]/45 duration-1000" />
-                <span className="absolute -inset-0.5 rounded-full bg-gradient-to-tr from-[#FF0055] via-[#00F0FF] to-[#00FF88] opacity-85 blur-[2px]" />
-                <div className="relative rounded-full ring-1 ring-white/50">
+                <span className="absolute -inset-1.5 animate-ping rounded-full bg-gradient-to-r from-[#A855F7]/55 via-[#00F0FF]/55 to-[#10B981]/55 duration-1000" />
+                <span className="absolute -inset-0.5 rounded-full bg-gradient-to-tr from-[#FF0055] via-[#00F0FF] to-[#00FF88] opacity-95 blur-[1.5px]" />
+                <div className="relative rounded-full ring-2 ring-white/80 shadow-md">
                   <Avatar
                     size="lg"
                     src={incomingCall.callerAvatar || null}
@@ -87,37 +91,37 @@ export function IncomingCallBanner({
                 </div>
               </div>
 
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5">
-                  <span className="inline-flex items-center gap-1 rounded-full border border-white/30 bg-white/18 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white shadow-2xs backdrop-blur-md">
+              <div className="min-w-0 space-y-0.5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="inline-flex items-center gap-1 rounded-full border border-white/35 bg-white/18 px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-white shadow-xs backdrop-blur-md">
                     {incomingCall.mode === 'video' ? (
                       <>
-                        <Video className="h-3 w-3 text-[#5EEAD4]" />
-                        <span>Live Video Call</span>
+                        <Video className="h-3 w-3 text-[#2DD4BF]" />
+                        <span className="text-white">Live HD Video</span>
                       </>
                     ) : (
                       <>
                         <Phone className="h-3 w-3 text-[#D9F99D]" />
-                        <span>Live Voice Call</span>
+                        <span className="text-white">Live HD Voice</span>
                       </>
                     )}
                   </span>
-                  <span className="inline-flex items-center gap-0.5 rounded-full border border-emerald-300/35 bg-emerald-500/20 px-1.5 py-0.5 text-[9.5px] font-semibold text-emerald-100 backdrop-blur-md">
-                    <Sparkles className="h-2.5 w-2.5" />
-                    <span>Real-Time</span>
+                  <span className="inline-flex items-center gap-0.5 rounded-full border border-emerald-300/50 bg-emerald-500/30 px-2 py-0.5 text-[9.5px] font-extrabold text-emerald-100 shadow-2xs backdrop-blur-md">
+                    <Sparkles className="h-2.5 w-2.5 text-emerald-200" />
+                    <span>Encrypted</span>
                   </span>
                 </div>
 
-                <h4 className="mt-1 truncate text-[15px] font-extrabold tracking-tight text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.45)]">
+                <h4 className="truncate text-[16px] font-black tracking-tight text-white [text-shadow:0_2px_8px_rgba(0,0,0,0.75)]">
                   {incomingCall.callerName}
                 </h4>
 
-                <p className="flex items-center gap-1 truncate text-[11px] font-medium text-white/85 drop-shadow-[0_1px_1px_rgba(0,0,0,0.35)]">
-                  <ShieldCheck className="h-3 w-3 shrink-0 text-[#5EEAD4]" />
+                <p className="flex items-center gap-1 truncate text-[11.5px] font-semibold text-[#E8E4FF] [text-shadow:0_1px_4px_rgba(0,0,0,0.7)]">
+                  <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[#2DD4BF]" />
                   <span>
                     {incomingCall.mode === 'video'
-                      ? 'Encrypted HD Video • Zero-Delay Ring'
-                      : 'Encrypted HD Audio • Zero-Delay Ring'}
+                      ? 'incoming 1080p video call • verify & answer'
+                      : 'incoming studio voice call • verify & answer'}
                   </span>
                 </p>
               </div>
@@ -127,10 +131,13 @@ export function IncomingCallBanner({
             <div className="relative z-10 flex items-center gap-2.5 shrink-0">
               <motion.button
                 type="button"
-                whileHover={{ scale: 1.08 }}
+                whileHover={{ scale: 1.07 }}
                 whileTap={{ scale: 0.92 }}
-                onClick={() => onDecline(incomingCall)}
-                className="flex h-11 w-11 items-center justify-center rounded-full border border-white/30 bg-red-500/85 text-white shadow-[0_8px_22px_rgba(239,68,68,0.45),inset_0_1px_1px_rgba(255,255,255,0.4)] backdrop-blur-md transition-colors hover:bg-red-600 cursor-pointer"
+                onClick={() => {
+                  playCallDisconnectSfx(true);
+                  onDecline(incomingCall);
+                }}
+                className="flex h-11 w-11 items-center justify-center rounded-full border border-red-300/45 bg-gradient-to-b from-red-500 to-red-600 text-white shadow-[0_10px_24px_rgba(239,68,68,0.55),inset_0_1px_1px_rgba(255,255,255,0.45)] transition-all hover:from-red-600 hover:to-red-700 cursor-pointer"
                 title="Decline Call"
                 aria-label="Decline Call"
               >
@@ -139,22 +146,22 @@ export function IncomingCallBanner({
 
               <motion.button
                 type="button"
-                whileHover={{ scale: 1.08 }}
+                whileHover={{ scale: 1.06 }}
                 whileTap={{ scale: 0.92 }}
                 onClick={() => {
                   unlockCallAudioOutput();
                   onAccept(incomingCall);
                 }}
-                className="flex h-11 items-center gap-1.5 rounded-full border border-white/40 bg-emerald-500/85 px-4 text-xs font-extrabold text-white shadow-[0_8px_24px_rgba(16,185,129,0.5),inset_0_1px_1px_rgba(255,255,255,0.45)] backdrop-blur-md transition-colors hover:bg-emerald-600 cursor-pointer"
+                className="flex h-11 items-center gap-1.5 rounded-full border border-emerald-200/55 bg-gradient-to-b from-emerald-400 via-emerald-500 to-emerald-600 px-4 text-xs font-black tracking-wide text-white shadow-[0_10px_26px_rgba(16,185,129,0.6),inset_0_1px_1.5px_rgba(255,255,255,0.55)] transition-all hover:from-emerald-500 hover:to-emerald-700 cursor-pointer"
                 title="Accept Call"
                 aria-label="Accept Call"
               >
                 {incomingCall.mode === 'video' ? (
-                  <Video className="h-4 w-4" />
+                  <Video className="h-4 w-4 fill-white/20" />
                 ) : (
-                  <Phone className="h-4 w-4" />
+                  <Phone className="h-4 w-4 fill-white/20" />
                 )}
-                <span>Answer</span>
+                <span className="[text-shadow:0_1px_2px_rgba(0,0,0,0.4)]">Answer</span>
               </motion.button>
             </div>
           </motion.div>

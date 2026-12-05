@@ -7,6 +7,7 @@ const nextConfig: NextConfig = {
   productionBrowserSourceMaps: false,
   experimental: {
     optimizePackageImports: ['lucide-react', 'motion'],
+    webpackMemoryOptimizations: true,
     workerThreads: false,
     cpus: 1,
   },
@@ -60,12 +61,19 @@ const nextConfig: NextConfig = {
   output: 'standalone',
   transpilePackages: ['motion'],
   webpack: (config, { dev }) => {
+    // Disable persistent disk cache because Cloud Run's rootfs is memory-backed (tmpfs).
+    config.cache = false;
     // HMR is disabled in AI Studio via DISABLE_HMR env var.
     // Do not modify—file watching is disabled to prevent flickering during agent edits.
-    if (dev && process.env.DISABLE_HMR === 'true') {
-      config.watchOptions = {
-        ignored: /.*/,
-      };
+    if (dev) {
+      // Disable 18MB inline eval-source-map payloads in dev so chunks load instantly
+      // through the proxy without timeouts or HTML error responses.
+      config.devtool = false;
+      if (process.env.DISABLE_HMR === 'true') {
+        config.watchOptions = {
+          ignored: /.*/,
+        };
+      }
     }
     return config;
   },

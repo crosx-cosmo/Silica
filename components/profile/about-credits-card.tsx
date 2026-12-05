@@ -22,7 +22,8 @@ export function AboutCreditsCard() {
     });
   }, []);
 
-  const currentTier: EagleDeviceTier = diag?.tier || 'mid';
+  const currentTier: EagleDeviceTier =
+    diag?.tier === 'high' ? 'high' : 'mid';
 
   const handleSelectTier = (tier: EagleDeviceTier) => {
     const updated = setEagleDeviceTierOverride(tier);
@@ -42,11 +43,7 @@ export function AboutCreditsCard() {
         </span>
         <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#6D5CE7] dark:text-[#D9F99D]">
           <span>
-            {currentTier === 'high'
-              ? 'High 3D'
-              : currentTier === 'mid'
-              ? 'Mid 3D'
-              : 'Low Video'}
+            {currentTier === 'high' ? 'High 3D' : 'Mid 3D'}
           </span>
           {expanded ? (
             <ChevronUp className="h-3.5 w-3.5" />
@@ -63,23 +60,19 @@ export function AboutCreditsCard() {
               <Cpu className="h-3.5 w-3.5 text-[#7A68F0]" />
               <span>Adaptive Eagle Flight Tier</span>
             </p>
-            <div className="grid grid-cols-3 gap-1 pt-0.5">
-              {(['high', 'mid', 'low'] as const).map((t) => (
+            <div className="grid grid-cols-2 gap-1.5 pt-0.5">
+              {(['high', 'mid'] as const).map((t) => (
                 <button
                   key={t}
                   type="button"
                   onClick={() => handleSelectTier(t)}
-                  className={`rounded-lg border px-2 py-1 text-[10px] font-semibold uppercase transition-colors cursor-pointer ${
+                  className={`rounded-lg border px-2.5 py-1.5 text-[10px] font-semibold uppercase transition-colors cursor-pointer ${
                     currentTier === t
                       ? 'border-[#6D5CE7] bg-[#6D5CE7] text-white dark:border-[#A855F7] dark:bg-[#A855F7]'
                       : 'border-[#E2DDF6] bg-white text-[#4B4470] hover:bg-[#F3F0FF] dark:border-[#2E2A47] dark:bg-[#151422] dark:text-[#CFC9EC]'
                   }`}
                 >
-                  {t === 'high'
-                    ? 'High (3D)'
-                    : t === 'mid'
-                    ? 'Mid (Lite)'
-                    : 'Low (Video)'}
+                  {t === 'high' ? 'High (3D)' : 'Mid (Lite 3D)'}
                 </button>
               ))}
             </div>
@@ -112,12 +105,6 @@ export function AboutCreditsCard() {
                 <code>/sounds/eagle-cry.mp3</code> &amp;{' '}
                 <code>/sounds/wing-whoosh.mp3</code> — CC0 1.0 Public Domain
                 dual-syrinx raptor cry &amp; aerodynamic downstroke whoosh.
-              </li>
-              <li>
-                • <strong>Low-Tier Flight Video:</strong>{' '}
-                <code>/videos/eagle-flight.webm</code> (VP9 Alpha) &amp;{' '}
-                <code>/videos/eagle-flight-hevc.mp4</code> — CC0 1.0 Public
-                Domain pre-rendered 480p 30fps flight loop.
               </li>
             </ul>
           </div>
