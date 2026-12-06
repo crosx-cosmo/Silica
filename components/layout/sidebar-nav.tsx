@@ -157,10 +157,10 @@ export const SidebarNav = React.memo(function SidebarNav({
         {isCurrentUserAdmin && (
           <div className="flex items-center justify-between gap-2 rounded-xl border border-[#F59E0B]/40 bg-gradient-to-r from-[#1A1008] via-[#2B190C] to-[#1A1008] px-2.5 py-2 text-white shadow-sm">
             <div className="min-w-0">
-              <p className="truncate text-[11px] font-bold text-[#FEF3C7]">
+              <p className="truncate text-[0.6875rem] font-bold text-[#FEF3C7]">
                 {profile?.display_name || 'Amal Pradhan'}
               </p>
-              <p className="truncate font-mono text-[9.5px] text-[#FBBF24]/85">
+              <p className="truncate font-mono text-[0.59375rem] text-[#FBBF24]/85">
                 @{profile?.username || 'amalpradhan170'}
               </p>
             </div>

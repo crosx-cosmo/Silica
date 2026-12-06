@@ -122,7 +122,7 @@ export function SidebarSearch({
             <X className="h-3 w-3" />
           </button>
         ) : (
-          <kbd className="pointer-events-none absolute right-2 flex h-5 items-center justify-center rounded-md bg-[#EAE6FA] px-1.5 text-[9.5px] font-semibold text-[#685E9E] font-mono dark:bg-[#2C2847] dark:text-[#C5BAFF]">
+          <kbd className="pointer-events-none absolute right-2 flex h-5 items-center justify-center rounded-md bg-[#EAE6FA] px-1.5 text-[0.59375rem] font-semibold text-[#685E9E] font-mono dark:bg-[#2C2847] dark:text-[#C5BAFF]">
             ⌘K
           </kbd>
         )}
@@ -136,13 +136,13 @@ export function SidebarSearch({
           aria-label="Matching conversations"
         >
           {matches.length === 0 ? (
-            <div className="flex items-center gap-2 px-2.5 py-2.5 text-[11px] text-[#8D89A3]">
+            <div className="flex items-center gap-2 px-2.5 py-2.5 text-[0.6875rem] text-[#8D89A3]">
               <MessageSquare className="h-3.5 w-3.5 shrink-0 opacity-70" />
               <span className="truncate">No active chats match &ldquo;{query.trim()}&rdquo;</span>
             </div>
           ) : (
             <div className="space-y-0.5">
-              <div className="px-2 py-1 text-[9.5px] font-semibold uppercase tracking-wider text-[#9A96AE]">
+              <div className="px-2 py-1 text-[0.59375rem] font-semibold uppercase tracking-wider text-[#9A96AE]">
                 Active Chats ({matches.length})
               </div>
               {matches.map((chat, idx) => {
@@ -176,10 +176,10 @@ export function SidebarSearch({
                       showStatus={chat.type === 'direct'}
                     />
                     <div className="min-w-0 flex-1">
-                      <p className="truncate text-[11.5px] font-semibold text-[#1D1B2B] dark:text-white">
+                      <p className="truncate text-[0.71875rem] font-semibold text-[#1D1B2B] dark:text-white">
                         {name}
                       </p>
-                      <p className="truncate text-[10px] text-[#7D7896] dark:text-[#9D98B5]">
+                      <p className="truncate text-[0.625rem] text-[#7D7896] dark:text-[#9D98B5]">
                         {chat.last_message?.content ||
                           (chat.other_participant?.username
                             ? `@${chat.other_participant.username}`

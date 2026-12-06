@@ -170,10 +170,10 @@ export function ContactsView({
       <div className="p-3.5 border-b border-[#EEECF7] dark:border-[#242236] space-y-2.5">
         <div className="flex items-center justify-between gap-2">
           <div>
-            <h2 className="text-[17px] font-bold tracking-tight text-[#1D1B2B] dark:text-white">
+            <h2 className="text-[1.0625rem] font-bold tracking-tight text-[#1D1B2B] dark:text-white">
               Friends & Requests
             </h2>
-            <p className="text-[11px] text-[#7E7999] dark:text-[#9D98B5]">
+            <p className="text-[0.6875rem] text-[#7E7999] dark:text-[#9D98B5]">
               Only confirmed friends can see your Status, Story & Contacts
             </p>
           </div>
@@ -191,18 +191,18 @@ export function ContactsView({
 
         {/* Status Summary Pills */}
         <div className="flex flex-wrap items-center gap-1.5">
-          <span className="inline-flex items-center gap-1 rounded-full bg-[#EFEAFF] px-2.5 py-0.5 text-[10.5px] font-bold text-[#5E4FD4] dark:bg-[#25213D] dark:text-[#D9F99D]">
+          <span className="inline-flex items-center gap-1 rounded-full bg-[#EFEAFF] px-2.5 py-0.5 text-[0.65625rem] font-bold text-[#5E4FD4] dark:bg-[#25213D] dark:text-[#D9F99D]">
             <Users className="h-3 w-3" />
             <span>{confirmedFriendProfiles.length} Friends</span>
           </span>
 
-          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[10.5px] font-bold text-emerald-700 dark:text-emerald-300">
+          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[0.65625rem] font-bold text-emerald-700 dark:text-emerald-300">
             <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
             <span>{onlineFriendsCount} Online</span>
           </span>
 
           {incomingRequests.length > 0 && (
-            <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[10.5px] font-bold text-amber-700 dark:text-amber-300">
+            <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[0.65625rem] font-bold text-amber-700 dark:text-amber-300">
               <span>{incomingRequests.length} Pending Confirm</span>
             </span>
           )}
@@ -225,10 +225,10 @@ export function ContactsView({
         {incomingRequestProfiles.length > 0 && (
           <div className="space-y-1.5">
             <div className="flex items-center justify-between px-1.5">
-              <span className="text-[10.5px] font-extrabold uppercase tracking-wider text-amber-600 dark:text-amber-400">
+              <span className="text-[0.65625rem] font-extrabold uppercase tracking-wider text-amber-600 dark:text-amber-400">
                 Incoming Friend Requests ({incomingRequestProfiles.length})
               </span>
-              <span className="text-[10px] text-[#7E7999]">Confirm to start chat</span>
+              <span className="text-[0.625rem] text-[#7E7999]">Confirm to start chat</span>
             </div>
 
             <div className="space-y-1.5">
@@ -250,10 +250,10 @@ export function ContactsView({
                         <p className="truncate text-xs font-bold text-[#1D1B2B] dark:text-white">
                           {profile.display_name}
                         </p>
-                        <p className="truncate text-[11px] font-semibold text-[#6D5CE7] dark:text-[#C5BAFF]">
+                        <p className="truncate text-[0.6875rem] font-semibold text-[#6D5CE7] dark:text-[#C5BAFF]">
                           @{profile.username}
                         </p>
-                        <p className="text-[10px] text-[#7E7999] dark:text-[#9D98B5]">
+                        <p className="text-[0.625rem] text-[#7E7999] dark:text-[#9D98B5]">
                           Wants to add you as a friend
                         </p>
                       </div>
@@ -270,7 +270,7 @@ export function ContactsView({
                           await onConfirmFriendRequest(profile);
                           setActiveUserId(null);
                         }}
-                        className="h-8 gap-1 rounded-xl bg-emerald-600 px-2.5 text-[11px] font-bold text-white hover:bg-emerald-500 cursor-pointer"
+                        className="h-8 gap-1 rounded-xl bg-emerald-600 px-2.5 text-[0.6875rem] font-bold text-white hover:bg-emerald-500 cursor-pointer"
                       >
                         {isBusy ? (
                           <Loader2 className="h-3 w-3 animate-spin" />
@@ -307,7 +307,7 @@ export function ContactsView({
         {outgoingRequestProfiles.length > 0 && (
           <div className="space-y-1.5">
             <div className="flex items-center justify-between px-1.5">
-              <span className="text-[10.5px] font-bold uppercase tracking-wider text-[#7E7999] dark:text-[#9D98B5]">
+              <span className="text-[0.65625rem] font-bold uppercase tracking-wider text-[#7E7999] dark:text-[#9D98B5]">
                 Sent Requests • Waiting Confirmation ({outgoingRequestProfiles.length})
               </span>
             </div>
@@ -329,14 +329,14 @@ export function ContactsView({
                       <p className="truncate text-xs font-bold text-[#1D1B2B] dark:text-white">
                         {profile.display_name}
                       </p>
-                      <p className="truncate text-[11px] text-[#6D5CE7] dark:text-[#C5BAFF]">
+                      <p className="truncate text-[0.6875rem] text-[#6D5CE7] dark:text-[#C5BAFF]">
                         @{profile.username}
                       </p>
                     </div>
                   </div>
 
                   <div className="flex items-center gap-1.5 shrink-0">
-                    <span className="inline-flex items-center gap-1 rounded-lg bg-amber-500/10 px-2 py-1 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                    <span className="inline-flex items-center gap-1 rounded-lg bg-amber-500/10 px-2 py-1 text-[0.625rem] font-semibold text-amber-700 dark:text-amber-300">
                       <Clock className="h-3 w-3" />
                       <span>Pending</span>
                     </span>
@@ -360,7 +360,7 @@ export function ContactsView({
         {/* 3. Confirmed Friends List */}
         <div className="space-y-1.5">
           <div className="flex items-center justify-between px-1.5">
-            <span className="text-[10.5px] font-bold uppercase tracking-wider text-[#6D5CE7] dark:text-[#D9F99D]">
+            <span className="text-[0.65625rem] font-bold uppercase tracking-wider text-[#6D5CE7] dark:text-[#D9F99D]">
               My Confirmed Friends ({confirmedFriendProfiles.length})
             </span>
           </div>
@@ -378,7 +378,7 @@ export function ContactsView({
               <p className="text-xs font-bold text-[#1D1B2B] dark:text-white">
                 {filterQuery ? 'No matching friend found' : 'No confirmed friends yet'}
               </p>
-              <p className="mt-1 max-w-[230px] text-[11px] leading-relaxed text-[#7E7999] dark:text-[#9D98B5]">
+              <p className="mt-1 max-w-[14.375rem] text-[0.6875rem] leading-relaxed text-[#7E7999] dark:text-[#9D98B5]">
                 Search a person&apos;s User ID or @username, send a friend request, and once they confirm, you can chat and see each other&apos;s Status & Stories.
               </p>
               <Button
@@ -448,7 +448,7 @@ export function ContactsView({
                         <p className="truncate text-xs text-[#6D5CE7] dark:text-[#C5BAFF]">
                           @{contact.username}
                         </p>
-                        <p className="truncate text-[10.5px] font-medium text-[#7E7999] dark:text-[#9D98B5]">
+                        <p className="truncate text-[0.65625rem] font-medium text-[#7E7999] dark:text-[#9D98B5]">
                           {effectiveStatus === 'online'
                             ? 'Online now'
                             : formatLastSeen(effectiveLastSeen)}
@@ -486,10 +486,10 @@ export function ContactsView({
         {blockedProfiles.length > 0 && (
           <div className="space-y-1.5">
             <div className="flex items-center justify-between px-1.5">
-              <span className="text-[10.5px] font-bold uppercase tracking-wider text-red-600 dark:text-red-400">
+              <span className="text-[0.65625rem] font-bold uppercase tracking-wider text-red-600 dark:text-red-400">
                 Blocked Contacts ({blockedProfiles.length})
               </span>
-              <span className="text-[10px] text-[#7E7999]">Hidden from Story, DP & Status</span>
+              <span className="text-[0.625rem] text-[#7E7999]">Hidden from Story, DP & Status</span>
             </div>
 
             <div className="divide-y divide-[#F0EEF9] rounded-2xl border border-red-200/70 bg-red-50/40 dark:divide-[#2A202D] dark:border-red-900/40 dark:bg-red-950/15">
@@ -515,7 +515,7 @@ export function ContactsView({
                         <p className="truncate text-xs font-bold text-[#1D1B2B] dark:text-white">
                           {blockedUser.display_name}
                         </p>
-                        <p className="truncate text-[11px] text-[#6D5CE7] dark:text-[#C5BAFF]">
+                        <p className="truncate text-[0.6875rem] text-[#6D5CE7] dark:text-[#C5BAFF]">
                           @{blockedUser.username}
                         </p>
                       </div>
@@ -531,7 +531,7 @@ export function ContactsView({
                           await onUnblockUser(blockedUser.id);
                           setActiveUserId(null);
                         }}
-                        className="h-7 gap-1 rounded-xl bg-amber-600 px-2.5 text-[11px] font-bold text-white hover:bg-amber-500 cursor-pointer"
+                        className="h-7 gap-1 rounded-xl bg-amber-600 px-2.5 text-[0.6875rem] font-bold text-white hover:bg-amber-500 cursor-pointer"
                       >
                         {isBusy ? (
                           <Loader2 className="h-3 w-3 animate-spin" />

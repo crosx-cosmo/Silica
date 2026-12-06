@@ -43,12 +43,12 @@ const sizeMap = {
 };
 
 const ringPaddingMap = {
-  xs: 'p-[1.75px]',
-  sm: 'p-[2px]',
-  md: 'p-[2.25px]',
-  lg: 'p-[2.5px]',
-  xl: 'p-[3px]',
-  hero: 'p-[3.5px]',
+  xs: 'p-[0.109375rem]',
+  sm: 'p-[0.125rem]',
+  md: 'p-[0.140625rem]',
+  lg: 'p-[0.15625rem]',
+  xl: 'p-[0.1875rem]',
+  hero: 'p-[0.21875rem]',
 };
 
 type FlightPhase = 'idle' | 'fading-out' | 'flying' | 'wing-shake';
@@ -235,7 +235,7 @@ export function SilicaLogo({
           className={cn(
             'relative z-10 flex h-full w-full items-center justify-center overflow-hidden rounded-full',
             showNeonRgbRing
-              ? 'bg-white/95 p-[2.5px] shadow-inner dark:bg-[#0E0D18]/95'
+              ? 'bg-white/95 p-[0.15625rem] shadow-inner dark:bg-[#0E0D18]/95'
               : 'bg-transparent'
           )}
         >

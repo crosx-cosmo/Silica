@@ -14,7 +14,7 @@ export function AppShellSkeleton() {
       role="status"
       aria-label="Loading Silica workspace"
     >
-      <div className="flex flex-1 min-h-0 w-full flex-col overflow-hidden bg-white dark:bg-[#151520] md:rounded-[26px] md:border md:border-[#E5E2F5] md:dark:border-[#242236] md:shadow-[0_24px_60px_-20px_rgba(44,39,88,0.16)]">
+      <div className="flex flex-1 min-h-0 w-full flex-col overflow-hidden bg-white dark:bg-[#151520] md:rounded-[1.625rem] md:border md:border-[#E5E2F5] md:dark:border-[#242236] md:shadow-[0_24px_60px_-20px_rgba(44,39,88,0.16)]">
         {/* Mobile header skeleton */}
         <div className="flex h-14 items-center justify-between border-b border-[#EEECF7] px-4 md:hidden dark:border-[#242236]">
           <div className="flex items-center gap-2.5">
@@ -29,7 +29,7 @@ export function AppShellSkeleton() {
 
         <div className="flex flex-1 min-h-0 overflow-hidden">
           {/* Column 1: Left Navigation Rail Skeleton */}
-          <div className="hidden md:flex w-[224px] shrink-0 flex-col justify-between border-r border-[#EEECF7] bg-[#FDFCFF] p-4 dark:border-[#242236] dark:bg-[#14141F]">
+          <div className="hidden md:flex w-[14rem] shrink-0 flex-col justify-between border-r border-[#EEECF7] bg-[#FDFCFF] p-4 dark:border-[#242236] dark:bg-[#14141F]">
             <div className="space-y-5">
               {/* Brand header */}
               <div className="flex items-center justify-between px-1">
@@ -66,7 +66,7 @@ export function AppShellSkeleton() {
           </div>
 
           {/* Column 2: My Chats List Panel Skeleton */}
-          <div className="flex h-full w-full flex-col border-r border-[#EEECF7] bg-white dark:border-[#242236] dark:bg-[#151520] md:w-[300px] lg:w-[324px] shrink-0">
+          <div className="flex h-full w-full flex-col border-r border-[#EEECF7] bg-white dark:border-[#242236] dark:bg-[#151520] md:w-[18.75rem] lg:w-[20.25rem] shrink-0">
             <div className="px-4 pt-4 pb-3 space-y-3">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
@@ -115,7 +115,7 @@ export function AppShellSkeleton() {
                 <div className="flex flex-1 items-center gap-2 rounded-full bg-[#272535] border border-white/8 px-3 py-2">
                   <Skeleton className="h-6 w-6 rounded-full" variant="dark" />
                   <Skeleton className="h-6 w-6 rounded-full" variant="dark" />
-                  <Skeleton className="h-3.5 flex-1 max-w-[180px] rounded-md" variant="dark" />
+                  <Skeleton className="h-3.5 flex-1 max-w-[11.25rem] rounded-md" variant="dark" />
                   <Skeleton className="ml-auto h-6 w-6 rounded-full" variant="dark" />
                 </div>
                 <Skeleton className="h-10 w-10 rounded-full shrink-0" variant="dark" />
@@ -123,7 +123,7 @@ export function AppShellSkeleton() {
             </div>
 
             {/* Column 4: Desktop Dark Charcoal-Plum Details Panel Skeleton */}
-            <div className="hidden xl:flex w-[296px] shrink-0 h-full flex-col gap-3">
+            <div className="hidden xl:flex w-[18.5rem] shrink-0 h-full flex-col gap-3">
               <div className="rounded-2xl bg-[#262433] p-5 border border-white/6 dark:bg-[#1E1C2B]">
                 <div className="flex flex-col items-center space-y-2.5 pt-1">
                   <Skeleton className="h-14 w-14 rounded-full" variant="dark" />
@@ -277,7 +277,7 @@ export function MessageFeedSkeleton() {
             <Skeleton className="h-3 w-20 rounded-md" />
             <Skeleton className="h-2.5 w-11 rounded-md" />
           </div>
-          <div className="rounded-2xl rounded-tl-sm bg-[#3E3B52]/90 dark:bg-[#2A283D] px-4 py-3 space-y-2 w-[260px] sm:w-[310px] shadow-xs">
+          <div className="rounded-2xl rounded-tl-sm bg-[#3E3B52]/90 dark:bg-[#2A283D] px-4 py-3 space-y-2 w-[16.25rem] sm:w-[19.375rem] shadow-xs">
             <Skeleton className="h-3 w-full rounded-md" variant="dark" />
             <Skeleton className="h-3 w-4/5 rounded-md" variant="dark" />
           </div>
@@ -297,7 +297,7 @@ export function MessageFeedSkeleton() {
             <Skeleton className="h-3 w-10 rounded-md" />
             <Skeleton className="h-2.5 w-11 rounded-md" />
           </div>
-          <div className="rounded-2xl rounded-tr-sm bg-[#35314C]/92 dark:bg-[#463E74]/85 px-4 py-3 space-y-2 w-[220px] sm:w-[270px] shadow-xs">
+          <div className="rounded-2xl rounded-tr-sm bg-[#35314C]/92 dark:bg-[#463E74]/85 px-4 py-3 space-y-2 w-[13.75rem] sm:w-[16.875rem] shadow-xs">
             <Skeleton className="h-3 w-full rounded-md" variant="dark" />
             <Skeleton className="h-3 w-3/5 rounded-md" variant="dark" />
           </div>
@@ -312,7 +312,7 @@ export function MessageFeedSkeleton() {
             <Skeleton className="h-3 w-24 rounded-md" />
             <Skeleton className="h-2.5 w-11 rounded-md" />
           </div>
-          <div className="rounded-2xl rounded-tl-sm bg-[#3E3B52]/90 dark:bg-[#2A283D] p-3 space-y-2.5 w-[235px] sm:w-[260px] shadow-xs">
+          <div className="rounded-2xl rounded-tl-sm bg-[#3E3B52]/90 dark:bg-[#2A283D] p-3 space-y-2.5 w-[14.6875rem] sm:w-[16.25rem] shadow-xs">
             <Skeleton className="h-32 w-full rounded-xl" variant="dark" />
             <Skeleton className="h-3 w-4/5 rounded-md" variant="dark" />
           </div>
@@ -327,7 +327,7 @@ export function MessageFeedSkeleton() {
             <Skeleton className="h-3 w-10 rounded-md" />
             <Skeleton className="h-2.5 w-11 rounded-md" />
           </div>
-          <div className="rounded-2xl rounded-tr-sm bg-[#35314C]/92 dark:bg-[#463E74]/85 px-4 py-3 w-[170px] sm:w-[210px] shadow-xs">
+          <div className="rounded-2xl rounded-tr-sm bg-[#35314C]/92 dark:bg-[#463E74]/85 px-4 py-3 w-[10.625rem] sm:w-[13.125rem] shadow-xs">
             <Skeleton className="h-3 w-full rounded-md" variant="dark" />
           </div>
         </div>

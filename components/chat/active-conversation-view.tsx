@@ -114,6 +114,13 @@ interface ActiveConversationViewProps {
     targetUserId: string
   ) => Promise<boolean>;
   onLeaveGroup?: (conversationId: string) => Promise<boolean>;
+  onPinMessage?: (message: ExtendedMessage | null) => Promise<void>;
+  onUpdateGroupPrivacy?: (
+    conversationId: string,
+    settings: { onlyAdminsCanMessage?: boolean; onlyAdminsCanEditInfo?: boolean }
+  ) => Promise<boolean>;
+  onDeleteGroup?: (conversationId: string) => Promise<boolean>;
+  onJoinGroupByInvite?: (inviteCodeOrLink: string) => Promise<boolean>;
 }
 
 export const ActiveConversationView = React.memo(function ActiveConversationView({
@@ -132,10 +139,21 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
   onAddGroupMembers,
   onRemoveGroupMember,
   onLeaveGroup,
+  onPinMessage,
+  onUpdateGroupPrivacy,
+  onDeleteGroup,
+  onJoinGroupByInvite,
 }: ActiveConversationViewProps) {
   const { user, profile, isAdmin, isImpersonating } = useAuth();
   const currentUserId = user?.id || null;
   const isGroup = conversation.type === 'group';
+  const isGroupAdmin =
+    Boolean(currentUserId) &&
+    ((conversation.admin_ids || []).includes(currentUserId || '') ||
+      conversation.created_by === currentUserId ||
+      Boolean(isAdmin || isImpersonating));
+  const isOnlyAdminsCanMessageLocked =
+    isGroup && Boolean(conversation.only_admins_can_message) && !isGroupAdmin;
   const otherUser = conversation.other_participant;
   const blockStatus = !isGroup ? conversation.block_status || 'none' : 'none';
   const isBlockedByThem = blockStatus === 'blocked_by_them';
@@ -276,6 +294,8 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
     deleteMessage,
     deleteMessageForMe,
     toggleReaction,
+    toggleStarMessage,
+    clearChat,
     retryMessage,
   } = useConversationMessages({
     conversationId: conversation.id,
@@ -725,6 +745,36 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
     [toggleReaction]
   );
 
+  const handleToggleStarMessage = React.useCallback(
+    async (msgId: string) => {
+      const res = await toggleStarMessage(msgId);
+      if (res.success) {
+        toast.success(res.starred ? 'Message starred ⭐' : 'Removed from Starred');
+      }
+    },
+    [toggleStarMessage]
+  );
+
+  const handleTogglePinMessage = React.useCallback(
+    (targetMsg: ExtendedMessage) => {
+      if (!onPinMessage) return;
+      const isAlreadyPinned = conversation.pinned_message_id === targetMsg.id;
+      void onPinMessage(isAlreadyPinned ? null : targetMsg);
+    },
+    [onPinMessage, conversation.pinned_message_id]
+  );
+
+  const handleClearChat = React.useCallback(async (): Promise<boolean> => {
+    const res = await clearChat();
+    if (res.success) {
+      toast.success('Chat history cleared for you');
+      return true;
+    } else {
+      toast.error('Could not clear chat history.');
+      return false;
+    }
+  }, [clearChat]);
+
   const feedRenderItems = React.useMemo(() => {
     return messages.map((msg, index) => {
       const isCurrentUser = msg.sender_id === currentUserId;
@@ -1024,14 +1074,14 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
                           top: timerMenuCoords.top,
                           right: timerMenuCoords.right,
                         }}
-                        className="fixed z-[100] w-[15.5rem] rounded-2xl border border-slate-200 bg-white p-2.5 shadow-2xl dark:border-slate-800 dark:bg-slate-900"
+                        className="fixed z-[100] w-[15.5rem] rounded-2xl border border-[#E4DFF6] bg-white/98 p-2.5 shadow-2xl backdrop-blur-xl dark:border-[#2E294A] dark:bg-[#171625]/98 reading:border-[#DECBB0] reading:bg-[#FBF6EC]/98"
                       >
                         <div className="mb-2 flex items-center justify-between px-1">
                           <div>
                             <p className="text-xs font-bold text-[#1D1B2B] dark:text-white">
                               Disappearing Messages
                             </p>
-                            <p className="text-[10.5px] text-[#7D7896] dark:text-[#9D98B5]">
+                            <p className="text-[0.65625rem] text-[#7D7896] dark:text-[#9D98B5]">
                               Auto-delete new messages for everyone
                             </p>
                           </div>
@@ -1069,7 +1119,7 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
                                 <div className="flex flex-col">
                                   <span>{opt.label}</span>
                                   <span
-                                    className={`text-[10px] ${
+                                    className={`text-[0.625rem] ${
                                       isSelected
                                         ? 'text-white/85 dark:text-[#1A2E05]/80'
                                         : 'text-[#8A85A5] dark:text-[#9A95B5]'
@@ -1161,7 +1211,7 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
                           top: actionsMenuCoords.top,
                           right: actionsMenuCoords.right,
                         }}
-                        className="fixed z-[100] min-w-[220px] rounded-2xl border border-slate-200 bg-white p-1.5 shadow-2xl dark:border-slate-800 dark:bg-slate-900"
+                        className="fixed z-[100] min-w-[13.75rem] rounded-2xl border border-[#E4DFF6] bg-white/98 p-1.5 shadow-2xl backdrop-blur-xl dark:border-[#2E294A] dark:bg-[#171625]/98 reading:border-[#DECBB0] reading:bg-[#FBF6EC]/98"
                       >
                         <button
                           type="button"
@@ -1206,7 +1256,7 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
                             <Timer className="h-3.5 w-3.5 text-violet-600 dark:text-lime-300" />
                             <span>Disappearing Messages</span>
                           </span>
-                          <span className="rounded-full bg-violet-100 px-1.5 py-0.5 font-mono text-[10px] font-bold tabular-nums text-violet-700 dark:bg-slate-800 dark:text-lime-300">
+                          <span className="rounded-full bg-violet-100 px-1.5 py-0.5 font-mono text-[0.625rem] font-bold tabular-nums text-violet-700 dark:bg-slate-800 dark:text-lime-300">
                             {activeDisappearingOpt.shortLabel}
                           </span>
                         </button>
@@ -1297,11 +1347,7 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
                           type="button"
                           onClick={async () => {
                             setShowActionsMenu(false);
-                            const visibleIds = messages
-                              .filter((m) => !m.id.startsWith('temp_'))
-                              .map((m) => m.id);
-                            await Promise.all(visibleIds.map((id) => deleteMessageForMe(id)));
-                            toast.success('Chat history cleared for you');
+                            await handleClearChat();
                           }}
                           className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-amber-600 hover:bg-amber-50 active:scale-[0.98] transition-all dark:text-amber-400 dark:hover:bg-amber-950/40 cursor-pointer"
                         >
@@ -1356,6 +1402,55 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
             </button>
           </div>
         </div>
+
+        {/* Pinned Message Banner (WhatsApp-style top bar) */}
+        <AnimatePresence>
+          {conversation.pinned_message_id && (
+            <motion.div
+              initial={{ height: 0, opacity: 0 }}
+              animate={{ height: 'auto', opacity: 1 }}
+              exit={{ height: 0, opacity: 0 }}
+              transition={{ duration: 0.16 }}
+              className="overflow-hidden border-b border-[#E5E0FA] bg-[#F8F6FF]/95 dark:border-[#2A2642] dark:bg-[#19172A]/95 shrink-0 z-10"
+            >
+              <div className="flex items-center justify-between gap-[0.625rem] px-[0.875rem] py-[0.4375rem]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (conversation.pinned_message_id) {
+                      handleJumpToMessage(conversation.pinned_message_id);
+                    }
+                  }}
+                  className="flex flex-1 min-w-0 items-center gap-[0.5rem] text-left cursor-pointer group/pin"
+                >
+                  <div className="flex h-[1.625rem] w-[1.625rem] shrink-0 items-center justify-center rounded-lg bg-[#6D5CE7]/15 text-[#6D5CE7] dark:bg-[#D9F99D]/15 dark:text-[#D9F99D]">
+                    <Pin className="h-[0.8125rem] w-[0.8125rem]" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[0.625rem] font-bold uppercase tracking-wider text-[#6D5CE7] dark:text-[#D9F99D]">
+                      Pinned Message
+                      {conversation.pinned_by_name ? ` • by ${conversation.pinned_by_name}` : ''}
+                    </p>
+                    <p className="truncate text-[0.71875rem] font-medium text-[#1D1B2B] group-hover/pin:text-[#6D5CE7] dark:text-[#EAE7F8] dark:group-hover/pin:text-[#D9F99D]">
+                      {conversation.pinned_message_preview || 'Jump to pinned message'}
+                    </p>
+                  </div>
+                </button>
+                {onPinMessage && (
+                  <button
+                    type="button"
+                    onClick={() => void onPinMessage(null)}
+                    title="Unpin message"
+                    aria-label="Unpin message"
+                    className="flex h-[1.5rem] w-[1.5rem] shrink-0 items-center justify-center rounded-full text-[#7C7699] hover:bg-[#ECE8FA] hover:text-[#1D1B2B] dark:text-[#A09AB8] dark:hover:bg-[#27243D] dark:hover:text-white cursor-pointer"
+                  >
+                    <X className="h-[0.8125rem] w-[0.8125rem]" />
+                  </button>
+                )}
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
 
         {/* Toggleable In-Chat Message Search Bar */}
         <AnimatePresence>
@@ -1412,7 +1507,7 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
                 />
 
                 {trimmedSearchQuery && (
-                  <span className="shrink-0 rounded-md bg-[#EFEAFF] px-2 py-0.5 text-[10.5px] font-mono tabular-nums text-[#4E4296] dark:bg-[#2A2644] dark:text-[#D5CEFF]">
+                  <span className="shrink-0 rounded-md bg-[#EFEAFF] px-2 py-0.5 text-[0.65625rem] font-mono tabular-nums text-[#4E4296] dark:bg-[#2A2644] dark:text-[#D5CEFF]">
                     {searchMatchIds.length > 0
                       ? `${activeSearchIndex + 1} / ${searchMatchIds.length}`
                       : 'No matches'}
@@ -1516,7 +1611,7 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
                 <button
                   type="button"
                   onClick={() => loadOlderMessages()}
-                  className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#5A5576] hover:text-[#1D1B2B] dark:text-[#A4A0BC] dark:hover:text-white bg-white/90 dark:bg-[#1E1C2E]/90 border border-[#E6E3F4] dark:border-[#2C2A3F] px-3 py-1 rounded-full shadow-2xs transition-colors"
+                  className="inline-flex items-center gap-1.5 text-[0.6875rem] font-medium text-[#5A5576] hover:text-[#1D1B2B] dark:text-[#A4A0BC] dark:hover:text-white bg-white/90 dark:bg-[#1E1C2E]/90 border border-[#E6E3F4] dark:border-[#2C2A3F] px-3 py-1 rounded-full shadow-2xs transition-colors"
                 >
                   <RefreshCw className="h-3 w-3" />
                   <span>Load older messages</span>
@@ -1568,7 +1663,7 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
                   <AlertTriangle className="h-4 w-4" />
                   <span>Could not load message history</span>
                 </div>
-                <p className="text-[11px] mt-1 text-red-700 dark:text-red-400">{error}</p>
+                <p className="text-[0.6875rem] mt-1 text-red-700 dark:text-red-400">{error}</p>
               </div>
             )}
 
@@ -1626,6 +1721,9 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
                         )}
                         showAvatar={true}
                         isAdminOverride={Boolean(isAdmin || isImpersonating)}
+                        isPinnedMessage={conversation.pinned_message_id === msg.id}
+                        onToggleStar={handleToggleStarMessage}
+                        onTogglePin={onPinMessage ? handleTogglePinMessage : undefined}
                       />
                     </React.Fragment>
                   );
@@ -1678,7 +1776,7 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
                       <span className="h-1.5 w-1.5 rounded-full bg-violet-600 dark:bg-[#D9F99D] animate-bounce [animation-delay:-0.15s]" />
                       <span className="h-1.5 w-1.5 rounded-full bg-violet-600 dark:bg-[#D9F99D] animate-bounce" />
                     </span>
-                    <span className="text-[11.5px] font-medium text-slate-700 dark:text-slate-200 reading:text-[#47321B]">
+                    <span className="text-[0.71875rem] font-medium text-slate-700 dark:text-slate-200 reading:text-[#47321B]">
                       {typingDisplayText}...
                     </span>
                   </div>
@@ -1699,7 +1797,7 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
             aria-label="Scroll to newest messages"
           >
             {conversation.unread_count > 0 && (
-              <span className="absolute -top-2.5 flex h-4 min-w-5 items-center justify-center rounded-full bg-[#D9F99D] px-1 text-[10px] font-bold text-[#1A2E05] font-mono tabular-nums shadow-xs">
+              <span className="absolute -top-2.5 flex h-4 min-w-5 items-center justify-center rounded-full bg-[#D9F99D] px-1 text-[0.625rem] font-bold text-[#1A2E05] font-mono tabular-nums shadow-xs">
                 {conversation.unread_count}
               </span>
             )}
@@ -1718,7 +1816,7 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
               className="overflow-hidden border-t border-[#E6E2F5] bg-[#F7F5FF]/95 px-4 dark:border-white/8 dark:bg-[#1A1829]/95 reading:border-[#DECBB0] reading:bg-[#F3E9D8]/95 shrink-0 z-10"
               aria-live="polite"
             >
-              <div className="flex items-center justify-between py-1.5 text-[11.5px]">
+              <div className="flex items-center justify-between py-1.5 text-[0.71875rem]">
                 <div className="flex items-center gap-2 min-w-0">
                   <span className="inline-flex items-center gap-1 rounded-full bg-[#6D5CE7]/15 px-2 py-0.5 text-[#5E4BD8] dark:bg-[#D9F99D]/15 dark:text-[#D9F99D] reading:bg-[#8C5E24]/15 reading:text-[#7D521E]">
                     <span className="h-1.5 w-1.5 rounded-full bg-current animate-bounce [animation-delay:-0.28s]" />
@@ -1733,7 +1831,7 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
                   <button
                     type="button"
                     onClick={() => scrollToBottom('smooth')}
-                    className="text-[10.5px] font-semibold text-[#6D5CE7] hover:underline dark:text-[#D9F99D] shrink-0"
+                    className="text-[0.65625rem] font-semibold text-[#6D5CE7] hover:underline dark:text-[#D9F99D] shrink-0"
                   >
                     Jump to bottom
                   </button>
@@ -1751,10 +1849,10 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
                 <ShieldAlert className="h-5 w-5" />
               </div>
               <div className="min-w-0 flex-1">
-                <p className="text-xs sm:text-[13px] font-bold tracking-tight text-rose-200">
+                <p className="text-xs sm:text-[0.8125rem] font-bold tracking-tight text-rose-200">
                   You Have Been Blocked by {displayName}
                 </p>
-                <p className="mt-0.5 text-[11px] leading-snug text-rose-200/75">
+                <p className="mt-0.5 text-[0.6875rem] leading-snug text-rose-200/75">
                   Encrypted messaging, voice &amp; video calls, stories, profile photo, and live
                   online / last-seen activity are unavailable in this conversation.
                 </p>
@@ -1769,10 +1867,10 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
                   <Ban className="h-5 w-5" />
                 </div>
                 <div className="min-w-0 flex-1">
-                  <p className="text-xs sm:text-[13px] font-bold tracking-tight text-amber-200">
+                  <p className="text-xs sm:text-[0.8125rem] font-bold tracking-tight text-amber-200">
                     You Blocked {displayName} • Unblock to Send a Message or Call
                   </p>
-                  <p className="mt-0.5 text-[11px] leading-snug text-amber-100/75">
+                  <p className="mt-0.5 text-[0.6875rem] leading-snug text-amber-100/75">
                     Please unblock {displayName} to resume encrypted messaging and voice or video
                     calls.
                   </p>
@@ -1788,6 +1886,13 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
                   <span>Unblock Contact</span>
                 </button>
               )}
+            </div>
+          </div>
+        ) : isOnlyAdminsCanMessageLocked ? (
+          <div className="shrink-0 border-t border-[#E6E2F5] bg-[#F7F5FF] px-[1rem] py-[0.875rem] text-center dark:border-white/10 dark:bg-[#191727]">
+            <div className="mx-auto inline-flex items-center gap-[0.5rem] rounded-full border border-[#DDD6FA] bg-white px-[0.875rem] py-[0.375rem] text-[0.75rem] font-semibold text-[#4D447A] shadow-2xs dark:border-[#322C50] dark:bg-[#232038] dark:text-[#D5CEFF]">
+              <Lock className="h-[0.8125rem] w-[0.8125rem] text-[#6D5CE7] dark:text-[#D9F99D]" />
+              <span>Only admins can send messages to this group</span>
             </div>
           </div>
         ) : (
@@ -1815,14 +1920,20 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
           <ConversationDetailsPanel
             conversation={conversation}
             currentUserProfile={profile}
+            isSuperAdmin={Boolean(isAdmin || isImpersonating)}
             messages={messages}
             onOpenExportArchive={() => setIsExportModalOpen(true)}
             onStartNewChat={onStartNewChat}
             onUpdateDisappearingTimer={onUpdateDisappearingTimer}
             onUpdateGroup={onUpdateGroup}
+            onUpdateGroupPrivacy={onUpdateGroupPrivacy}
             onAddGroupMembers={onAddGroupMembers}
             onRemoveGroupMember={onRemoveGroupMember}
             onLeaveGroup={onLeaveGroup}
+            onDeleteGroup={onDeleteGroup}
+            onJoinGroupByInvite={onJoinGroupByInvite}
+            onClearChat={handleClearChat}
+            onJumpToMessage={handleJumpToMessage}
             onInspectProfile={(p) =>
               setInspectedProfile(
                 isBlockedByThem && otherUser && p.id === otherUser.id
@@ -1857,6 +1968,7 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
             <ConversationDetailsPanel
               conversation={conversation}
               currentUserProfile={profile}
+              isSuperAdmin={Boolean(isAdmin || isImpersonating)}
               messages={messages}
               onOpenExportArchive={() => {
                 setMobileDetailsOpen(false);
@@ -1868,12 +1980,28 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
               }}
               onUpdateDisappearingTimer={onUpdateDisappearingTimer}
               onUpdateGroup={onUpdateGroup}
+              onUpdateGroupPrivacy={onUpdateGroupPrivacy}
               onAddGroupMembers={onAddGroupMembers}
               onRemoveGroupMember={onRemoveGroupMember}
               onLeaveGroup={async (convId) => {
                 const ok = await onLeaveGroup?.(convId);
                 if (ok) setMobileDetailsOpen(false);
                 return Boolean(ok);
+              }}
+              onDeleteGroup={async (convId) => {
+                const ok = await onDeleteGroup?.(convId);
+                if (ok) setMobileDetailsOpen(false);
+                return Boolean(ok);
+              }}
+              onJoinGroupByInvite={onJoinGroupByInvite}
+              onClearChat={async () => {
+                const ok = await handleClearChat();
+                setMobileDetailsOpen(false);
+                return ok;
+              }}
+              onJumpToMessage={(msgId) => {
+                setMobileDetailsOpen(false);
+                handleJumpToMessage(msgId);
               }}
               onInspectProfile={(p) => {
                 setMobileDetailsOpen(false);

@@ -58,10 +58,10 @@ export const AdminBadge = React.memo(function AdminBadge({
 }: AdminBadgeProps) {
   const sizeClasses =
     size === 'xs'
-      ? 'px-1.5 py-[1px] text-[9px] gap-1 rounded-md'
+      ? 'px-1.5 py-[0.0625rem] text-[0.5625rem] gap-1 rounded-md'
       : size === 'md'
-      ? 'px-2.5 py-0.5 text-[11px] gap-1.5 rounded-lg'
-      : 'px-2 py-0.5 text-[10px] gap-1 rounded-md';
+      ? 'px-2.5 py-0.5 text-[0.6875rem] gap-1.5 rounded-lg'
+      : 'px-2 py-0.5 text-[0.625rem] gap-1 rounded-md';
 
   const iconClasses =
     size === 'xs'

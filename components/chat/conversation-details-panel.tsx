@@ -49,6 +49,10 @@ import {
   Ban,
   Unlock,
   ShieldAlert,
+  Star,
+  Trash2,
+  Share2,
+  Settings2,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { compressAvatarImageFile } from '@/lib/utils/image-compressor';
@@ -64,6 +68,7 @@ interface ConversationDetailsPanelProps {
   conversation: ConversationSummary | null;
   currentUserProfile?: UserProfile | null;
   messages?: ExtendedMessage[];
+  isSuperAdmin?: boolean;
   onOpenExportArchive?: () => void;
   onStartNewChat?: () => void;
   onUpdateDisappearingTimer?: (
@@ -74,6 +79,10 @@ interface ConversationDetailsPanelProps {
     conversationId: string,
     updates: { title?: string; description?: string; avatarUrl?: string }
   ) => Promise<boolean>;
+  onUpdateGroupPrivacy?: (
+    conversationId: string,
+    settings: { onlyAdminsCanMessage?: boolean; onlyAdminsCanEditInfo?: boolean }
+  ) => Promise<boolean>;
   onAddGroupMembers?: (
     conversationId: string,
     newMemberIds: string[]
@@ -83,6 +92,10 @@ interface ConversationDetailsPanelProps {
     targetUserId: string
   ) => Promise<boolean>;
   onLeaveGroup?: (conversationId: string) => Promise<boolean>;
+  onDeleteGroup?: (conversationId: string) => Promise<boolean>;
+  onJoinGroupByInvite?: (inviteCodeOrLink: string) => Promise<boolean>;
+  onClearChat?: () => Promise<boolean>;
+  onJumpToMessage?: (messageId: string) => void;
   onInspectProfile?: (profile: UserProfile) => void;
   onBlockUser?: () => void;
   onUnblockUser?: () => void;
@@ -94,13 +107,19 @@ export function ConversationDetailsPanel({
   conversation,
   currentUserProfile,
   messages = [],
+  isSuperAdmin = false,
   onOpenExportArchive,
   onStartNewChat,
   onUpdateDisappearingTimer,
   onUpdateGroup,
+  onUpdateGroupPrivacy,
   onAddGroupMembers,
   onRemoveGroupMember,
   onLeaveGroup,
+  onDeleteGroup,
+  onJoinGroupByInvite,
+  onClearChat,
+  onJumpToMessage,
   onInspectProfile,
   onBlockUser,
   onUnblockUser,
@@ -109,9 +128,16 @@ export function ConversationDetailsPanel({
 }: ConversationDetailsPanelProps) {
   const [isBioExpanded, setIsBioExpanded] = React.useState(false);
   const [copiedHandle, setCopiedHandle] = React.useState(false);
+  const [copiedInviteLink, setCopiedInviteLink] = React.useState(false);
+  const [inviteJoinInput, setInviteJoinInput] = React.useState('');
+  const [isJoiningByInvite, setIsJoiningByInvite] = React.useState(false);
   const [isUpdatingTimer, setIsUpdatingTimer] = React.useState(false);
+  const [isUpdatingPrivacy, setIsUpdatingPrivacy] = React.useState(false);
+  const [isDeletingGroup, setIsDeletingGroup] = React.useState(false);
+  const [showDeleteGroupConfirm, setShowDeleteGroupConfirm] = React.useState(false);
+  const [isClearingChat, setIsClearingChat] = React.useState(false);
   const [activeVaultTab, setActiveVaultTab] = React.useState<
-    'media' | 'files' | 'voice' | null
+    'media' | 'files' | 'voice' | 'starred' | null
   >(null);
   const [downloadingVaultId, setDownloadingVaultId] = React.useState<string | null>(null);
 
@@ -193,8 +219,15 @@ export function ConversationDetailsPanel({
 
   const isGroup = conversation?.type === 'group';
   const currentUserId = currentUserProfile?.id || '';
+  const isGroupOwner = Boolean(isGroup && currentUserId && conversation?.created_by === currentUserId);
   const isAdmin = Boolean(
-    isGroup && currentUserId && conversation?.admin_ids?.includes(currentUserId)
+    isGroup &&
+      (isSuperAdmin ||
+        isGroupOwner ||
+        (currentUserId && conversation?.admin_ids?.includes(currentUserId)))
+  );
+  const canEditGroupInfo = Boolean(
+    isGroup && (isAdmin || !conversation?.only_admins_can_edit_info)
   );
 
   const otherUser = conversation?.other_participant || null;
@@ -244,9 +277,14 @@ export function ConversationDetailsPanel({
     const mediaList: MessageAttachment[] = [];
     const fileList: MessageAttachment[] = [];
     const voiceList: MessageAttachment[] = [];
+    const starredList: ExtendedMessage[] = [];
 
     for (const msg of messages) {
-      if (msg.deleted_at || !msg.attachments) continue;
+      if (msg.deleted_at) continue;
+      if (msg.is_starred) {
+        starredList.push(msg);
+      }
+      if (!msg.attachments) continue;
       for (const att of msg.attachments) {
         const mime = inferClientMimeType(att.file_name, att.mime_type);
         if (mime.startsWith('image/') || mime.startsWith('video/')) {
@@ -263,12 +301,78 @@ export function ConversationDetailsPanel({
       images: mediaList.length,
       files: fileList.length,
       voice: voiceList.length,
+      starred: starredList.length,
       mediaList: mediaList.slice().reverse(),
       fileList: fileList.slice().reverse(),
       voiceList: voiceList.slice().reverse(),
+      starredList: starredList.slice().reverse(),
       totalMessages: messages.filter((m) => !m.deleted_at && m.message_type !== 'system').length,
     };
   }, [messages]);
+
+  const handleCopyGroupInviteLink = async () => {
+    if (!conversation) return;
+    const origin = typeof window !== 'undefined' ? window.location.origin : '';
+    const link = `${origin}/?joinGroup=${encodeURIComponent(conversation.id)}`;
+    try {
+      await navigator.clipboard.writeText(link);
+      setCopiedInviteLink(true);
+      toast.success('Group invite link copied to clipboard!');
+      window.setTimeout(() => setCopiedInviteLink(false), 2000);
+    } catch {
+      toast.error('Unable to copy group invite link');
+    }
+  };
+
+  const handleJoinByInviteSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onJoinGroupByInvite || !inviteJoinInput.trim()) return;
+    setIsJoiningByInvite(true);
+    try {
+      const ok = await onJoinGroupByInvite(inviteJoinInput.trim());
+      if (ok) {
+        setInviteJoinInput('');
+      }
+    } finally {
+      setIsJoiningByInvite(false);
+    }
+  };
+
+  const handleTogglePrivacySetting = async (
+    field: 'onlyAdminsCanMessage' | 'onlyAdminsCanEditInfo',
+    nextVal: boolean
+  ) => {
+    if (!conversation || !onUpdateGroupPrivacy || !isAdmin) return;
+    setIsUpdatingPrivacy(true);
+    try {
+      await onUpdateGroupPrivacy(conversation.id, { [field]: nextVal });
+    } finally {
+      setIsUpdatingPrivacy(false);
+    }
+  };
+
+  const handleDeleteGroupConfirmed = async () => {
+    if (!conversation || !onDeleteGroup || !isAdmin) return;
+    setIsDeletingGroup(true);
+    try {
+      const ok = await onDeleteGroup(conversation.id);
+      if (ok) {
+        setShowDeleteGroupConfirm(false);
+      }
+    } finally {
+      setIsDeletingGroup(false);
+    }
+  };
+
+  const handleClearChatClick = async () => {
+    if (!conversation || !onClearChat) return;
+    setIsClearingChat(true);
+    try {
+      await onClearChat();
+    } finally {
+      setIsClearingChat(false);
+    }
+  };
 
   const handleVaultDownload = async (att: MessageAttachment) => {
     try {
@@ -399,9 +503,9 @@ export function ConversationDetailsPanel({
           </button>
         )}
 
-        {/* Centered Avatar / Emblem with Group DP Upload for Group Admins */}
+        {/* Centered Avatar / Emblem with Group DP Upload */}
         <div className="flex flex-col items-center text-center pt-1">
-          {isGroup && isAdmin && onUpdateGroup && (
+          {isGroup && canEditGroupInfo && onUpdateGroup && (
             <input
               ref={groupDpInputRef}
               type="file"
@@ -414,7 +518,7 @@ export function ConversationDetailsPanel({
           {conversation ? (
             <div className="relative mb-3">
               {isGroup && !avatarUrl ? (
-                <div className="flex h-14 w-14 items-center justify-center rounded-full bg-gradient-to-br from-[#6D5CE7] to-[#A78BFA] text-white ring-2 ring-white/15 shadow-sm">
+                <div className="flex h-14 w-14 aspect-square shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#6D5CE7] to-[#A78BFA] text-white ring-2 ring-white/15 shadow-sm">
                   <Users className="h-6 w-6" />
                 </div>
               ) : (
@@ -432,7 +536,7 @@ export function ConversationDetailsPanel({
                         : `Click to view ${displayName}'s full-size DP`
                       : displayName
                   }
-                  className={`rounded-full p-1 bg-white/8 ring-1 ring-white/15 ${
+                  className={`aspect-square shrink-0 rounded-full p-1 bg-white/8 ring-1 ring-white/15 ${
                     !isGroup && !isBlockedByThem && otherUser && onInspectProfile
                       ? 'cursor-pointer transition-transform hover:scale-105 active:scale-95'
                       : ''
@@ -448,12 +552,12 @@ export function ConversationDetailsPanel({
                 </button>
               )}
 
-              {isGroup && isAdmin && onUpdateGroup && (
+              {isGroup && canEditGroupInfo && onUpdateGroup && (
                 <button
                   type="button"
                   disabled={isUploadingGroupDp}
                   onClick={() => groupDpInputRef.current?.click()}
-                  className="absolute -bottom-1 -right-1 flex h-7 w-7 items-center justify-center rounded-full bg-[#D9F99D] text-[#1A2E05] shadow-md ring-2 ring-[#262433] hover:bg-[#CCF582] transition-transform hover:scale-105 cursor-pointer disabled:opacity-60"
+                  className="absolute -bottom-1 -right-1 flex h-7 w-7 aspect-square items-center justify-center rounded-full bg-[#D9F99D] text-[#1A2E05] shadow-md ring-2 ring-[#262433] hover:bg-[#CCF582] transition-transform hover:scale-105 cursor-pointer disabled:opacity-60"
                   title="Upload Group DP"
                   aria-label="Upload Group DP"
                 >
@@ -466,7 +570,7 @@ export function ConversationDetailsPanel({
               )}
             </div>
           ) : (
-            <div className="mb-3 flex h-14 w-14 items-center justify-center rounded-full bg-white/10 ring-1 ring-white/15 text-[#D8CEFF]">
+            <div className="mb-3 flex h-14 w-14 aspect-square shrink-0 items-center justify-center rounded-full bg-white/10 ring-1 ring-white/15 text-[#D8CEFF]">
               <Shield className="h-6 w-6" strokeWidth={2} />
             </div>
           )}
@@ -487,21 +591,21 @@ export function ConversationDetailsPanel({
                 value={draftDescription}
                 onChange={(e) => setDraftDescription(e.target.value)}
                 placeholder="Group description (optional)"
-                className="h-8 w-full rounded-lg border border-white/15 bg-white/10 px-2.5 text-[11px] text-white placeholder:text-white/50 focus:border-[#D9F99D] focus:outline-none"
+                className="h-8 w-full rounded-lg border border-white/15 bg-white/10 px-2.5 text-[0.6875rem] text-white placeholder:text-white/50 focus:border-[#D9F99D] focus:outline-none"
               />
               <div className="flex items-center justify-end gap-1.5 pt-0.5">
                 <button
                   type="button"
                   onClick={() => setIsEditingGroup(false)}
                   disabled={isSavingGroup}
-                  className="rounded-lg px-2.5 py-1 text-[11px] text-[#C4C0D8] hover:bg-white/10"
+                  className="rounded-lg px-2.5 py-1 text-[0.6875rem] text-[#C4C0D8] hover:bg-white/10"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={isSavingGroup || !draftTitle.trim()}
-                  className="inline-flex items-center gap-1 rounded-lg bg-[#D9F99D] px-2.5 py-1 text-[11px] font-bold text-[#1A2E05] hover:bg-[#CCF582] disabled:opacity-50"
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#D9F99D] px-2.5 py-1 text-[0.6875rem] font-bold text-[#1A2E05] hover:bg-[#CCF582] disabled:opacity-50"
                 >
                   {isSavingGroup && <Loader2 className="h-3 w-3 animate-spin" />}
                   <span>Save</span>
@@ -511,13 +615,13 @@ export function ConversationDetailsPanel({
           ) : (
             <>
               <div className="flex flex-wrap items-center justify-center gap-1.5 max-w-full">
-                <h3 className="text-[15px] font-semibold tracking-tight text-white truncate">
+                <h3 className="text-[0.9375rem] font-semibold tracking-tight text-white truncate">
                   {displayName}
                 </h3>
                 {!isGroup && isAdminUserProfile(otherUser) && (
                   <AdminBadge size="xs" />
                 )}
-                {isGroup && isAdmin && onUpdateGroup ? (
+                {isGroup && canEditGroupInfo && onUpdateGroup ? (
                   <button
                     type="button"
                     onClick={handleStartEditGroup}
@@ -532,7 +636,7 @@ export function ConversationDetailsPanel({
                 )}
               </div>
 
-              <p className="mt-0.5 text-[11px] font-medium text-[#9D98B5]">
+              <p className="mt-0.5 text-[0.6875rem] font-medium text-[#9D98B5]">
                 {conversation
                   ? isGroup
                     ? `${conversation.participants?.length || groupMembers.length} members · ${groupOnlineCount} online`
@@ -557,7 +661,7 @@ export function ConversationDetailsPanel({
         {!isEditingGroup && (
           <div className="mt-4">
             <p
-              className={`text-[11.5px] leading-relaxed text-[#B6B2C9] ${
+              className={`text-[0.71875rem] leading-relaxed text-[#B6B2C9] ${
                 isBioExpanded ? '' : 'line-clamp-3'
               }`}
             >
@@ -567,7 +671,7 @@ export function ConversationDetailsPanel({
               <button
                 type="button"
                 onClick={() => setIsBioExpanded((prev) => !prev)}
-                className="mt-2 mx-auto flex items-center gap-1 text-[11px] font-medium text-[#EAE7FA] hover:text-white transition-colors"
+                className="mt-2 mx-auto flex items-center gap-1 text-[0.6875rem] font-medium text-[#EAE7FA] hover:text-white transition-colors"
               >
                 <span>{isBioExpanded ? 'Show Less' : 'View All'}</span>
                 {isBioExpanded ? (
@@ -607,7 +711,7 @@ export function ConversationDetailsPanel({
             </div>
 
             {conversation && isBlockedByThem && (
-              <div className="flex items-center gap-2 rounded-xl border border-rose-500/30 bg-rose-500/15 px-3 py-2 text-[11px] font-medium text-rose-200">
+              <div className="flex items-center gap-2 rounded-xl border border-rose-500/30 bg-rose-500/15 px-3 py-2 text-[0.6875rem] font-medium text-rose-200">
                 <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-rose-400" />
                 <span>This contact has blocked you.</span>
               </div>
@@ -628,12 +732,119 @@ export function ConversationDetailsPanel({
               <button
                 type="button"
                 onClick={onBlockUser}
-                className="flex w-full items-center justify-center gap-2 rounded-xl border border-rose-500/25 bg-rose-500/10 px-3 py-1.5 text-[11px] font-semibold text-rose-300 transition-colors hover:bg-rose-500/20 cursor-pointer"
+                className="flex w-full items-center justify-center gap-2 rounded-xl border border-rose-500/25 bg-rose-500/10 px-3 py-1.5 text-[0.6875rem] font-semibold text-rose-300 transition-colors hover:bg-rose-500/20 cursor-pointer"
               >
                 <Ban className="h-3.5 w-3.5" />
                 <span>Block {displayName}</span>
               </button>
             )}
+          </div>
+        )}
+
+        {/* Group Invite Link & Group Privacy Permissions (WhatsApp-style) */}
+        {isGroup && conversation && (
+          <div className="mt-4 space-y-2.5 border-t border-white/8 pt-3.5">
+            {/* Group Invite Link Card */}
+            <div className="rounded-xl border border-white/10 bg-[#181623]/90 p-2.5 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-[0.66rem] font-semibold uppercase tracking-wider text-[#D5D1E8]">
+                  <Share2 className="h-3.5 w-3.5 text-[#D9F99D]" />
+                  <span>Group Invite Link</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyGroupInviteLink()}
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#D9F99D] px-2.5 py-1 text-[0.65rem] font-bold text-[#1A2E05] hover:bg-[#CCF582] transition-colors cursor-pointer"
+                >
+                  {copiedInviteLink ? (
+                    <>
+                      <Check className="h-3 w-3" />
+                      <span>Copied Link</span>
+                    </>
+                  ) : (
+                    <>
+                      <Link2 className="h-3 w-3" />
+                      <span>Copy Invite Link</span>
+                    </>
+                  )}
+                </button>
+              </div>
+              <p className="text-[0.62rem] text-[#9D98B5] leading-snug">
+                Anyone with this link or code (<span className="font-mono text-[#E2DEFA]">{conversation.id}</span>) can join this group directly.
+              </p>
+
+              {onJoinGroupByInvite && (
+                <form onSubmit={handleJoinByInviteSubmit} className="flex items-center gap-1.5 pt-0.5">
+                  <input
+                    type="text"
+                    value={inviteJoinInput}
+                    onChange={(e) => setInviteJoinInput(e.target.value)}
+                    placeholder="Paste group invite link or code to join..."
+                    className="h-7 flex-1 rounded-lg border border-white/12 bg-white/6 px-2 text-[0.65rem] text-white placeholder:text-white/40 focus:border-[#D9F99D] focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={isJoiningByInvite || !inviteJoinInput.trim()}
+                    className="rounded-lg bg-white/12 px-2.5 py-1 text-[0.64rem] font-semibold text-white hover:bg-white/20 disabled:opacity-45 cursor-pointer"
+                  >
+                    {isJoiningByInvite ? '...' : 'Join'}
+                  </button>
+                </form>
+              )}
+            </div>
+
+            {/* Group Privacy Permissions Card */}
+            <div className="rounded-xl border border-white/10 bg-[#181623]/90 p-2.5 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="inline-flex items-center gap-1.5 text-[0.66rem] font-semibold uppercase tracking-wider text-[#D5D1E8]">
+                  <Settings2 className="h-3.5 w-3.5 text-[#B5A8FF]" />
+                  <span>Group Privacy Permissions</span>
+                </span>
+                {!isAdmin && (
+                  <span className="text-[0.58rem] font-mono text-[#948FAD]">Admins Only</span>
+                )}
+              </div>
+
+              <label className="flex items-center justify-between gap-2 rounded-lg bg-white/5 px-2.5 py-1.5 text-left">
+                <div className="min-w-0">
+                  <p className="text-[0.68rem] font-semibold text-white">
+                    Only Admins Can Send Messages
+                  </p>
+                  <p className="text-[0.59rem] text-[#9D98B5]">
+                    When on, only group admins can post messages in this group
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  disabled={!isAdmin || isUpdatingPrivacy}
+                  checked={Boolean(conversation.only_admins_can_message)}
+                  onChange={(e) =>
+                    void handleTogglePrivacySetting('onlyAdminsCanMessage', e.target.checked)
+                  }
+                  className="h-4 w-4 shrink-0 accent-[#D9F99D] cursor-pointer disabled:opacity-50"
+                />
+              </label>
+
+              <label className="flex items-center justify-between gap-2 rounded-lg bg-white/5 px-2.5 py-1.5 text-left">
+                <div className="min-w-0">
+                  <p className="text-[0.68rem] font-semibold text-white">
+                    Only Admins Can Edit Group Info &amp; DP
+                  </p>
+                  <p className="text-[0.59rem] text-[#9D98B5]">
+                    Restrict updating group DP, name, description &amp; members to admins
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  disabled={!isAdmin || isUpdatingPrivacy}
+                  checked={Boolean(conversation.only_admins_can_edit_info)}
+                  onChange={(e) =>
+                    void handleTogglePrivacySetting('onlyAdminsCanEditInfo', e.target.checked)
+                  }
+                  className="h-4 w-4 shrink-0 accent-[#D9F99D] cursor-pointer disabled:opacity-50"
+                />
+              </label>
+            </div>
           </div>
         )}
 
@@ -644,11 +855,11 @@ export function ConversationDetailsPanel({
               <span className="text-xs font-semibold text-white">
                 Members ({conversation.participants?.length || groupMembers.length})
               </span>
-              {isAdmin && onAddGroupMembers && (conversation.participants?.length || 0) < 20 && (
+              {canEditGroupInfo && onAddGroupMembers && (conversation.participants?.length || 0) < 20 && (
                 <button
                   type="button"
                   onClick={() => void handleToggleAddMember()}
-                  className="inline-flex items-center gap-1 rounded-full bg-[#D9F99D]/15 px-2 py-0.5 text-[10.5px] font-semibold text-[#D9F99D] hover:bg-[#D9F99D]/25 transition-colors"
+                  className="inline-flex items-center gap-1 rounded-full bg-[#D9F99D]/15 px-2 py-0.5 text-[0.65625rem] font-semibold text-[#D9F99D] hover:bg-[#D9F99D]/25 transition-colors"
                 >
                   <UserPlus className="h-3 w-3" />
                   <span>{isAddMemberOpen ? 'Done' : 'Add'}</span>
@@ -656,16 +867,16 @@ export function ConversationDetailsPanel({
               )}
             </div>
 
-            {/* Expandable Add Member Picker (Admins Only) */}
-            {isAddMemberOpen && isAdmin && (
+            {/* Expandable Add Member Picker */}
+            {isAddMemberOpen && canEditGroupInfo && (
               <div className="mb-3 rounded-xl border border-white/12 bg-white/5 p-2 space-y-1 max-h-36 overflow-y-auto">
                 {isLoadingAvailable ? (
-                  <div className="flex items-center justify-center py-3 text-[11px] text-[#ABA6C4] gap-1.5">
+                  <div className="flex items-center justify-center py-3 text-[0.6875rem] text-[#ABA6C4] gap-1.5">
                     <Loader2 className="h-3 w-3 animate-spin" />
                     <span>Loading contacts...</span>
                   </div>
                 ) : availableUsers.length === 0 ? (
-                  <p className="py-2 text-center text-[11px] text-[#9D98B5]">
+                  <p className="py-2 text-center text-[0.6875rem] text-[#9D98B5]">
                     No more discoverable contacts to add.
                   </p>
                 ) : (
@@ -680,7 +891,7 @@ export function ConversationDetailsPanel({
                           fallbackText={candidate.display_name}
                           size="xs"
                         />
-                        <span className="text-[11px] font-medium text-white truncate">
+                        <span className="text-[0.6875rem] font-medium text-white truncate">
                           {candidate.display_name}
                         </span>
                       </div>
@@ -688,7 +899,7 @@ export function ConversationDetailsPanel({
                         type="button"
                         disabled={busyMemberId === candidate.id}
                         onClick={() => void handleAddSingleMember(candidate)}
-                        className="rounded-md bg-[#D9F99D] px-2 py-0.5 text-[10px] font-bold text-[#1A2E05] hover:bg-[#CCF582] disabled:opacity-50 shrink-0"
+                        className="rounded-md bg-[#D9F99D] px-2 py-0.5 text-[0.625rem] font-bold text-[#1A2E05] hover:bg-[#CCF582] disabled:opacity-50 shrink-0"
                       >
                         {busyMemberId === candidate.id ? '...' : 'Add'}
                       </button>
@@ -730,12 +941,12 @@ export function ConversationDetailsPanel({
                       />
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5">
-                          <p className="text-[11.5px] font-semibold text-white truncate">
+                          <p className="text-[0.71875rem] font-semibold text-white truncate">
                             {isSelf ? `${member.display_name} (You)` : member.display_name}
                           </p>
                           {isAdminUserProfile(member) && <AdminBadge size="xs" />}
                         </div>
-                        <p className="text-[10px] text-[#9D98B5] truncate">
+                        <p className="text-[0.625rem] text-[#9D98B5] truncate">
                           @{member.username}
                         </p>
                       </div>
@@ -743,7 +954,7 @@ export function ConversationDetailsPanel({
 
                     <div className="flex items-center gap-1 shrink-0">
                       {memberIsAdmin && !isAdminUserProfile(member) && (
-                        <span className="inline-flex items-center gap-0.5 rounded-full bg-[#7A68F0]/25 px-1.5 py-0.5 text-[9.5px] font-semibold text-[#D5CEFF]">
+                        <span className="inline-flex items-center gap-0.5 rounded-full bg-[#7A68F0]/25 px-1.5 py-0.5 text-[0.59375rem] font-semibold text-[#D5CEFF]">
                           <Crown className="h-2.5 w-2.5" />
                           <span>Group Host</span>
                         </span>
@@ -770,28 +981,70 @@ export function ConversationDetailsPanel({
               })}
             </div>
 
-            {/* Leave Group Action */}
-            {onLeaveGroup && (conversation.participants?.length || 0) > 1 && (
-              <button
-                type="button"
-                disabled={isLeaving}
-                onClick={() => void handleLeave()}
-                className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-xl border border-red-400/25 bg-red-500/10 py-2 text-[11.5px] font-semibold text-red-200 hover:bg-red-500/20 transition-colors disabled:opacity-50"
-              >
-                {isLeaving ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <LogOut className="h-3.5 w-3.5" />
-                )}
-                <span>Leave Group</span>
-              </button>
-            )}
+            {/* Leave Group & Delete Group Actions */}
+            <div className="mt-3 flex flex-col gap-2">
+              {onLeaveGroup && (conversation.participants?.length || 0) > 1 && (
+                <button
+                  type="button"
+                  disabled={isLeaving}
+                  onClick={() => void handleLeave()}
+                  className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-amber-400/25 bg-amber-500/10 py-2 text-[0.71875rem] font-semibold text-amber-200 hover:bg-amber-500/20 transition-colors disabled:opacity-50 cursor-pointer"
+                >
+                  {isLeaving ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <LogOut className="h-3.5 w-3.5" />
+                  )}
+                  <span>Leave Group</span>
+                </button>
+              )}
+
+              {isAdmin && onDeleteGroup && (
+                <>
+                  {!showDeleteGroupConfirm ? (
+                    <button
+                      type="button"
+                      onClick={() => setShowDeleteGroupConfirm(true)}
+                      className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-red-400/35 bg-red-500/15 py-2 text-[0.71875rem] font-bold text-red-200 hover:bg-red-500/25 transition-colors cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      <span>Delete Group (Owner / Admin)</span>
+                    </button>
+                  ) : (
+                    <div className="rounded-xl border border-red-500/40 bg-red-950/60 p-2.5 space-y-2">
+                      <p className="text-[0.66rem] text-red-200 leading-snug">
+                        Permanently delete <strong>{displayName}</strong> and all messages for all members?
+                      </p>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setShowDeleteGroupConfirm(false)}
+                          disabled={isDeletingGroup}
+                          className="flex-1 rounded-lg bg-white/10 py-1.5 text-[0.65rem] font-semibold text-white hover:bg-white/20"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteGroupConfirmed()}
+                          disabled={isDeletingGroup}
+                          className="flex-1 inline-flex items-center justify-center gap-1 rounded-lg bg-red-600 py-1.5 text-[0.65rem] font-bold text-white hover:bg-red-500 disabled:opacity-50"
+                        >
+                          {isDeletingGroup && <Loader2 className="h-3 w-3 animate-spin" />}
+                          <span>Confirm Delete</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
           </div>
         ) : (
           <div className="mt-4 border-t border-white/8 pt-3.5">
             <div className="flex items-center justify-between mb-2.5">
               <span className="text-xs font-semibold text-white">Participants</span>
-              <span className="text-[11px] text-[#9D98B5] font-mono tabular-nums">
+              <span className="text-[0.6875rem] text-[#9D98B5] font-mono tabular-nums">
                 {conversation ? 'Direct 1:1' : 'Personal'}
               </span>
             </div>
@@ -815,10 +1068,10 @@ export function ConversationDetailsPanel({
                   />
                 )}
               </div>
-              <span className="ml-2 inline-flex h-8 min-w-8 items-center justify-center rounded-full bg-[#D9F99D] px-2 text-[11px] font-bold text-[#1B2A0A] font-mono tabular-nums">
+              <span className="ml-2 inline-flex h-8 min-w-8 items-center justify-center rounded-full bg-[#D9F99D] px-2 text-[0.6875rem] font-bold text-[#1B2A0A] font-mono tabular-nums">
                 {conversation ? '2' : '1'}
               </span>
-              <span className="ml-2.5 text-[11px] text-[#ABA6C4] truncate">
+              <span className="ml-2.5 text-[0.6875rem] text-[#ABA6C4] truncate">
                 {conversation ? 'Rules Verified' : 'You'}
               </span>
             </div>
@@ -995,7 +1248,7 @@ export function ConversationDetailsPanel({
       </div>
 
       {/* Bottom Dark Sculptural Wave Card: Real Shared Vault & Security Status */}
-      <div className="relative flex-1 min-h-[220px] rounded-2xl bg-[#13121A] p-5 text-white overflow-hidden flex flex-col justify-between border border-white/6 shadow-sm">
+      <div className="relative flex-1 min-h-[13.75rem] rounded-2xl bg-[#13121A] p-5 text-white overflow-hidden flex flex-col justify-between border border-white/6 shadow-sm">
         {/* Sculptural Luminous Wave Backdrop */}
         <div
           aria-hidden="true"
@@ -1008,24 +1261,24 @@ export function ConversationDetailsPanel({
 
         {/* Top Title */}
         <div className="relative z-10 text-center">
-          <h4 className="text-[14px] font-semibold tracking-tight text-white">
+          <h4 className="text-[0.875rem] font-semibold tracking-tight text-white">
             Shared Thread Vault
           </h4>
-          <p className="mt-1 text-[11px] text-[#9A96B0] leading-relaxed">
+          <p className="mt-1 text-[0.6875rem] text-[#9A96B0] leading-relaxed">
             {conversation
-              ? 'Live encrypted media & attachment index for this conversation'
+              ? 'Live encrypted media, starred messages & 30-day storage retention'
               : 'Private storage & row-level security diagnostics'}
           </p>
         </div>
 
-        {/* Middle Live Interactive Vault Metrics (Click to Browse Shared Media, Files & Voice) */}
-        <div className="relative z-10 my-3.5 grid grid-cols-3 gap-2">
+        {/* Middle Live Interactive Vault Metrics (Click to Browse Shared Media, Files, Voice & Starred) */}
+        <div className="relative z-10 my-3.5 grid grid-cols-4 gap-1.5">
           <button
             type="button"
             onClick={() =>
               setActiveVaultTab((prev) => (prev === 'media' ? null : 'media'))
             }
-            className={`rounded-xl border p-2.5 text-center backdrop-blur-xs transition-all cursor-pointer ${
+            className={`rounded-xl border p-2 text-center backdrop-blur-xs transition-all cursor-pointer ${
               activeVaultTab === 'media'
                 ? 'bg-[#D9F99D]/20 border-[#D9F99D]/60 ring-1 ring-[#D9F99D]/40'
                 : 'bg-white/6 border-white/8 hover:bg-white/12'
@@ -1033,10 +1286,10 @@ export function ConversationDetailsPanel({
             title="View shared photos & videos"
           >
             <ImageIcon className="mx-auto h-3.5 w-3.5 text-[#D9F99D] mb-1" />
-            <div className="text-sm font-bold font-mono tabular-nums text-white">
+            <div className="text-xs font-bold font-mono tabular-nums text-white">
               {mediaStats.images}
             </div>
-            <div className="text-[10px] text-[#A29EB8]">Media</div>
+            <div className="text-[0.58rem] text-[#A29EB8]">Media</div>
           </button>
 
           <button
@@ -1044,7 +1297,7 @@ export function ConversationDetailsPanel({
             onClick={() =>
               setActiveVaultTab((prev) => (prev === 'files' ? null : 'files'))
             }
-            className={`rounded-xl border p-2.5 text-center backdrop-blur-xs transition-all cursor-pointer ${
+            className={`rounded-xl border p-2 text-center backdrop-blur-xs transition-all cursor-pointer ${
               activeVaultTab === 'files'
                 ? 'bg-[#B4A7FF]/20 border-[#B4A7FF]/60 ring-1 ring-[#B4A7FF]/40'
                 : 'bg-white/6 border-white/8 hover:bg-white/12'
@@ -1052,10 +1305,10 @@ export function ConversationDetailsPanel({
             title="View shared documents & files"
           >
             <FileText className="mx-auto h-3.5 w-3.5 text-[#B4A7FF] mb-1" />
-            <div className="text-sm font-bold font-mono tabular-nums text-white">
+            <div className="text-xs font-bold font-mono tabular-nums text-white">
               {mediaStats.files}
             </div>
-            <div className="text-[10px] text-[#A29EB8]">Files</div>
+            <div className="text-[0.58rem] text-[#A29EB8]">Files</div>
           </button>
 
           <button
@@ -1063,7 +1316,7 @@ export function ConversationDetailsPanel({
             onClick={() =>
               setActiveVaultTab((prev) => (prev === 'voice' ? null : 'voice'))
             }
-            className={`rounded-xl border p-2.5 text-center backdrop-blur-xs transition-all cursor-pointer ${
+            className={`rounded-xl border p-2 text-center backdrop-blur-xs transition-all cursor-pointer ${
               activeVaultTab === 'voice'
                 ? 'bg-[#93C5FD]/20 border-[#93C5FD]/60 ring-1 ring-[#93C5FD]/40'
                 : 'bg-white/6 border-white/8 hover:bg-white/12'
@@ -1071,19 +1324,40 @@ export function ConversationDetailsPanel({
             title="View shared voice & audio clips"
           >
             <Mic className="mx-auto h-3.5 w-3.5 text-[#93C5FD] mb-1" />
-            <div className="text-sm font-bold font-mono tabular-nums text-white">
+            <div className="text-xs font-bold font-mono tabular-nums text-white">
               {mediaStats.voice}
             </div>
-            <div className="text-[10px] text-[#A29EB8]">Voice</div>
+            <div className="text-[0.58rem] text-[#A29EB8]">Voice</div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              setActiveVaultTab((prev) => (prev === 'starred' ? null : 'starred'))
+            }
+            className={`rounded-xl border p-2 text-center backdrop-blur-xs transition-all cursor-pointer ${
+              activeVaultTab === 'starred'
+                ? 'bg-amber-400/20 border-amber-400/60 ring-1 ring-amber-400/40'
+                : 'bg-white/6 border-white/8 hover:bg-white/12'
+            }`}
+            title="View Star-Marked Messages"
+          >
+            <Star className="mx-auto h-3.5 w-3.5 text-amber-400 fill-amber-400 mb-1" />
+            <div className="text-xs font-bold font-mono tabular-nums text-white">
+              {mediaStats.starred}
+            </div>
+            <div className="text-[0.58rem] text-[#A29EB8]">Starred</div>
           </button>
         </div>
 
-        {/* Expandable Vault Attachment List */}
+        {/* Expandable Vault Attachment / Starred Messages List */}
         {activeVaultTab && (
           <div className="relative z-10 mb-3.5 rounded-xl border border-white/12 bg-black/45 p-2.5 backdrop-blur-md">
-            <div className="mb-2 flex items-center justify-between text-[11px] font-semibold text-white">
+            <div className="mb-2 flex items-center justify-between text-[0.6875rem] font-semibold text-white">
               <span className="capitalize">
-                Shared {activeVaultTab === 'media' ? 'Photos & Videos' : activeVaultTab}
+                {activeVaultTab === 'starred'
+                  ? 'Star-Marked Messages'
+                  : `Shared ${activeVaultTab === 'media' ? 'Photos & Videos' : activeVaultTab}`}
               </span>
               <button
                 type="button"
@@ -1095,55 +1369,99 @@ export function ConversationDetailsPanel({
               </button>
             </div>
 
-            {(() => {
-              const activeItems =
-                activeVaultTab === 'media'
-                  ? mediaStats.mediaList
-                  : activeVaultTab === 'files'
-                  ? mediaStats.fileList
-                  : mediaStats.voiceList;
-
-              if (activeItems.length === 0) {
-                return (
-                  <p className="py-3 text-center text-[11px] text-[#9A96B0]">
-                    No shared {activeVaultTab} in this conversation yet.
-                  </p>
-                );
-              }
-
-              return (
+            {activeVaultTab === 'starred' ? (
+              mediaStats.starredList.length === 0 ? (
+                <p className="py-3 text-center text-[0.6875rem] text-[#9A96B0]">
+                  No star-marked messages in this chat yet. Hover or hold any message to star it.
+                </p>
+              ) : (
                 <div className="max-h-40 space-y-1.5 overflow-y-auto pr-0.5">
-                  {activeItems.map((att) => (
+                  {mediaStats.starredList.map((msg) => (
                     <button
-                      key={att.id}
+                      key={msg.id}
                       type="button"
-                      onClick={() => void handleVaultDownload(att)}
-                      disabled={downloadingVaultId === att.id}
-                      className="flex w-full items-center justify-between gap-2 rounded-lg border border-white/8 bg-white/6 px-2.5 py-1.5 text-left text-xs text-white hover:bg-white/14 transition-colors cursor-pointer"
+                      onClick={() => onJumpToMessage?.(msg.id)}
+                      className="flex w-full items-start justify-between gap-2 rounded-lg border border-white/8 bg-white/6 px-2.5 py-1.5 text-left text-xs text-white hover:bg-white/14 transition-colors cursor-pointer"
                     >
                       <div className="min-w-0 flex-1">
-                        <p className="truncate text-[11px] font-medium text-white">
-                          {att.file_name}
+                        <p className="truncate text-[0.6875rem] font-semibold text-amber-300">
+                          {msg.sender_profile?.display_name || 'Participant'}
                         </p>
-                        <p className="font-mono text-[10px] text-[#A29EB8]">
-                          {formatFileSize(att.file_size)}
+                        <p className="line-clamp-2 text-[0.65rem] text-[#E4E1F5]">
+                          {msg.content || '[Media attachment]'}
                         </p>
                       </div>
-                      {downloadingVaultId === att.id ? (
-                        <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#D9F99D]" />
-                      ) : (
-                        <Download className="h-3.5 w-3.5 shrink-0 text-[#D9F99D]" />
-                      )}
+                      <Star className="h-3 w-3 shrink-0 fill-amber-400 text-amber-400 mt-0.5" />
                     </button>
                   ))}
                 </div>
-              );
-            })()}
+              )
+            ) : (
+              (() => {
+                const activeItems =
+                  activeVaultTab === 'media'
+                    ? mediaStats.mediaList
+                    : activeVaultTab === 'files'
+                    ? mediaStats.fileList
+                    : mediaStats.voiceList;
+
+                if (activeItems.length === 0) {
+                  return (
+                    <p className="py-3 text-center text-[0.6875rem] text-[#9A96B0]">
+                      No shared {activeVaultTab} in this conversation yet.
+                    </p>
+                  );
+                }
+
+                return (
+                  <div className="max-h-40 space-y-1.5 overflow-y-auto pr-0.5">
+                    {activeItems.map((att) => (
+                      <button
+                        key={att.id}
+                        type="button"
+                        onClick={() => void handleVaultDownload(att)}
+                        disabled={downloadingVaultId === att.id}
+                        className="flex w-full items-center justify-between gap-2 rounded-lg border border-white/8 bg-white/6 px-2.5 py-1.5 text-left text-xs text-white hover:bg-white/14 transition-colors cursor-pointer"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-[0.6875rem] font-medium text-white">
+                            {att.file_name}
+                          </p>
+                          <p className="font-mono text-[0.625rem] text-[#A29EB8]">
+                            {formatFileSize(att.file_size)}
+                          </p>
+                        </div>
+                        {downloadingVaultId === att.id ? (
+                          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#D9F99D]" />
+                        ) : (
+                          <Download className="h-3.5 w-3.5 shrink-0 text-[#D9F99D]" />
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                );
+              })()
+            )}
           </div>
         )}
 
         {/* Bottom Real Action Buttons */}
         <div className="relative z-10 flex flex-col gap-[0.5rem]">
+          {conversation && onClearChat && (
+            <button
+              type="button"
+              disabled={isClearingChat || mediaStats.totalMessages === 0}
+              onClick={() => void handleClearChatClick()}
+              className="flex w-full items-center justify-center gap-[0.5rem] rounded-[0.75rem] border border-white/15 bg-white/10 px-[0.75rem] py-[0.5rem] text-[0.75rem] font-semibold text-white hover:bg-white/18 transition-all active:scale-[0.98] disabled:opacity-45 cursor-pointer"
+            >
+              {isClearingChat ? (
+                <Loader2 className="h-[0.875rem] w-[0.875rem] animate-spin" />
+              ) : (
+                <Trash2 className="h-[0.875rem] w-[0.875rem] text-rose-300" />
+              )}
+              <span>Clear Chat History</span>
+            </button>
+          )}
           {conversation && onOpenExportArchive && (
             <button
               type="button"

@@ -23,8 +23,11 @@ import {
   Fingerprint,
   KeyRound,
   Shield,
+  HeartHandshake,
+  FileText,
+  X,
 } from 'lucide-react';
-import { motion } from 'motion/react';
+import { motion, AnimatePresence } from 'motion/react';
 import {
   authenticateWithGooglePasskey,
   loadStoredPasskeys,
@@ -71,6 +74,7 @@ export function AuthContainer({
   const [isResending, setIsResending] = useState(false);
   const [resetSent, setResetSent] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [isPolicyModalOpen, setIsPolicyModalOpen] = useState(false);
 
   const switchMode = (next: AuthMode) => {
     setMode(next);
@@ -285,11 +289,11 @@ export function AuthContainer({
               <p className="mt-0.5 text-xs font-mono text-[#6D5CE7] dark:text-[#C5BAFF] break-all">
                 {user?.email}
               </p>
-              <div className="mt-2.5 inline-flex items-center gap-1.5 rounded-full bg-[#6D5CE7]/10 px-3 py-1 text-[10.5px] font-semibold text-[#5B4AD1] dark:bg-[#7A68F0]/20 dark:text-[#D9F99D]">
+              <div className="mt-2.5 inline-flex items-center gap-1.5 rounded-full bg-[#6D5CE7]/10 px-3 py-1 text-[0.65625rem] font-semibold text-[#5B4AD1] dark:bg-[#7A68F0]/20 dark:text-[#D9F99D]">
                 <Loader2 className="h-3 w-3 animate-spin" />
                 <span>Waiting for email verification to complete...</span>
               </div>
-              <p className="mt-2 text-[11px] leading-relaxed text-[#6E698A] dark:text-[#9D98B5]">
+              <p className="mt-2 text-[0.6875rem] leading-relaxed text-[#6E698A] dark:text-[#9D98B5]">
                 Open your email inbox (or spam folder) and click the verification link. This page will automatically detect confirmation and sign you in!
               </p>
             </div>
@@ -416,7 +420,7 @@ export function AuthContainer({
                     <button
                       type="button"
                       onClick={() => switchMode('forgot')}
-                      className="text-[11px] font-medium text-[#6D5CE7] hover:underline dark:text-[#B9ADFF]"
+                      className="text-[0.6875rem] font-medium text-[#6D5CE7] hover:underline dark:text-[#B9ADFF]"
                     >
                       Forgot password?
                     </button>
@@ -661,7 +665,7 @@ export function AuthContainer({
               <>
                 <div className="relative flex items-center py-0.5">
                   <div className="flex-grow border-t border-[#E8E5F5] dark:border-[#2A283E]" />
-                  <span className="mx-3 shrink text-[11px] font-medium uppercase tracking-wider text-[#928DA9]">
+                  <span className="mx-3 shrink text-[0.6875rem] font-medium uppercase tracking-wider text-[#928DA9]">
                     or
                   </span>
                   <div className="flex-grow border-t border-[#E8E5F5] dark:border-[#2A283E]" />
@@ -722,11 +726,151 @@ export function AuthContainer({
                     </Button>
                   )}
                 </div>
+
+                {/* Privacy Policy & Community Guidelines Banner on Login & Create Account Page */}
+                <div className="mt-[0.75rem] rounded-2xl border border-[#E2DCF7] bg-[#F8F6FF]/95 p-[0.75rem] text-left shadow-2xs dark:border-[#2E294A] dark:bg-[#1A182B]/95">
+                  <div className="flex items-start justify-between gap-[0.5rem]">
+                    <div className="flex items-center gap-[0.375rem]">
+                      <ShieldCheck className="h-[0.9375rem] w-[0.9375rem] shrink-0 text-[#6D5CE7] dark:text-[#D9F99D]" />
+                      <span className="text-[0.6875rem] font-bold text-[#1D1B2B] dark:text-white">
+                        Privacy Policy &amp; Community Guidelines
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setIsPolicyModalOpen(true)}
+                      className="inline-flex items-center gap-[0.25rem] rounded-full bg-[#6D5CE7]/12 px-[0.5rem] py-[0.125rem] text-[0.625rem] font-bold text-[#5E4FD4] hover:bg-[#6D5CE7]/20 dark:bg-[#D9F99D]/15 dark:text-[#D9F99D] cursor-pointer"
+                    >
+                      <FileText className="h-[0.6875rem] w-[0.6875rem]" />
+                      <span>Read Full Policy</span>
+                    </button>
+                  </div>
+                  <p className="mt-[0.375rem] text-[0.65625rem] leading-relaxed text-[#5E587D] dark:text-[#B5B0D0]">
+                    We only capture the account data you provide and protect it with maximum capacity.{' '}
+                    <strong className="font-semibold text-[#1D1B2B] dark:text-white">
+                      We never leak your data to anyone — neither government nor private companies.
+                    </strong>{' '}
+                    To delete your data from our databases, email our Support Team for a private consultation (deleted in 7–30 days). We want trust, not personal data.
+                  </p>
+                </div>
               </>
             )}
           </div>
         )}
       </AuthCard>
+
+      {/* Full Privacy Policy & Community Guidelines Modal */}
+      <AnimatePresence>
+        {isPolicyModalOpen && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.16 }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-[1rem] backdrop-blur-xs"
+            onClick={() => setIsPolicyModalOpen(false)}
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.96, y: 8 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 8 }}
+              transition={{ duration: 0.18 }}
+              onClick={(e) => e.stopPropagation()}
+              className="relative max-h-[88dvh] w-full max-w-[34rem] overflow-y-auto rounded-3xl border border-[#E5E0FA] bg-white p-[1.25rem] sm:p-[1.5rem] text-left shadow-2xl dark:border-[#2E294A] dark:bg-[#161524]"
+            >
+              <div className="flex items-start justify-between gap-[0.75rem] border-b border-[#EFECFA] pb-[0.875rem] dark:border-[#27243D]">
+                <div className="flex items-center gap-[0.625rem]">
+                  <div className="flex h-[2.5rem] w-[2.5rem] shrink-0 items-center justify-center rounded-2xl bg-[#6D5CE7]/15 text-[#6D5CE7] dark:bg-[#D9F99D]/15 dark:text-[#D9F99D]">
+                    <ShieldCheck className="h-[1.25rem] w-[1.25rem]" />
+                  </div>
+                  <div>
+                    <h3 className="text-[0.9375rem] font-extrabold text-[#1D1B2B] dark:text-white">
+                      Privacy Policy &amp; Community Guidelines
+                    </h3>
+                    <p className="text-[0.6875rem] text-[#7A7499] dark:text-[#A59FC2]">
+                      Because We Want Trust — Not Personal Data
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsPolicyModalOpen(false)}
+                  className="flex h-[2rem] w-[2rem] items-center justify-center rounded-full text-[#7C7699] hover:bg-[#F3F0FF] dark:hover:bg-[#252238] cursor-pointer"
+                  aria-label="Close Privacy Policy"
+                >
+                  <X className="h-[1rem] w-[1rem]" />
+                </button>
+              </div>
+
+              <div className="mt-[1rem] space-y-[0.875rem] text-[0.75rem] leading-relaxed text-[#3F3A5C] dark:text-[#CFCBE6]">
+                <div className="rounded-2xl border border-[#E8E4F8] bg-[#FAF9FF] p-[0.875rem] dark:border-[#2A2642] dark:bg-[#1D1B2E]">
+                  <p className="font-bold text-[#1D1B2B] dark:text-white">
+                    1. Transparent Data Capture &amp; Maximum Security
+                  </p>
+                  <p className="mt-[0.25rem]">
+                    We inform every user upfront that we capture only the account and messaging data you explicitly give us to operate Silica Messenger, and we keep your data safe with maximum capacity, AES-256-GCM encryption, and strict access rules.
+                  </p>
+                </div>
+
+                <div className="rounded-2xl border border-[#E8E4F8] bg-[#FAF9FF] p-[0.875rem] dark:border-[#2A2642] dark:bg-[#1D1B2E]">
+                  <p className="font-bold text-[#1D1B2B] dark:text-white">
+                    2. Zero Data Leakage Guarantee
+                  </p>
+                  <p className="mt-[0.25rem]">
+                    We will <strong className="font-bold text-[#6D5CE7] dark:text-[#D9F99D]">never, ever leak or sell any user&apos;s data to anyone</strong> — no matter whether a government organization or a private company.
+                  </p>
+                </div>
+
+                <div className="rounded-2xl border border-[#E8E4F8] bg-[#FAF9FF] p-[0.875rem] dark:border-[#2A2642] dark:bg-[#1D1B2E]">
+                  <p className="font-bold text-[#1D1B2B] dark:text-white">
+                    3. Automatic Storage Hygiene (24h Stories &amp; 30-Day Media Purge)
+                  </p>
+                  <p className="mt-[0.25rem]">
+                    All stories automatically delete from our databases and Cloudflare R2 after 24 hours for everyone (including Admin). All chat media (photos, videos, and files) older than 30 days are automatically purged from databases and Cloudflare R2 to prevent storage shortages.
+                  </p>
+                </div>
+
+                <div className="rounded-2xl border border-[#E8E4F8] bg-[#FAF9FF] p-[0.875rem] dark:border-[#2A2642] dark:bg-[#1D1B2E]">
+                  <p className="font-bold text-[#1D1B2B] dark:text-white">
+                    4. Complete User Data Deletion (7–30 Days)
+                  </p>
+                  <p className="mt-[0.25rem]">
+                    If you ever want to delete your own data from our databases, simply send an email to our Support Team (<span className="font-mono font-semibold text-[#6D5CE7] dark:text-[#D9F99D]">amalpradhan170@gmail.com</span>). After a reasonable private consultation to confirm your request, we permanently wipe all of your data from our databases within <strong>7–30 days</strong>.
+                  </p>
+                </div>
+
+                <div className="rounded-2xl border border-emerald-500/30 bg-emerald-500/10 p-[0.875rem] text-emerald-950 dark:text-emerald-200">
+                  <div className="flex items-center gap-[0.375rem] font-bold">
+                    <HeartHandshake className="h-[1rem] w-[1rem] shrink-0 text-emerald-600 dark:text-emerald-400" />
+                    <span>Community Care &amp; Support</span>
+                  </div>
+                  <p className="mt-[0.25rem] text-[0.71875rem]">
+                    Keep safe, and feel free to message us no matter how alone, helpless, or full of expectations you may feel. We are always here to listen and protect your privacy — because we want trust, not personal data.
+                  </p>
+                </div>
+              </div>
+
+              <div className="mt-[1.125rem] flex items-center justify-end gap-[0.5rem]">
+                <a
+                  href="mailto:amalpradhan170@gmail.com?subject=Data%20Deletion%20or%20Support%20Consultation%20-%20Silica%20Messenger"
+                  className="inline-flex items-center gap-[0.375rem] rounded-xl border border-[#DDD6FA] bg-[#F8F6FF] px-[0.875rem] py-[0.5rem] text-[0.75rem] font-semibold text-[#5E4FD4] hover:bg-[#EFEAFF] dark:border-[#322C50] dark:bg-[#221F36] dark:text-[#D9F99D]"
+                >
+                  <Mail className="h-[0.875rem] w-[0.875rem]" />
+                  <span>Email Support Team</span>
+                </a>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => setIsPolicyModalOpen(false)}
+                  className="rounded-xl bg-[#6D5CE7] px-[1rem] text-[0.75rem] font-bold text-white hover:bg-[#5B4AD1]"
+                >
+                  I Understand &amp; Agree
+                </Button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Luxury CrosX Dev Studio Agency Footer Watermark */}
       <div className="mt-[1.25rem] flex flex-col items-center justify-center">

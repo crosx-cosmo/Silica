@@ -14,6 +14,9 @@ import {
   deleteMessage as serviceDeleteMessage,
   deleteMessageForMe as serviceDeleteMessageForMe,
   getLocallyHiddenMessageIds,
+  getLocallyStarredMessageIds,
+  toggleStarMessage as serviceToggleStarMessage,
+  clearConversationChat as serviceClearConversationChat,
   toggleMessageReaction as serviceToggleReaction,
   markConversationAsRead,
   markMessagesAsRead,
@@ -23,6 +26,9 @@ import {
   decryptExtendedMessage,
   firestoreTimestampToIso,
   purgeExpiredMessage,
+  purgeOldMediaAttachmentForStorage,
+  THIRTY_DAYS_MS,
+  MEDIA_STORAGE_SHORTAGE_NOTICE,
 } from '@/lib/services/message-service';
 import { normalizeDisappearingTimerSeconds } from '@/lib/services/conversation-service';
 import { isE2eePayload } from '@/lib/crypto/e2ee-service';
@@ -758,11 +764,20 @@ export function useConversationMessages({
     threadState.legacyReactionsByMsg,
   ]);
 
+  const [starredRevision, setStarredRevision] = React.useState(0);
+  const purgedThirtyDayMediaIdsRef = React.useRef<Set<string>>(new Set());
+
   // Combine persisted Firestore messages + reactions + signed URLs + pending optimistic entries
   const allMessages = React.useMemo<ExtendedMessage[]>(() => {
     void hiddenRevision;
+    void starredRevision;
     const nowMs = expiryTick;
-    const localHiddenSet = currentUserId ? getLocallyHiddenMessageIds(currentUserId) : new Set<string>();
+    const localHiddenSet = currentUserId
+      ? getLocallyHiddenMessageIds(currentUserId)
+      : new Set<string>();
+    const localStarredSet = currentUserId
+      ? getLocallyStarredMessageIds(currentUserId)
+      : new Set<string>();
     const activeRaw = isCurrentThreadLoaded ? threadState.rawMessages : [];
     const persistedIds = new Set(activeRaw.map((m) => m.id));
 
@@ -778,19 +793,45 @@ export function useConversationMessages({
         }
         return true;
       })
-      .map((msg) => ({
-        ...msg,
-        sender_profile:
-          profilesById[msg.sender_id] ||
-          (msg.sender_id === currentUserId
-            ? currentUserProfile || msg.sender_profile
-            : otherParticipant || msg.sender_profile),
-        reactions: groupedReactionsByMsg.get(msg.id) || [],
-        attachments: (msg.attachments || []).map((att) => ({
-          ...att,
-          signedUrl: signedUrlsByPath[att.storage_path] || att.signedUrl || null,
-        })),
-      }));
+      .map((msg) => {
+        const createdMs = new Date(msg.created_at).getTime();
+        const isOlderThan30Days =
+          !Number.isNaN(createdMs) && nowMs - createdMs >= THIRTY_DAYS_MS;
+        const hadMediaAttachments =
+          (msg.attachments && msg.attachments.length > 0) ||
+          msg.message_type === 'image' ||
+          msg.message_type === 'video' ||
+          msg.message_type === 'file' ||
+          msg.message_type === 'audio';
+        const isPurgedFor30DayStorage =
+          Boolean(msg.is_media_purged_for_storage) ||
+          msg.content === MEDIA_STORAGE_SHORTAGE_NOTICE ||
+          (isOlderThan30Days && hadMediaAttachments);
+
+        const isStarred = Boolean(
+          localStarredSet.has(msg.id) ||
+            (currentUserId && msg.starred_by?.includes(currentUserId))
+        );
+
+        return {
+          ...msg,
+          content: isPurgedFor30DayStorage ? MEDIA_STORAGE_SHORTAGE_NOTICE : msg.content,
+          is_media_purged_for_storage: isPurgedFor30DayStorage,
+          is_starred: isStarred,
+          sender_profile:
+            profilesById[msg.sender_id] ||
+            (msg.sender_id === currentUserId
+              ? currentUserProfile || msg.sender_profile
+              : otherParticipant || msg.sender_profile),
+          reactions: groupedReactionsByMsg.get(msg.id) || [],
+          attachments: isPurgedFor30DayStorage
+            ? []
+            : (msg.attachments || []).map((att) => ({
+                ...att,
+                signedUrl: signedUrlsByPath[att.storage_path] || att.signedUrl || null,
+              })),
+        };
+      });
 
     const stillPending = optimisticMessages.filter(
       (opt) =>
@@ -811,15 +852,38 @@ export function useConversationMessages({
     otherParticipant,
     profilesById,
     hiddenRevision,
+    starredRevision,
     expiryTick,
   ]);
 
-  // Periodically check and purge expired messages from Firestore and R2
+  // Periodically check and purge expired disappearing messages AND >30-day old media attachments from Firestore and R2
   React.useEffect(() => {
     if (!conversationId || !isCurrentThreadLoaded) return;
 
     const activeConvId = conversationId;
     const rawList = threadState.rawMessages;
+
+    // 1. Automatically purge any media attachments older than 30 days from Firestore & Cloudflare R2
+    const nowInitMs = Date.now();
+    for (const msg of rawList) {
+      if (msg.id.startsWith('temp_')) continue;
+      const createdMs = new Date(msg.created_at).getTime();
+      const isOlderThan30Days =
+        !Number.isNaN(createdMs) && nowInitMs - createdMs >= THIRTY_DAYS_MS;
+      const hasLiveAttachments = Boolean(msg.attachments && msg.attachments.length > 0);
+      if (
+        isOlderThan30Days &&
+        hasLiveAttachments &&
+        !purgedThirtyDayMediaIdsRef.current.has(msg.id)
+      ) {
+        purgedThirtyDayMediaIdsRef.current.add(msg.id);
+        const attachmentPaths = (msg.attachments || [])
+          .map((a) => a.storage_path)
+          .filter(Boolean);
+        void purgeOldMediaAttachmentForStorage(activeConvId, msg.id, attachmentPaths);
+      }
+    }
+
     const hasExpiringMessages = rawList.some((m) => Boolean(m.expires_at));
     if (!hasExpiringMessages) return;
 
@@ -1263,6 +1327,39 @@ export function useConversationMessages({
     [conversationId, allMessages, currentPageLimit]
   );
 
+  const toggleStarMessage = React.useCallback(
+    async (messageId: string): Promise<{ success: boolean; starred: boolean }> => {
+      if (!conversationId || !currentUserId) {
+        return { success: false, starred: false };
+      }
+      const target = allMessagesRef.current.find((m) => m.id === messageId);
+      const currentlyStarred = Boolean(target?.is_starred);
+      const res = await serviceToggleStarMessage(
+        conversationId,
+        messageId,
+        currentUserId,
+        currentlyStarred
+      );
+      setStarredRevision((n) => n + 1);
+      return res;
+    },
+    [conversationId, currentUserId]
+  );
+
+  const clearChat = React.useCallback(async (): Promise<{
+    success: boolean;
+    clearedCount: number;
+  }> => {
+    if (!conversationId || !currentUserId) {
+      return { success: false, clearedCount: 0 };
+    }
+    const allIds = allMessagesRef.current.map((m) => m.id);
+    const res = await serviceClearConversationChat(conversationId, currentUserId, allIds);
+    setOptimisticMessages((prev) => prev.filter((m) => m.conversation_id !== conversationId));
+    setHiddenRevision((n) => n + 1);
+    return res;
+  }, [conversationId, currentUserId]);
+
   return {
     messages,
     allMessages,
@@ -1289,6 +1386,8 @@ export function useConversationMessages({
     editMessage,
     deleteMessage,
     deleteMessageForMe,
+    toggleStarMessage,
+    clearChat,
     toggleReaction,
     retryMessage,
   };

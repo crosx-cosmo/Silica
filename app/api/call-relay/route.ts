@@ -1,5 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { verifyBearerToken, checkAttachmentRateLimit } from '@/lib/r2/client';
+import {
+  verifyBearerToken,
+  checkAttachmentRateLimit,
+  isSuperAdminEmail,
+} from '@/lib/r2/client';
 
 export const dynamic = 'force-dynamic';
 
@@ -65,10 +69,15 @@ function getOrCreateChannel(callId: string): RelayChannelState {
  * Direct call IDs follow `call_dm_<uidA>_<uidB>` or `call_<uidA>__<uidB>`.
  * Group call IDs follow `call_<groupConversationId>` for authenticated users.
  */
-function isCallChannelAuthorized(callId: string, uid: string): boolean {
+function isCallChannelAuthorized(
+  callId: string,
+  uid: string,
+  email?: string | null
+): boolean {
   if (!callId || !uid || !callId.startsWith('call_')) return false;
   const convId = callId.slice('call_'.length);
-  if (!convId || convId.length > 120) return false;
+  if (!convId || convId.length > 120 || !/^[a-zA-Z0-9_-]+$/.test(convId)) return false;
+  if (isSuperAdminEmail(email)) return true;
   if (convId.includes('__')) {
     const parts = convId.split('__');
     return parts.length === 2 && parts.includes(uid);
@@ -77,7 +86,7 @@ function isCallChannelAuthorized(callId: string, uid: string): boolean {
     const rest = convId.slice(3);
     return rest.startsWith(`${uid}_`) || rest.endsWith(`_${uid}`);
   }
-  return /^[a-zA-Z0-9_-]+$/.test(convId);
+  return true;
 }
 
 /**
@@ -105,7 +114,11 @@ export async function POST(req: NextRequest) {
     };
 
     const callId = (body.callId || '').trim();
-    if (!callId || callId.length > 128 || !isCallChannelAuthorized(callId, authUser.uid)) {
+    if (
+      !callId ||
+      callId.length > 128 ||
+      !isCallChannelAuthorized(callId, authUser.uid, authUser.email)
+    ) {
       return NextResponse.json({ ok: false }, { status: 403 });
     }
 
@@ -171,7 +184,7 @@ export async function GET(req: NextRequest) {
   const sinceVideoSeq = Number(searchParams.get('vSeq') || '0') || 0;
   const sinceAudioSeq = Number(searchParams.get('aSeq') || '0') || 0;
 
-  if (!callId || !isCallChannelAuthorized(callId, authUser.uid)) {
+  if (!callId || !isCallChannelAuthorized(callId, authUser.uid, authUser.email)) {
     return NextResponse.json({ ok: false }, { status: 403 });
   }
 

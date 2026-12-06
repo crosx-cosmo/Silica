@@ -259,10 +259,10 @@ export function ForwardMessageDialog({
                   <Forward className="h-5 w-5" />
                 </div>
                 <div>
-                  <h2 className="text-[15px] font-bold tracking-tight text-[#1D1B2B] dark:text-white">
+                  <h2 className="text-[0.9375rem] font-bold tracking-tight text-[#1D1B2B] dark:text-white">
                     Forward Message
                   </h2>
-                  <p className="text-[11px] text-[#6A638A] dark:text-[#BDB6DC]">
+                  <p className="text-[0.6875rem] text-[#6A638A] dark:text-[#BDB6DC]">
                     Select up to 5 encrypted chats or contacts
                   </p>
                 </div>
@@ -289,7 +289,7 @@ export function ForwardMessageDialog({
                       : 'Encrypted message')}
                 </span>
                 {hasAttachments && (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-[#EFEAFF] px-2 py-0.5 text-[10px] font-semibold text-[#4D3EC8] dark:bg-[#2B2648] dark:text-[#D9F99D] shrink-0">
+                  <span className="inline-flex items-center gap-1 rounded-full bg-[#EFEAFF] px-2 py-0.5 text-[0.625rem] font-semibold text-[#4D3EC8] dark:bg-[#2B2648] dark:text-[#D9F99D] shrink-0">
                     <Paperclip className="h-2.5 w-2.5" />
                     <span>{message.attachments!.length}</span>
                   </span>
@@ -312,7 +312,7 @@ export function ForwardMessageDialog({
             </div>
 
             {/* Recipient List */}
-            <div className="flex-1 overflow-y-auto px-3 pb-3 space-y-1 min-h-[200px] max-h-[310px]">
+            <div className="flex-1 overflow-y-auto px-3 pb-3 space-y-1 min-h-[12.5rem] max-h-[19.375rem]">
               {isLoadingContacts && targetList.length === 0 ? (
                 <div className="flex items-center justify-center py-8 text-xs text-[#8D89A6] gap-2">
                   <Loader2 className="h-4 w-4 animate-spin text-[#7A68F0]" />
@@ -358,7 +358,7 @@ export function ForwardMessageDialog({
                         >
                           {item.title}
                         </p>
-                        <p className="text-[11px] text-[#8D89A6] truncate">
+                        <p className="text-[0.6875rem] text-[#8D89A6] truncate">
                           {item.subtitle}
                         </p>
                       </div>
@@ -380,7 +380,7 @@ export function ForwardMessageDialog({
 
             {/* Footer */}
             <div className="flex items-center justify-between gap-3 border-t border-[#F0EEF8] bg-[#FAF9FF] px-5 py-3.5 dark:border-[#242236] dark:bg-[#141320]">
-              <span className="inline-flex items-center gap-1.5 text-[11px] text-[#7D7896] dark:text-[#9D98B5]">
+              <span className="inline-flex items-center gap-1.5 text-[0.6875rem] text-[#7D7896] dark:text-[#9D98B5]">
                 <Lock className="h-3 w-3 text-[#6D5CE7] dark:text-[#C5BAFF]" />
                 <span>
                   {selectedKeys.length > 0

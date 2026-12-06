@@ -55,8 +55,7 @@ export async function POST(req: NextRequest) {
         },
       }
     );
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Failed to delete object.';
-    return NextResponse.json({ error: message }, { status: 500 });
+  } catch {
+    return NextResponse.json({ error: 'Failed to delete object.' }, { status: 500 });
   }
 }

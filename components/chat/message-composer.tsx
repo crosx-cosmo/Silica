@@ -503,7 +503,7 @@ export function MessageComposer({
       {replyingTo && (
         <div className="mb-2.5 flex items-center justify-between rounded-2xl border border-slate-200 dark:border-slate-700/80 bg-white/90 dark:bg-slate-800/90 px-3.5 py-2 shadow-xs animate-in fade-in duration-150">
           <div className="min-w-0 text-left">
-            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-violet-600 dark:text-[#D9F99D]">
+            <div className="flex items-center gap-1.5 text-[0.6875rem] font-semibold text-violet-600 dark:text-[#D9F99D]">
               <CornerDownRight className="h-3 w-3" />
               <span>
                 Replying to{' '}
@@ -610,7 +610,7 @@ export function MessageComposer({
               ) : (
                 <div
                   key={staged.id}
-                  className="relative group shrink-0 flex items-center gap-2 p-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white max-w-[210px]"
+                  className="relative group shrink-0 flex items-center gap-2 p-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white max-w-[13.125rem]"
                 >
                   <div className="h-10 w-10 rounded-lg bg-violet-100 dark:bg-violet-500/20 flex items-center justify-center shrink-0">
                     {staged.type === 'audio' ? (
@@ -621,10 +621,10 @@ export function MessageComposer({
                   </div>
 
                   <div className="flex flex-col min-w-0 pr-5">
-                    <span className="font-medium text-[11px] truncate" title={staged.name}>
+                    <span className="font-medium text-[0.6875rem] truncate" title={staged.name}>
                       {staged.name}
                     </span>
-                    <span className="text-[10px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                    <span className="text-[0.625rem] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
                       {formatFileSize(staged.size)}
                     </span>
                   </div>
@@ -668,9 +668,9 @@ export function MessageComposer({
 
       {/* Searchable All-Emoji Picker Popover */}
       {showEmojiPicker && (
-        <div className="absolute bottom-[68px] right-4 z-40">
+        <div className="absolute bottom-[4.25rem] right-4 z-40">
           <FullEmojiCatalog
-            theme="dark"
+            theme="auto"
             onSelect={handleInsertEmoji}
             onClose={() => setShowEmojiPicker(false)}
           />
@@ -698,8 +698,8 @@ export function MessageComposer({
             </button>
 
             {showAttachmentMenu && (
-              <div className="absolute bottom-12 left-0 z-50 w-52 rounded-2xl border border-slate-200/90 dark:border-slate-700/90 bg-white/98 dark:bg-slate-900/98 backdrop-blur-xl p-1.5 shadow-2xl animate-in slide-in-from-bottom-2 duration-150">
-                <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+              <div className="absolute bottom-12 left-0 z-50 w-52 rounded-2xl border border-[#E4DFF6] bg-white/98 text-[#1D1B2B] dark:border-[#2E294A] dark:bg-[#171625]/98 dark:text-white reading:border-[#DECBB0] reading:bg-[#FBF6EC]/98 reading:text-[#3A2814] backdrop-blur-xl p-1.5 shadow-2xl animate-in slide-in-from-bottom-2 duration-150">
+                <div className="px-2.5 py-1 text-[0.625rem] font-bold uppercase tracking-wider text-[#7A7596] dark:text-[#9892B3] reading:text-[#84694D]">
                   Share Attachment
                 </div>
 
@@ -708,14 +708,14 @@ export function MessageComposer({
                   onClick={() => {
                     setTimeout(() => setShowAttachmentMenu(false), 80);
                   }}
-                  className="flex items-center gap-2.5 w-full px-3 py-2 rounded-xl text-xs font-medium text-slate-800 dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors text-left cursor-pointer select-none"
+                  className="flex items-center gap-2.5 w-full px-3 py-2 rounded-xl text-xs font-medium text-[#1D1B2B] dark:text-white reading:text-[#3A2814] hover:bg-[#F4F1FF] dark:hover:bg-[#242038] reading:hover:bg-[#F2E5D0] transition-colors text-left cursor-pointer select-none"
                 >
                   <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-[#D9F99D]">
                     <ImageIcon className="h-3.5 w-3.5" />
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="font-semibold leading-tight">Photos &amp; Videos</div>
-                    <div className="text-[10px] text-slate-400 dark:text-slate-400 truncate">
+                    <div className="text-[0.625rem] text-[#807A9C] dark:text-[#9A94B6] reading:text-[#866A4E] truncate">
                       JPG, PNG, WebP, GIF, MP4
                     </div>
                   </div>
@@ -726,14 +726,14 @@ export function MessageComposer({
                   onClick={() => {
                     setTimeout(() => setShowAttachmentMenu(false), 80);
                   }}
-                  className="flex items-center gap-2.5 w-full px-3 py-2 rounded-xl text-xs font-medium text-slate-800 dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors text-left cursor-pointer select-none"
+                  className="flex items-center gap-2.5 w-full px-3 py-2 rounded-xl text-xs font-medium text-[#1D1B2B] dark:text-white reading:text-[#3A2814] hover:bg-[#F4F1FF] dark:hover:bg-[#242038] reading:hover:bg-[#F2E5D0] transition-colors text-left cursor-pointer select-none"
                 >
                   <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-blue-500/15 text-blue-600 dark:text-[#93C5FD]">
                     <FileText className="h-3.5 w-3.5" />
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="font-semibold leading-tight">Document / File</div>
-                    <div className="text-[10px] text-slate-400 dark:text-slate-400 truncate">
+                    <div className="text-[0.625rem] text-[#807A9C] dark:text-[#9A94B6] reading:text-[#866A4E] truncate">
                       PDF, Office, ZIP, TXT, Any File
                     </div>
                   </div>
@@ -744,14 +744,14 @@ export function MessageComposer({
                   onClick={() => {
                     setTimeout(() => setShowAttachmentMenu(false), 80);
                   }}
-                  className="flex items-center gap-2.5 w-full px-3 py-2 rounded-xl text-xs font-medium text-slate-800 dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors text-left cursor-pointer select-none"
+                  className="flex items-center gap-2.5 w-full px-3 py-2 rounded-xl text-xs font-medium text-[#1D1B2B] dark:text-white reading:text-[#3A2814] hover:bg-[#F4F1FF] dark:hover:bg-[#242038] reading:hover:bg-[#F2E5D0] transition-colors text-left cursor-pointer select-none"
                 >
                   <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-violet-500/15 text-violet-600 dark:text-[#C4B5FD]">
                     <Music className="h-3.5 w-3.5" />
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="font-semibold leading-tight">Audio &amp; Music</div>
-                    <div className="text-[10px] text-slate-400 dark:text-slate-400 truncate">
+                    <div className="text-[0.625rem] text-[#807A9C] dark:text-[#9A94B6] reading:text-[#866A4E] truncate">
                       MP3, WAV, M4A, OGG, FLAC
                     </div>
                   </div>
@@ -765,14 +765,14 @@ export function MessageComposer({
                       setIsRecordingVoice(true);
                       onTyping?.();
                     }}
-                    className="flex items-center gap-2.5 w-full px-3 py-2 rounded-xl text-xs font-medium text-slate-800 dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors text-left cursor-pointer select-none"
+                    className="flex items-center gap-2.5 w-full px-3 py-2 rounded-xl text-xs font-medium text-[#1D1B2B] dark:text-white reading:text-[#3A2814] hover:bg-[#F4F1FF] dark:hover:bg-[#242038] reading:hover:bg-[#F2E5D0] transition-colors text-left cursor-pointer select-none"
                   >
                     <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-pink-500/15 text-pink-600 dark:text-[#F9A8D4]">
                       <Mic className="h-3.5 w-3.5" />
                     </div>
                     <div className="min-w-0 flex-1">
                       <div className="font-semibold leading-tight">Voice Message</div>
-                      <div className="text-[10px] text-slate-400 dark:text-slate-400 truncate">
+                      <div className="text-[0.625rem] text-[#807A9C] dark:text-[#9A94B6] reading:text-[#866A4E] truncate">
                         Record studio audio clip
                       </div>
                     </div>
@@ -818,11 +818,11 @@ export function MessageComposer({
               onPaste={handlePaste}
               disabled={disabled || isSubmitting}
               placeholder={stagedFiles.length > 0 ? 'Add a caption...' : placeholder}
-              className="w-full resize-none bg-transparent py-1.5 px-1 text-[13px] leading-snug text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none disabled:opacity-50"
+              className="w-full resize-none bg-transparent py-1.5 px-1 text-[0.8125rem] leading-snug text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none disabled:opacity-50"
             />
             {isNearLimit && (
               <span
-                className={`ml-2 shrink-0 text-[10px] font-mono tabular-nums ${
+                className={`ml-2 shrink-0 text-[0.625rem] font-mono tabular-nums ${
                   isOverLimit ? 'text-red-500 font-bold' : 'text-slate-400'
                 }`}
               >

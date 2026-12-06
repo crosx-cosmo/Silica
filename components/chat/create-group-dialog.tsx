@@ -196,10 +196,10 @@ export function CreateGroupDialog({
                   <Users className="h-5 w-5" />
                 </div>
                 <div>
-                  <h2 className="text-[15px] font-bold tracking-tight text-[#1D1B2B] dark:text-white">
+                  <h2 className="text-[0.9375rem] font-bold tracking-tight text-[#1D1B2B] dark:text-white">
                     Create Encrypted Group
                   </h2>
-                  <p className="text-[11px] text-[#6A638A] dark:text-[#BDB6DC]">
+                  <p className="text-[0.6875rem] text-[#6A638A] dark:text-[#BDB6DC]">
                     Up to 20 verified Whisper participants
                   </p>
                 </div>
@@ -262,13 +262,13 @@ export function CreateGroupDialog({
 
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center justify-between mb-1">
-                      <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#7A7594] dark:text-[#9E99B8]">
+                      <label className="block text-[0.6875rem] font-semibold uppercase tracking-wider text-[#7A7594] dark:text-[#9E99B8]">
                         Group Name & DP
                       </label>
                       <button
                         type="button"
                         onClick={() => dpInputRef.current?.click()}
-                        className="text-[10.5px] font-semibold text-[#6D5CE7] hover:underline dark:text-[#D9F99D] cursor-pointer"
+                        className="text-[0.65625rem] font-semibold text-[#6D5CE7] hover:underline dark:text-[#D9F99D] cursor-pointer"
                       >
                         {groupAvatarUrl ? 'Change Group DP' : 'Upload Group DP'}
                       </button>
@@ -286,7 +286,7 @@ export function CreateGroupDialog({
                 </div>
 
                 <div>
-                  <label className="mb-1 block text-[11px] font-semibold uppercase tracking-wider text-[#7A7594] dark:text-[#9E99B8]">
+                  <label className="mb-1 block text-[0.6875rem] font-semibold uppercase tracking-wider text-[#7A7594] dark:text-[#9E99B8]">
                     Description <span className="font-normal normal-case opacity-70">(optional)</span>
                   </label>
                   <input
@@ -306,14 +306,14 @@ export function CreateGroupDialog({
                   {selectedUsers.map((member) => (
                     <span
                       key={member.id}
-                      className="inline-flex items-center gap-1.5 rounded-full bg-[#EFEAFF] pl-1.5 pr-2 py-0.5 text-[11px] font-semibold text-[#3C317A] dark:bg-[#2C274A] dark:text-[#DCD5FF]"
+                      className="inline-flex items-center gap-1.5 rounded-full bg-[#EFEAFF] pl-1.5 pr-2 py-0.5 text-[0.6875rem] font-semibold text-[#3C317A] dark:bg-[#2C274A] dark:text-[#DCD5FF]"
                     >
                       <Avatar
                         src={member.avatar_url}
                         fallbackText={member.display_name}
                         size="xs"
                       />
-                      <span className="max-w-[110px] truncate">{member.display_name}</span>
+                      <span className="max-w-[6.875rem] truncate">{member.display_name}</span>
                       <button
                         type="button"
                         onClick={() => toggleUser(member)}
@@ -333,7 +333,7 @@ export function CreateGroupDialog({
                   <span className="text-xs font-semibold text-[#2E2B42] dark:text-[#DCD8F0]">
                     Add Participants
                   </span>
-                  <span className="rounded-full bg-[#EFEAFF] px-2 py-0.5 text-[10.5px] font-bold font-mono tabular-nums text-[#4D3EC8] dark:bg-[#2B2648] dark:text-[#D5CEFF]">
+                  <span className="rounded-full bg-[#EFEAFF] px-2 py-0.5 text-[0.65625rem] font-bold font-mono tabular-nums text-[#4D3EC8] dark:bg-[#2B2648] dark:text-[#D5CEFF]">
                     {totalMembersCount} / 20 members
                   </span>
                 </div>
@@ -350,7 +350,7 @@ export function CreateGroupDialog({
               </div>
 
               {/* Contacts List */}
-              <div className="flex-1 overflow-y-auto px-3 pb-3 space-y-1 min-h-[160px] max-h-[240px]">
+              <div className="flex-1 overflow-y-auto px-3 pb-3 space-y-1 min-h-[10rem] max-h-[15rem]">
                 {isLoadingContacts ? (
                   <div className="flex items-center justify-center py-8 text-xs text-[#8D89A6] gap-2">
                     <Loader2 className="h-4 w-4 animate-spin text-[#7A68F0]" />
@@ -389,7 +389,7 @@ export function CreateGroupDialog({
                           >
                             {contact.display_name}
                           </p>
-                          <p className="text-[11px] text-[#8D89A6] truncate">
+                          <p className="text-[0.6875rem] text-[#8D89A6] truncate">
                             @{contact.username}
                           </p>
                         </div>
@@ -410,7 +410,7 @@ export function CreateGroupDialog({
 
               {/* Footer */}
               <div className="flex items-center justify-between gap-3 border-t border-[#F0EEF8] bg-[#FAF9FF] px-5 py-3.5 dark:border-[#242236] dark:bg-[#141320]">
-                <span className="inline-flex items-center gap-1.5 text-[11px] text-[#7D7896] dark:text-[#9D98B5]">
+                <span className="inline-flex items-center gap-1.5 text-[0.6875rem] text-[#7D7896] dark:text-[#9D98B5]">
                   <Lock className="h-3 w-3 text-[#6D5CE7] dark:text-[#C5BAFF]" />
                   <span>Firestore Rules Protected</span>
                 </span>

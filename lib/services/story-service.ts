@@ -499,8 +499,13 @@ export function subscribeStoryViewers(
   );
 }
 
+const autoPurgedStoryIds = new Set<string>();
+const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000;
+
 /**
- * Subscribes in real time to all active (unexpired) 24-hour stories and groups them by author.
+ * Subscribes in real time to all active (unexpired) 24-hour stories, automatically purges
+ * any expired (>24h) stories from Firestore & Cloudflare R2 for all users (including Admin
+ * and legacy stories created before this rule), and groups active stories by author.
  */
 export function subscribeActiveStories(
   currentUserId: string,
@@ -514,13 +519,40 @@ export function subscribeActiveStories(
     async (snapshot) => {
       const nowMs = Date.now();
       const locallyViewed = readLocallyViewedIds();
+      const expiredDocsToPurge: Array<{ id: string; storagePath: string }> = [];
 
       const rawItems = snapshot.docs
         .map((docSnap) => {
           const data = docSnap.data() as Record<string, unknown>;
           const createdAtIso = tsToIso(data.createdAt);
-          const expiresAtIso = tsToIso(data.expiresAt);
-          const expiresMs = new Date(expiresAtIso).getTime();
+          const createdAtMs = new Date(createdAtIso).getTime();
+          const hasExplicitExpiresAt = Boolean(data.expiresAt);
+          const expiresAtIso = hasExplicitExpiresAt
+            ? tsToIso(data.expiresAt)
+            : new Date(
+                (Number.isFinite(createdAtMs) ? createdAtMs : nowMs) + TWENTY_FOUR_HOURS_MS
+              ).toISOString();
+          const rawExpiresMs = new Date(expiresAtIso).getTime();
+          // Enforce strict 24-hour max lifespan for ALL stories (including Admin & legacy stories)
+          const maxAllowedExpiresMs = Number.isFinite(createdAtMs)
+            ? createdAtMs + TWENTY_FOUR_HOURS_MS
+            : rawExpiresMs;
+          const expiresMs = Number.isFinite(rawExpiresMs)
+            ? Math.min(rawExpiresMs, maxAllowedExpiresMs)
+            : maxAllowedExpiresMs;
+
+          const storagePath = String(data.storagePath || '');
+
+          if (
+            (Number.isNaN(expiresMs) ||
+              expiresMs <= nowMs ||
+              (Number.isFinite(createdAtMs) && createdAtMs + TWENTY_FOUR_HOURS_MS <= nowMs)) &&
+            !autoPurgedStoryIds.has(docSnap.id)
+          ) {
+            autoPurgedStoryIds.add(docSnap.id);
+            expiredDocsToPurge.push({ id: docSnap.id, storagePath });
+          }
+
           const rawMediaType = String(data.mediaType || 'text');
           const mediaType: 'text' | 'image' | 'video' =
             rawMediaType === 'video'
@@ -551,17 +583,37 @@ export function subscribeActiveStories(
             media_type: mediaType,
             text_content: String(data.textContent || ''),
             background_style: (data.backgroundStyle || 'lavender-dream') as StoryBackgroundStyle,
-            storage_path: String(data.storagePath || ''),
+            storage_path: storagePath,
             inline_data: typeof data.inlineData === 'string' ? data.inlineData : null,
             duration_seconds: durationSeconds,
             signed_url: null as string | null,
             created_at: createdAtIso,
-            expires_at: expiresAtIso,
+            expires_at: new Date(expiresMs).toISOString(),
             expiresMs,
             has_viewed: isViewedLocalOrCached,
           };
         })
         .filter((item) => !Number.isNaN(item.expiresMs) && item.expiresMs > nowMs);
+
+      // Automatically purge expired (>24h) stories from Firestore & Cloudflare R2 in background
+      if (expiredDocsToPurge.length > 0) {
+        void Promise.allSettled(
+          expiredDocsToPurge.map(async (expired) => {
+            try {
+              await deleteDoc(doc(db, 'stories', expired.id));
+            } catch {
+              // Ignore if another client deleted concurrently
+            }
+            if (expired.storagePath) {
+              try {
+                await cleanupOrphanedStorageFile(expired.storagePath);
+              } catch {
+                // Non-fatal R2 cleanup
+              }
+            }
+          })
+        );
+      }
 
       const buildStoryGroups = (items: StoryItem[]): StoryGroup[] => {
         const byAuthor = new Map<string, StoryGroup>();

@@ -341,11 +341,63 @@ export async function createGroupConversation(params: {
 }
 
 /**
- * Updates group title, description, and/or Group DP avatarUrl (Group Admins only).
+ * Posts a WhatsApp-style system action message into a conversation thread and updates the conversation preview.
+ */
+export async function postGroupSystemActionMessage(params: {
+  conversationId: string;
+  actorId: string;
+  participants: string[];
+  systemNotice: string;
+}): Promise<void> {
+  const { conversationId, actorId, participants, systemNotice } = params;
+  if (!conversationId || !actorId || participants.length === 0 || !systemNotice.trim()) return;
+  const cleanNotice = systemNotice.trim().slice(0, 240);
+  try {
+    const msgRef = doc(collection(db, 'conversations', conversationId, 'messages'));
+    await setDoc(msgRef, {
+      conversationId,
+      senderId: actorId,
+      participants,
+      content: cleanNotice,
+      messageType: 'system',
+      replyToMessageId: '',
+      replySenderName: '',
+      replyExcerpt: '',
+      attachments: [],
+      isEdited: false,
+      editedAt: null,
+      isDeleted: false,
+      deletedAt: null,
+      readBy: '',
+      readAt: null,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await updateDoc(doc(db, 'conversations', conversationId), {
+      lastMessageText: cleanNotice,
+      lastMessageSenderId: actorId,
+      lastMessageAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    }).catch(() => {});
+  } catch {
+    // Non-fatal system notice
+  }
+}
+
+/**
+ * Updates group title, description, and/or Group DP avatarUrl, and posts WhatsApp-style action messages.
  */
 export async function updateGroupDetails(
   conversationId: string,
-  updates: { title?: string; description?: string; avatarUrl?: string }
+  updates: { title?: string; description?: string; avatarUrl?: string },
+  auditContext?: {
+    actorId?: string;
+    actorName?: string;
+    participants?: string[];
+    previousTitle?: string | null;
+    previousDescription?: string | null;
+    previousAvatarUrl?: string | null;
+  }
 ): Promise<{ success: boolean; error?: string }> {
   if (!conversationId) return { success: false, error: 'Missing conversation ID.' };
 
@@ -353,8 +405,9 @@ export async function updateGroupDetails(
     updatedAt: serverTimestamp(),
   };
 
+  let cleanTitle = '';
   if (typeof updates.title === 'string') {
-    const cleanTitle = updates.title.trim().slice(0, 80);
+    cleanTitle = updates.title.trim().slice(0, 80);
     if (!cleanTitle) {
       return { success: false, error: 'Group name cannot be empty.' };
     }
@@ -374,9 +427,263 @@ export async function updateGroupDetails(
 
   try {
     await updateDoc(doc(db, 'conversations', conversationId), payload);
+
+    if (
+      auditContext?.actorId &&
+      auditContext.participants &&
+      auditContext.participants.length > 0
+    ) {
+      const actor = (auditContext.actorName || 'Admin').trim().slice(0, 50);
+      const notices: string[] = [];
+
+      if (
+        typeof updates.avatarUrl === 'string' &&
+        updates.avatarUrl.trim() !== (auditContext.previousAvatarUrl || '').trim()
+      ) {
+        notices.push(
+          updates.avatarUrl.trim()
+            ? `📸 ${actor} changed this group's icon`
+            : `📸 ${actor} removed this group's icon`
+        );
+      }
+
+      if (
+        typeof updates.title === 'string' &&
+        cleanTitle &&
+        cleanTitle !== (auditContext.previousTitle || '').trim()
+      ) {
+        notices.push(`✏️ ${actor} changed the group name to "${cleanTitle}"`);
+      }
+
+      if (
+        typeof updates.description === 'string' &&
+        updates.description.trim() !== (auditContext.previousDescription || '').trim()
+      ) {
+        notices.push(`📝 ${actor} updated the group description`);
+      }
+
+      for (const notice of notices) {
+        await postGroupSystemActionMessage({
+          conversationId,
+          actorId: auditContext.actorId,
+          participants: auditContext.participants,
+          systemNotice: notice,
+        });
+      }
+    }
+
     return { success: true };
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : 'Failed to update group details.';
+    return { success: false, error: msg };
+  }
+}
+
+/**
+ * Updates group privacy controls (Only Admins Can Send Messages / Only Admins Can Edit Group Info & Manage Members)
+ * and posts a WhatsApp-style action message in the chat.
+ */
+export async function updateGroupPrivacySettings(params: {
+  conversationId: string;
+  actorId: string;
+  actorName?: string;
+  participants: string[];
+  onlyAdminsCanMessage?: boolean;
+  onlyAdminsCanEditInfo?: boolean;
+}): Promise<{ success: boolean; error?: string }> {
+  const {
+    conversationId,
+    actorId,
+    actorName,
+    participants,
+    onlyAdminsCanMessage,
+    onlyAdminsCanEditInfo,
+  } = params;
+  if (!conversationId || !actorId) {
+    return { success: false, error: 'Missing required group privacy parameters.' };
+  }
+
+  const payload: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+  const actor = (actorName || 'Admin').trim().slice(0, 50);
+  const notices: string[] = [];
+
+  if (typeof onlyAdminsCanMessage === 'boolean') {
+    payload.onlyAdminsCanMessage = onlyAdminsCanMessage;
+    notices.push(
+      onlyAdminsCanMessage
+        ? `🔒 ${actor} changed this group's settings to allow only admins to send messages`
+        : `🔓 ${actor} changed this group's settings to allow all participants to send messages`
+    );
+  }
+
+  if (typeof onlyAdminsCanEditInfo === 'boolean') {
+    payload.onlyAdminsCanEditInfo = onlyAdminsCanEditInfo;
+    notices.push(
+      onlyAdminsCanEditInfo
+        ? `🛡️ ${actor} changed this group's settings to allow only admins to edit group info, DP & members`
+        : `🌐 ${actor} changed this group's settings to allow all participants to edit group info & DP`
+    );
+  }
+
+  try {
+    await updateDoc(doc(db, 'conversations', conversationId), payload);
+    for (const notice of notices) {
+      await postGroupSystemActionMessage({
+        conversationId,
+        actorId,
+        participants,
+        systemNotice: notice,
+      });
+    }
+    return { success: true };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : 'Failed to update group privacy settings.';
+    return { success: false, error: msg };
+  }
+}
+
+/**
+ * Pins or unpins a message in a conversation and posts a WhatsApp-style action notice.
+ */
+export async function pinConversationMessage(params: {
+  conversationId: string;
+  actorId: string;
+  actorName?: string;
+  participants: string[];
+  messageId: string | null;
+  messagePreview?: string | null;
+}): Promise<{ success: boolean; error?: string }> {
+  const { conversationId, actorId, actorName, participants, messageId, messagePreview } = params;
+  if (!conversationId || !actorId) {
+    return { success: false, error: 'Missing required pin parameters.' };
+  }
+  const actor = (actorName || 'A participant').trim().slice(0, 50);
+  const cleanPreview = (messagePreview || 'Pinned message').trim().slice(0, 140);
+
+  try {
+    await updateDoc(doc(db, 'conversations', conversationId), {
+      pinnedMessageId: messageId || '',
+      pinnedMessagePreview: messageId ? cleanPreview : '',
+      pinnedByName: messageId ? actor : '',
+      updatedAt: serverTimestamp(),
+    });
+
+    if (messageId) {
+      await postGroupSystemActionMessage({
+        conversationId,
+        actorId,
+        participants,
+        systemNotice: `📌 ${actor} pinned a message: "${cleanPreview.slice(0, 60)}"`,
+      });
+    }
+    return { success: true };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : 'Failed to pin message.';
+    return { success: false, error: msg };
+  }
+}
+
+/**
+ * Allows a user to join a group via its Group Invite Link / Invite Code and posts a WhatsApp-style join message.
+ */
+export async function joinGroupViaInviteLink(params: {
+  conversationId: string;
+  userId: string;
+  userName?: string;
+}): Promise<{ success: boolean; conversationId?: string; error?: string }> {
+  const cleanId = params.conversationId.trim();
+  if (!cleanId || !params.userId) {
+    return { success: false, error: 'Invalid group invite link or code.' };
+  }
+
+  try {
+    const convRef = doc(db, 'conversations', cleanId);
+    const snap = await getDoc(convRef);
+    if (!snap.exists()) {
+      return { success: false, error: 'Group not found or invite link has expired.' };
+    }
+    const data = snap.data() as Record<string, unknown>;
+    if (data.type !== 'group') {
+      return { success: false, error: 'This invite link does not belong to a group chat.' };
+    }
+
+    const currentParticipants = Array.isArray(data.participants)
+      ? (data.participants as string[])
+      : [];
+    if (currentParticipants.includes(params.userId)) {
+      return { success: true, conversationId: cleanId };
+    }
+    if (currentParticipants.length >= 20) {
+      return { success: false, error: 'This group has reached the 20-member limit.' };
+    }
+
+    const nextParticipants = Array.from(new Set([...currentParticipants, params.userId]));
+    await updateDoc(convRef, {
+      participants: nextParticipants,
+      updatedAt: serverTimestamp(),
+    });
+
+    await setDoc(doc(db, 'conversations', cleanId, 'members', params.userId), {
+      conversationId: cleanId,
+      userId: params.userId,
+      participants: nextParticipants,
+      role: 'member',
+      joinedAt: serverTimestamp(),
+      lastReadAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    await Promise.allSettled(
+      currentParticipants.map((uid) =>
+        updateDoc(doc(db, 'conversations', cleanId, 'members', uid), {
+          participants: nextParticipants,
+          updatedAt: serverTimestamp(),
+        })
+      )
+    );
+
+    const joinerName = (params.userName || 'A user').trim().slice(0, 50);
+    await postGroupSystemActionMessage({
+      conversationId: cleanId,
+      actorId: params.userId,
+      participants: nextParticipants,
+      systemNotice: `🔗 ${joinerName} joined using this group's invite link`,
+    });
+
+    return { success: true, conversationId: cleanId };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : 'Failed to join group via invite link.';
+    return { success: false, error: msg };
+  }
+}
+
+/**
+ * Permanently deletes a group conversation (Group Owner, Group Admin, or Super Admin).
+ */
+export async function deleteGroupConversation(
+  conversationId: string
+): Promise<{ success: boolean; error?: string }> {
+  if (!conversationId) return { success: false, error: 'Missing conversation ID.' };
+
+  try {
+    const [messagesSnap, membersSnap, reactionsSnap] = await Promise.all([
+      getDocs(collection(db, 'conversations', conversationId, 'messages')).catch(() => null),
+      getDocs(collection(db, 'conversations', conversationId, 'members')).catch(() => null),
+      getDocs(collection(db, 'conversations', conversationId, 'reactions')).catch(() => null),
+    ]);
+
+    const deletions: Promise<unknown>[] = [];
+    messagesSnap?.docs.forEach((d) => deletions.push(deleteDoc(d.ref)));
+    membersSnap?.docs.forEach((d) => deletions.push(deleteDoc(d.ref)));
+    reactionsSnap?.docs.forEach((d) => deletions.push(deleteDoc(d.ref)));
+    await Promise.allSettled(deletions);
+
+    await deleteDoc(doc(db, 'conversations', conversationId));
+    return { success: true };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : 'Failed to delete group.';
     return { success: false, error: msg };
   }
 }
@@ -446,12 +753,17 @@ export async function updateConversationDisappearingTimer(params: {
 }
 
 /**
- * Adds one or more new members to an existing group (Group Admins only, max 20 total).
+ * Adds one or more new members to an existing group (max 20 total) and posts a WhatsApp-style action message.
  */
 export async function addGroupMembers(
   conversationId: string,
   newMemberIds: string[],
-  currentParticipants: string[]
+  currentParticipants: string[],
+  auditContext?: {
+    actorId?: string;
+    actorName?: string;
+    addedMemberNames?: string[];
+  }
 ): Promise<{ success: boolean; error?: string }> {
   const uniqueAdditions = newMemberIds.filter(
     (uid) => uid && !currentParticipants.includes(uid)
@@ -502,6 +814,20 @@ export async function addGroupMembers(
       )
     );
 
+    if (auditContext?.actorId) {
+      const actor = (auditContext.actorName || 'Admin').trim().slice(0, 50);
+      const targetNames =
+        auditContext.addedMemberNames && auditContext.addedMemberNames.length > 0
+          ? auditContext.addedMemberNames.join(', ')
+          : `${uniqueAdditions.length} member${uniqueAdditions.length > 1 ? 's' : ''}`;
+      await postGroupSystemActionMessage({
+        conversationId,
+        actorId: auditContext.actorId,
+        participants: nextParticipants,
+        systemNotice: `➕ ${actor} added ${targetNames}`,
+      });
+    }
+
     return { success: true };
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : 'Failed to add members to group.';
@@ -510,13 +836,18 @@ export async function addGroupMembers(
 }
 
 /**
- * Removes a member from a group (Group Admins only).
+ * Removes a member from a group and posts a WhatsApp-style action message.
  */
 export async function removeGroupMember(
   conversationId: string,
   targetUserId: string,
   currentParticipants: string[],
-  currentAdminIds: string[]
+  currentAdminIds: string[],
+  auditContext?: {
+    actorId?: string;
+    actorName?: string;
+    removedMemberName?: string;
+  }
 ): Promise<{ success: boolean; error?: string }> {
   if (!currentParticipants.includes(targetUserId)) {
     return { success: true };
@@ -555,6 +886,17 @@ export async function removeGroupMember(
       )
     );
 
+    if (auditContext?.actorId) {
+      const actor = (auditContext.actorName || 'Admin').trim().slice(0, 50);
+      const removedName = (auditContext.removedMemberName || 'a participant').trim().slice(0, 50);
+      await postGroupSystemActionMessage({
+        conversationId,
+        actorId: auditContext.actorId,
+        participants: nextParticipants,
+        systemNotice: `➖ ${actor} removed ${removedName}`,
+      });
+    }
+
     return { success: true };
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : 'Failed to remove member.';
@@ -571,7 +913,8 @@ export async function leaveGroupConversation(
   conversationId: string,
   currentUserId: string,
   currentParticipants: string[],
-  currentAdminIds: string[]
+  currentAdminIds: string[],
+  actorName?: string
 ): Promise<{ success: boolean; error?: string }> {
   if (!currentParticipants.includes(currentUserId)) {
     return { success: true };
@@ -581,7 +924,7 @@ export async function leaveGroupConversation(
   if (remainingParticipants.length < 1) {
     return {
       success: false,
-      error: 'You are the only remaining member in this group.',
+      error: 'You are the only remaining member in this group. Use Delete Group instead.',
     };
   }
 
@@ -589,6 +932,14 @@ export async function leaveGroupConversation(
   let effectiveAdmins = [...currentAdminIds];
 
   try {
+    const leaverName = (actorName || 'A participant').trim().slice(0, 50);
+    await postGroupSystemActionMessage({
+      conversationId,
+      actorId: currentUserId,
+      participants: currentParticipants,
+      systemNotice: `👋 ${leaverName} left the group`,
+    });
+
     // If leaving user is the sole admin, promote another member first (Action 2)
     if (
       effectiveAdmins.includes(currentUserId) &&
@@ -673,6 +1024,16 @@ async function buildConversationSummaries(
       const disappearingTimerSeconds = normalizeDisappearingTimerSeconds(
         data.disappearingTimerSeconds
       );
+      const pinnedMessageId =
+        typeof data.pinnedMessageId === 'string' && data.pinnedMessageId
+          ? data.pinnedMessageId
+          : null;
+      const pinnedMessagePreview =
+        typeof data.pinnedMessagePreview === 'string' && data.pinnedMessagePreview
+          ? data.pinnedMessagePreview
+          : null;
+      const pinnedByName =
+        typeof data.pinnedByName === 'string' && data.pinnedByName ? data.pinnedByName : null;
 
       const isUnread = Boolean(
         lastMessageText &&
@@ -728,6 +1089,11 @@ async function buildConversationSummaries(
           participants,
           participant_profiles: validProfiles,
           admin_ids: adminIds,
+          only_admins_can_message: Boolean(data.onlyAdminsCanMessage),
+          only_admins_can_edit_info: Boolean(data.onlyAdminsCanEditInfo),
+          pinned_message_id: pinnedMessageId,
+          pinned_message_preview: pinnedMessagePreview,
+          pinned_by_name: pinnedByName,
           created_at: createdAtIso,
           updated_at: updatedAtIso,
           last_message_at: lastMessageAtIso,
@@ -792,6 +1158,9 @@ async function buildConversationSummaries(
         participants,
         participant_profiles: otherProfile ? [otherProfile] : [],
         admin_ids: [],
+        pinned_message_id: pinnedMessageId,
+        pinned_message_preview: pinnedMessagePreview,
+        pinned_by_name: pinnedByName,
         created_at: createdAtIso,
         updated_at: updatedAtIso,
         last_message_at: lastMessageAtIso,

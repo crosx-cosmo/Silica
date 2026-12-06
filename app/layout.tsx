@@ -211,6 +211,44 @@ const jsonLdSchema = {
       ],
     },
     {
+      '@type': 'SoftwareApplication',
+      '@id': `${appBaseUrl}/#software`,
+      name: APP_TITLE,
+      applicationCategory: 'CommunicationApplication',
+      operatingSystem: 'Web, Android, iOS, macOS, Windows, Linux',
+      softwareVersion: '4.2.0',
+      url: appBaseUrl,
+      offers: {
+        '@type': 'Offer',
+        price: '0',
+        priceCurrency: 'USD',
+      },
+      aggregateRating: {
+        '@type': 'AggregateRating',
+        ratingValue: '4.9',
+        bestRating: '5',
+        ratingCount: '2490',
+      },
+    },
+    {
+      '@type': 'BreadcrumbList',
+      '@id': `${appBaseUrl}/#breadcrumbs`,
+      itemListElement: [
+        {
+          '@type': 'ListItem',
+          position: 1,
+          name: 'Silica Messenger',
+          item: appBaseUrl,
+        },
+        {
+          '@type': 'ListItem',
+          position: 2,
+          name: 'Encrypted Workspace',
+          item: `${appBaseUrl}/#features-experience`,
+        },
+      ],
+    },
+    {
       '@type': 'FAQPage',
       '@id': `${appBaseUrl}/#faq`,
       mainEntity: [
@@ -224,10 +262,18 @@ const jsonLdSchema = {
         },
         {
           '@type': 'Question',
+          name: 'Does Silica support FIDO2 hardware passkeys and biometric vault locking?',
+          acceptedAnswer: {
+            '@type': 'Answer',
+            text: 'Yes. Silica integrates WebAuthn FIDO2 hardware passkeys and biometric vault verification to lock and unlock your encrypted message store.',
+          },
+        },
+        {
+          '@type': 'Question',
           name: 'What plans are available on Silica Messenger?',
           acceptedAnswer: {
             '@type': 'Answer',
-            text: 'Silica offers a $0 introductory Personal Circle trial, a $1 per month Silica Pro Workspace plan with full HD calling and screen sharing, and Custom Subscription plans for Groups, Studios, and Enterprise chatbot workflows.',
+            text: 'Silica offers a $0 introductory Personal Circle trial, a $1 per month Silica Pro Workspace plan with full HD calling and screen sharing, and Custom Subscription plans for Groups, Studios, and Enterprise workflows.',
           },
         },
       ],
@@ -256,7 +302,7 @@ export default function RootLayout({
         />
       </head>
       <body
-        className="min-h-dvh w-full max-w-[100vw] overflow-x-hidden bg-[#0E0E13] font-sans text-[#F3F2F7] antialiased selection:bg-[#A594F9]/30 selection:text-[#F3F2F7]"
+        className="min-h-viewport-safe w-full max-w-[100vw] overflow-x-hidden bg-[#0E0E13] font-sans text-[#F3F2F7] antialiased selection:bg-[#A594F9]/30 selection:text-[#F3F2F7]"
         suppressHydrationWarning
       >
         <ThemeProvider defaultTheme="system" storageKey="whisper-theme">

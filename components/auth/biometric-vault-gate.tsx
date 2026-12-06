@@ -132,7 +132,7 @@ export function BiometricVaultGate({
             <SilicaLogo size="xl" />
           </div>
 
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-[#6D5CE7]/25 bg-white/75 px-3 py-0.5 text-[10.5px] font-bold uppercase tracking-wider text-[#5B4AD1] backdrop-blur-xs dark:border-[#A855F7]/35 dark:bg-black/35 dark:text-[#D9F99D]">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-[#6D5CE7]/25 bg-white/75 px-3 py-0.5 text-[0.65625rem] font-bold uppercase tracking-wider text-[#5B4AD1] backdrop-blur-xs dark:border-[#A855F7]/35 dark:bg-black/35 dark:text-[#D9F99D]">
             <Lock className="h-3 w-3" />
             <span>WebAuthn &amp; Passkey Vault Gate</span>
           </span>
@@ -162,12 +162,12 @@ export function BiometricVaultGate({
                 </p>
                 <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[#6D5CE7] dark:text-[#D9F99D]" />
               </div>
-              <p className="truncate text-[11px] text-[#7D7896] dark:text-[#A09BB8]">
+              <p className="truncate text-[0.6875rem] text-[#7D7896] dark:text-[#A09BB8]">
                 {userEmail || 'Verified Silica Session'}
               </p>
             </div>
             {hasRegisteredPasskey && (
-              <span className="rounded-full bg-[#EFEAFF] px-2.5 py-0.5 text-[10px] font-bold text-[#5E4FD4] dark:bg-[#2A2644] dark:text-[#D9F99D]">
+              <span className="rounded-full bg-[#EFEAFF] px-2.5 py-0.5 text-[0.625rem] font-bold text-[#5E4FD4] dark:bg-[#2A2644] dark:text-[#D9F99D]">
                 Passkey Active
               </span>
             )}
@@ -206,7 +206,7 @@ export function BiometricVaultGate({
           {/* Divider */}
           <div className="relative flex items-center py-0.5">
             <div className="flex-grow border-t border-[#E8E5F5] dark:border-[#2A283E]" />
-            <span className="mx-3 shrink text-[10.5px] font-semibold uppercase tracking-wider text-[#928DA9]">
+            <span className="mx-3 shrink text-[0.65625rem] font-semibold uppercase tracking-wider text-[#928DA9]">
               or Google Passkeys
             </span>
             <div className="flex-grow border-t border-[#E8E5F5] dark:border-[#2A283E]" />
@@ -237,7 +237,7 @@ export function BiometricVaultGate({
           <div className="rounded-xl border border-[#ECEAF7] bg-[#FAF9FF] px-3.5 py-2.5 text-left dark:border-[#252338] dark:bg-[#181726]">
             <div className="flex items-start gap-2.5">
               <Smartphone className="mt-0.5 h-4 w-4 shrink-0 text-[#6D5CE7] dark:text-[#C5BAFF]" />
-              <div className="text-[11px] leading-relaxed text-[#6E698A] dark:text-[#9D98B5]">
+              <div className="text-[0.6875rem] leading-relaxed text-[#6E698A] dark:text-[#9D98B5]">
                 {hardwarePasskey ? (
                   <span>
                     Registered device credential:{' '}
@@ -281,7 +281,7 @@ export function BiometricVaultGate({
 
       {/* Footer Watermark */}
       <div className="mt-5 flex flex-col items-center justify-center">
-        <div className="inline-flex items-center gap-2 rounded-full border border-[#E4DFF6] bg-white/75 px-4 py-1.5 text-[11px] font-medium text-[#5B557B] shadow-2xs backdrop-blur-md dark:border-white/10 dark:bg-[#161523]/85 dark:text-[#C2BCE0]">
+        <div className="inline-flex items-center gap-2 rounded-full border border-[#E4DFF6] bg-white/75 px-4 py-1.5 text-[0.6875rem] font-medium text-[#5B557B] shadow-2xs backdrop-blur-md dark:border-white/10 dark:bg-[#161523]/85 dark:text-[#C2BCE0]">
           <ShieldCheck className="h-3.5 w-3.5 text-[#6D5CE7] dark:text-[#D9F99D]" />
           <span>SubtleCrypto AES-256-GCM + FIDO2 WebAuthn</span>
           <span>·</span>

@@ -30,12 +30,12 @@ export function StoriesTray({
   return (
     <div className="border-b border-[#F1EFF9] px-4 py-2.5 dark:border-[#232135]">
       <div className="mb-2 flex items-center justify-between">
-        <span className="inline-flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-[0.1em] text-[#8E89A6] dark:text-[#8681A1]">
+        <span className="inline-flex items-center gap-1.5 text-[0.65625rem] font-semibold uppercase tracking-[0.1em] text-[#8E89A6] dark:text-[#8681A1]">
           <Sparkles className="h-3 w-3 text-[#7A68F0] dark:text-[#C5BAFF]" />
           <span>Stories · 24h</span>
         </span>
         {storyGroups.length > 0 && (
-          <span className="text-[10px] font-mono tabular-nums text-[#9B96B2] dark:text-[#7C7896]">
+          <span className="text-[0.625rem] font-mono tabular-nums text-[#9B96B2] dark:text-[#7C7896]">
             {storyGroups.reduce((acc, g) => acc + g.stories.length, 0)} live
           </span>
         )}
@@ -43,7 +43,7 @@ export function StoriesTray({
 
       <div className="flex items-start gap-3 overflow-x-auto pb-1 no-scrollbar">
         {/* Slot 1: Your Story */}
-        <div className="flex w-[58px] shrink-0 flex-col items-center gap-1">
+        <div className="flex w-[3.625rem] shrink-0 flex-col items-center gap-1">
           <div className="relative">
             <button
               type="button"
@@ -55,7 +55,7 @@ export function StoriesTray({
                 }
               }}
               className={cn(
-                'relative flex h-[50px] w-[50px] items-center justify-center rounded-full p-[2.5px] transition-transform hover:scale-105 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#8C71F5]',
+                'relative flex h-[3.125rem] w-[3.125rem] aspect-square shrink-0 items-center justify-center rounded-full p-[0.15625rem] transition-transform hover:scale-105 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#8C71F5]',
                 ownGroup
                   ? 'bg-gradient-to-tr from-[#6D5CE7] via-[#B47BFF] to-[#D9F99D]'
                   : 'border-2 border-dashed border-[#D3CCF0] dark:border-[#393456]'
@@ -63,12 +63,12 @@ export function StoriesTray({
               title={ownGroup ? 'View your story' : 'Add a 24-hour story'}
               aria-label={ownGroup ? 'View your story' : 'Add a 24-hour story'}
             >
-              <div className="flex h-full w-full items-center justify-center rounded-full bg-white p-[1.5px] dark:bg-[#151520]">
+              <div className="flex h-full w-full aspect-square items-center justify-center overflow-hidden rounded-full bg-white p-[0.09375rem] dark:bg-[#151520]">
                 <Avatar
                   src={currentUserProfile?.avatar_url}
                   fallbackText={currentUserProfile?.display_name || 'You'}
                   size="md"
-                  className="h-full w-full"
+                  className="h-full w-full aspect-square"
                 />
               </div>
             </button>
@@ -79,7 +79,7 @@ export function StoriesTray({
                 e.stopPropagation();
                 onAddStory();
               }}
-              className="absolute -bottom-0.5 -right-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-[#D9F99D] text-[#1A2E05] ring-2 ring-white shadow-xs transition-transform hover:scale-110 active:scale-95 dark:ring-[#151520]"
+              className="absolute -bottom-0.5 -right-0.5 flex h-5 w-5 aspect-square items-center justify-center rounded-full bg-[#D9F99D] text-[#1A2E05] ring-2 ring-white shadow-xs transition-transform hover:scale-110 active:scale-95 dark:ring-[#151520]"
               title="Add new story"
               aria-label="Add new story"
             >
@@ -95,7 +95,7 @@ export function StoriesTray({
             )}
           </div>
 
-          <span className="w-full truncate text-center text-[10.5px] font-semibold text-[#3C3854] dark:text-[#D7D3EC]">
+          <span className="w-full truncate text-center text-[0.65625rem] font-semibold text-[#3C3854] dark:text-[#D7D3EC]">
             Your Story
           </span>
         </div>
@@ -108,23 +108,23 @@ export function StoriesTray({
               key={group.author_id}
               type="button"
               onClick={() => onOpenStoryGroup(index)}
-              className="group flex w-[58px] shrink-0 flex-col items-center gap-1 focus-visible:outline-none"
+              className="group flex w-[3.625rem] shrink-0 flex-col items-center gap-1 focus-visible:outline-none"
               title={`View ${group.author_name}'s story (${group.stories.length})`}
             >
               <div
                 className={cn(
-                  'relative flex h-[50px] w-[50px] items-center justify-center rounded-full p-[2.5px] transition-transform group-hover:scale-105 group-active:scale-95',
+                  'relative flex h-[3.125rem] w-[3.125rem] aspect-square shrink-0 items-center justify-center rounded-full p-[0.15625rem] transition-transform group-hover:scale-105 group-active:scale-95',
                   group.has_unseen
                     ? 'bg-gradient-to-tr from-[#6D5CE7] via-[#C084FC] to-[#D9F99D] shadow-[0_0_12px_-3px_rgba(124,98,245,0.5)]'
                     : 'bg-[#DDD9EC] dark:bg-[#33304A]'
                 )}
               >
-                <div className="flex h-full w-full items-center justify-center rounded-full bg-white p-[1.5px] dark:bg-[#151520]">
+                <div className="flex h-full w-full aspect-square items-center justify-center overflow-hidden rounded-full bg-white p-[0.09375rem] dark:bg-[#151520]">
                   <Avatar
                     src={group.author_avatar_url || null}
                     fallbackText={group.author_name}
                     size="md"
-                    className="h-full w-full"
+                    className="h-full w-full aspect-square"
                   />
                 </div>
                 {group.stories.some((s) => s.media_type === 'video') ||
@@ -138,7 +138,7 @@ export function StoriesTray({
               </div>
               <span
                 className={cn(
-                  'w-full truncate text-center text-[10.5px]',
+                  'w-full truncate text-center text-[0.65625rem]',
                   group.has_unseen
                     ? 'font-semibold text-[#1D1B2B] dark:text-white'
                     : 'font-medium text-[#8C87A3] dark:text-[#8A85A5]'

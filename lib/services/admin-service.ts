@@ -28,6 +28,7 @@ import {
   decryptExtendedMessage,
   sendMessage as sendEncryptedMessage,
 } from '@/lib/services/message-service';
+import { cleanupOrphanedStorageFile } from '@/lib/services/attachment-service';
 import type { UserProfile, UserStatus } from '@/types/database.types';
 import type { ExtendedMessage, MessageReactionGroup } from '@/types/chat.types';
 
@@ -107,13 +108,17 @@ export async function fetchAllUsersForAdmin(): Promise<AdminUserRecord[]> {
   }
 
   const profilesQuery = isSuperAdmin
-    ? collection(db, 'publicProfiles')
-    : query(collection(db, 'publicProfiles'), where('isDiscoverable', '==', true));
+    ? query(collection(db, 'publicProfiles'), limit(200))
+    : query(collection(db, 'publicProfiles'), where('isDiscoverable', '==', true), limit(200));
 
   const [profilesSnap, presenceSnap, privateUsersSnap] = await Promise.all([
     getDocs(profilesQuery).catch(() => null),
-    isSuperAdmin ? getDocs(collection(db, 'presence')).catch(() => null) : Promise.resolve(null),
-    isSuperAdmin ? getDocs(collection(db, 'users')).catch(() => null) : Promise.resolve(null),
+    isSuperAdmin
+      ? getDocs(query(collection(db, 'presence'), limit(200))).catch(() => null)
+      : Promise.resolve(null),
+    isSuperAdmin
+      ? getDocs(query(collection(db, 'users'), limit(200))).catch(() => null)
+      : Promise.resolve(null),
   ]);
 
   if (!profilesSnap) {
@@ -296,6 +301,142 @@ export async function adminDeleteUserAccount(
 }
 
 /**
+ * Admin Privacy Compliance Action ("Clear User's Data From Databases"):
+ * Permanently wipes all of a user's stories, uploaded R2 story/chat media files,
+ * authored messages across conversations, friendships, presence, and account records.
+ */
+export async function adminClearUserDataFromDatabases(
+  uid: string,
+  username?: string
+): Promise<{
+  success: boolean;
+  deletedStories: number;
+  deletedMessages: number;
+  deletedR2Files: number;
+  error?: string;
+}> {
+  let deletedStories = 0;
+  let deletedMessages = 0;
+  let deletedR2Files = 0;
+
+  try {
+    // 1. Delete all stories authored by this user + their R2 media files
+    const storiesSnap = await getDocs(
+      query(collection(db, 'stories'), where('userId', '==', uid), limit(150))
+    ).catch(() => null);
+
+    if (storiesSnap) {
+      for (const sDoc of storiesSnap.docs) {
+        const sData = sDoc.data() as Record<string, unknown>;
+        const storagePath =
+          typeof sData.storagePath === 'string' && sData.storagePath.trim()
+            ? sData.storagePath.trim()
+            : typeof sData.mediaUrl === 'string' &&
+              !sData.mediaUrl.startsWith('http') &&
+              !sData.mediaUrl.startsWith('data:')
+            ? sData.mediaUrl.trim()
+            : '';
+        if (storagePath) {
+          await cleanupOrphanedStorageFile(storagePath).catch(() => {});
+          deletedR2Files += 1;
+        }
+        await deleteDoc(sDoc.ref).catch(() => {});
+        deletedStories += 1;
+      }
+    }
+
+    // 2. Find all conversations where this user is a participant and purge their messages + R2 attachments
+    const convSnap = await getDocs(
+      query(
+        collection(db, 'conversations'),
+        where('participants', 'array-contains', uid),
+        limit(120)
+      )
+    ).catch(() => null);
+
+    if (convSnap) {
+      for (const cDoc of convSnap.docs) {
+        const msgsSnap = await getDocs(
+          query(collection(db, 'conversations', cDoc.id, 'messages'), limit(250))
+        ).catch(() => null);
+
+        if (msgsSnap) {
+          for (const mDoc of msgsSnap.docs) {
+            const mData = mDoc.data() as Record<string, unknown>;
+            if (mData.senderId === uid) {
+              const rawAttachments = Array.isArray(mData.attachments)
+                ? (mData.attachments as Array<Record<string, unknown>>)
+                : [];
+              for (const att of rawAttachments) {
+                const path =
+                  typeof att.storagePath === 'string'
+                    ? att.storagePath
+                    : typeof att.storage_path === 'string'
+                    ? att.storage_path
+                    : '';
+                if (path && !path.startsWith('inline:')) {
+                  await cleanupOrphanedStorageFile(path).catch(() => {});
+                  deletedR2Files += 1;
+                }
+              }
+              await deleteDoc(mDoc.ref).catch(() => {});
+              deletedMessages += 1;
+            }
+          }
+        }
+
+        // Remove user's member preference doc inside the conversation
+        await deleteDoc(doc(db, 'conversations', cDoc.id, 'members', uid)).catch(
+          () => {}
+        );
+      }
+    }
+
+    // 3. Delete friendships involving this user
+    const friendshipsSnap = await getDocs(
+      query(
+        collection(db, 'friendships'),
+        where('users', 'array-contains', uid),
+        limit(150)
+      )
+    ).catch(() => null);
+    if (friendshipsSnap) {
+      await Promise.all(
+        friendshipsSnap.docs.map((fDoc) => deleteDoc(fDoc.ref).catch(() => {}))
+      );
+    }
+
+    // 4. Delete profile, private user doc, presence, and username reservation
+    await Promise.all([
+      deleteDoc(doc(db, 'publicProfiles', uid)).catch(() => {}),
+      deleteDoc(doc(db, 'users', uid)).catch(() => {}),
+      deleteDoc(doc(db, 'presence', uid)).catch(() => {}),
+      username
+        ? deleteDoc(doc(db, 'usernames', username.toLowerCase())).catch(() => {})
+        : Promise.resolve(),
+    ]);
+
+    return {
+      success: true,
+      deletedStories,
+      deletedMessages,
+      deletedR2Files,
+    };
+  } catch (err) {
+    return {
+      success: false,
+      deletedStories,
+      deletedMessages,
+      deletedR2Files,
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Failed to clear user data from databases.',
+    };
+  }
+}
+
+/**
  * Fetches all conversations across the entire platform and decrypts their latest message preview.
  */
 export async function fetchAllConversationsForAdmin(
@@ -307,8 +448,12 @@ export async function fetchAllConversationsForAdmin(
   }
 
   const convQuery = isSuperAdmin
-    ? collection(db, 'conversations')
-    : query(collection(db, 'conversations'), where('participants', 'array-contains', uid));
+    ? query(collection(db, 'conversations'), limit(150))
+    : query(
+        collection(db, 'conversations'),
+        where('participants', 'array-contains', uid),
+        limit(150)
+      );
 
   const convSnap = await getDocs(convQuery).catch(() => null);
   if (!convSnap) {
@@ -437,7 +582,7 @@ export async function adminEditAnyMessage(
   messageId: string,
   newPlaintextContent: string
 ): Promise<boolean> {
-  const trimmed = newPlaintextContent.trim();
+  const trimmed = newPlaintextContent.trim().slice(0, 4000);
   if (!trimmed) return false;
 
   const encryptedContent = await encryptTextForConversation(trimmed, conversationId);
@@ -578,8 +723,8 @@ export async function fetchAllStoriesForAdmin(): Promise<AdminStoryRecord[]> {
     return [];
   }
   const storiesQuery = isSuperAdmin
-    ? collection(db, 'stories')
-    : query(collection(db, 'stories'), where('isActive', '==', true));
+    ? query(collection(db, 'stories'), limit(150))
+    : query(collection(db, 'stories'), where('isActive', '==', true), limit(150));
   const snap = await getDocs(storiesQuery).catch(() => null);
   if (!snap) {
     return [];
@@ -637,8 +782,12 @@ export async function fetchAllCallsForAdmin(): Promise<AdminCallRecord[]> {
     return [];
   }
   const callsQuery = isSuperAdmin
-    ? collection(db, 'calls')
-    : query(collection(db, 'calls'), where('participants', 'array-contains', uid));
+    ? query(collection(db, 'calls'), limit(150))
+    : query(
+        collection(db, 'calls'),
+        where('participants', 'array-contains', uid),
+        limit(150)
+      );
   const snap = await getDocs(callsQuery).catch(() => null);
   if (!snap) {
     return [];

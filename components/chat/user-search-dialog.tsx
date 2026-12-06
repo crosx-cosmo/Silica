@@ -177,12 +177,12 @@ export function UserSearchDialog({
         {currentUser && (
           <div className="flex items-center justify-between gap-2 rounded-xl border border-[#E5E0FA] bg-[#F7F5FF] px-3 py-2 text-xs dark:border-[#2C2846] dark:bg-[#1B182E]">
             <div className="min-w-0">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-[#6D5CE7] dark:text-[#D9F99D]">
+              <span className="text-[0.625rem] font-bold uppercase tracking-wider text-[#6D5CE7] dark:text-[#D9F99D]">
                 Your Shareable User ID
               </span>
               <p className="truncate font-mono text-xs font-semibold text-[#1D1B2B] dark:text-white">
                 @{currentProfile?.username || 'user'}{' '}
-                <span className="text-[10.5px] font-normal text-[#7E7999] dark:text-[#9D98B5]">
+                <span className="text-[0.65625rem] font-normal text-[#7E7999] dark:text-[#9D98B5]">
                   ({currentUser.id.slice(0, 12)}…)
                 </span>
               </p>
@@ -192,7 +192,7 @@ export function UserSearchDialog({
               variant="outline"
               size="sm"
               onClick={handleCopyMyUserId}
-              className="h-7 shrink-0 gap-1 rounded-lg px-2.5 text-[11px] cursor-pointer"
+              className="h-7 shrink-0 gap-1 rounded-lg px-2.5 text-[0.6875rem] cursor-pointer"
             >
               {copiedId ? (
                 <>
@@ -242,7 +242,7 @@ export function UserSearchDialog({
               <p className="text-xs font-semibold text-[#1D1B2B] dark:text-white">
                 Search by User ID or @username
               </p>
-              <p className="mt-1 text-[11px] text-[#7E7999] dark:text-[#9D98B5]">
+              <p className="mt-1 text-[0.6875rem] text-[#7E7999] dark:text-[#9D98B5]">
                 Status, Stories, and Conversations are private to confirmed friends only.
               </p>
             </div>
@@ -251,7 +251,7 @@ export function UserSearchDialog({
               <p className="text-xs font-semibold text-[#1D1B2B] dark:text-white">
                 No user found matching &ldquo;{searchQuery}&rdquo;
               </p>
-              <p className="mt-1 text-[11px] text-[#7E7999] dark:text-[#9D98B5]">
+              <p className="mt-1 text-[0.6875rem] text-[#7E7999] dark:text-[#9D98B5]">
                 Double-check the User ID or @username handle.
               </p>
             </div>
@@ -287,7 +287,7 @@ export function UserSearchDialog({
                           {profile.display_name}
                         </p>
                         {isConfirmedFriend && (
-                          <span className="inline-flex items-center gap-0.5 rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[9.5px] font-bold text-emerald-700 dark:text-emerald-300">
+                          <span className="inline-flex items-center gap-0.5 rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[0.59375rem] font-bold text-emerald-700 dark:text-emerald-300">
                             <UserCheck className="h-2.5 w-2.5" />
                             <span>Friend</span>
                           </span>
@@ -296,7 +296,7 @@ export function UserSearchDialog({
                       <p className="truncate text-xs font-medium text-[#6D5CE7] dark:text-[#C5BAFF]">
                         @{profile.username}
                       </p>
-                      <p className="mt-0.5 flex items-center gap-1 truncate text-[10.5px] text-[#7E7999] dark:text-[#9D98B5]">
+                      <p className="mt-0.5 flex items-center gap-1 truncate text-[0.65625rem] text-[#7E7999] dark:text-[#9D98B5]">
                         {isConfirmedFriend ? (
                           <>
                             <Sparkles className="h-2.5 w-2.5 text-[#6D5CE7]" />
@@ -350,7 +350,7 @@ export function UserSearchDialog({
                     )}
 
                     {relation === 'pending_outgoing' && (
-                      <span className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] font-bold text-amber-700 dark:text-amber-300">
+                      <span className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[0.6875rem] font-bold text-amber-700 dark:text-amber-300">
                         <Clock className="h-3.5 w-3.5" />
                         <span>Request Sent</span>
                       </span>
@@ -391,7 +391,7 @@ export function UserSearchDialog({
                     )}
 
                     {(isBlockedByMe || isBlockedByThem) && (
-                      <span className="inline-flex items-center gap-1 rounded-xl border border-red-500/30 bg-red-500/10 px-2.5 py-1.5 text-[11px] font-bold text-red-600 dark:text-red-300">
+                      <span className="inline-flex items-center gap-1 rounded-xl border border-red-500/30 bg-red-500/10 px-2.5 py-1.5 text-[0.6875rem] font-bold text-red-600 dark:text-red-300">
                         <Lock className="h-3 w-3" />
                         <span>{isBlockedByMe ? 'Blocked' : 'Unavailable'}</span>
                       </span>

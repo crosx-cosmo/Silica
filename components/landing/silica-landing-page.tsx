@@ -134,21 +134,21 @@ export function SilicaLandingPage({
     activeGalleryCategory === 'all' || activeGalleryCategory === 'stories';
 
   return (
-    <div className="relative min-h-dvh w-full overflow-x-hidden bg-[#FAF9F6] text-[#181623] selection:bg-[#FF6B35]/20 selection:text-[#FF6B35] dark:bg-[#0B0B13] dark:text-[#F4F3FA]">
+    <div className="min-h-viewport-safe relative w-full max-w-[100vw] overflow-x-hidden bg-[#FAF9F6] text-[#181623] selection:bg-[#FF6B35]/20 selection:text-[#FF6B35] dark:bg-[#0B0B13] dark:text-[#F4F3FA]">
       {/* Top Atmospheric Coral-Peach-Lavender Aurora Backdrop */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-x-0 top-0 h-[880px] overflow-hidden"
+        className="pointer-events-none absolute inset-x-0 top-0 h-[55rem] w-full overflow-hidden"
       >
         <div
-          className="absolute -top-40 left-1/2 h-[640px] w-[1280px] -translate-x-1/2 rounded-full opacity-75 blur-[120px] dark:opacity-35"
+          className="absolute -top-40 left-1/2 h-[40rem] w-[80rem] -translate-x-1/2 rounded-full opacity-75 blur-[120px] dark:opacity-35"
           style={{
             background:
               'radial-gradient(circle at 50% 35%, rgba(255, 132, 75, 0.38) 0%, rgba(255, 179, 138, 0.28) 38%, rgba(168, 128, 255, 0.24) 70%, transparent 100%)',
           }}
         />
         <div
-          className="absolute top-[360px] right-[-10%] h-[420px] w-[520px] rounded-full opacity-60 blur-[110px] dark:opacity-25"
+          className="absolute top-[22.5rem] right-[-10%] h-[26.25rem] w-[32.5rem] rounded-full opacity-60 blur-[110px] dark:opacity-25"
           style={{
             background:
               'radial-gradient(circle, rgba(255, 107, 53, 0.32) 0%, rgba(124, 92, 252, 0.22) 70%, transparent 100%)',
@@ -171,7 +171,7 @@ export function SilicaLandingPage({
                 <span className="text-lg leading-tight font-extrabold tracking-tight text-[#181623] dark:text-white">
                   Silica
                 </span>
-                <p className="text-[10.5px] leading-tight font-medium tracking-wide text-[#6E6A85] dark:text-[#9D99B8]">
+                <p className="text-[0.65625rem] leading-tight font-medium tracking-wide text-[#6E6A85] dark:text-[#9D99B8]">
                   Private Real-Time Messenger
                 </p>
               </div>
@@ -239,21 +239,21 @@ export function SilicaLandingPage({
       {/* ===================================================================== */}
       {/* SECTION 1: SPLIT HERO SECTION                                         */}
       {/* ===================================================================== */}
-      <section className="relative z-10 mx-auto max-w-7xl px-4 pt-10 pb-16 sm:px-6 lg:px-8 lg:pt-16 lg:pb-24">
-        <div className="grid grid-cols-1 items-center gap-12 lg:grid-cols-12 lg:gap-10">
+      <section className="relative z-10 mx-auto w-full max-w-7xl px-4 pt-10 pb-16 sm:px-6 lg:px-8 lg:pt-16 lg:pb-24">
+        <div className="grid w-full grid-cols-1 items-center gap-12 lg:grid-cols-12 lg:gap-10">
           {/* Left Column: Headline, Value Proposition, CTAs & Rating Proof */}
           <motion.div
             initial={{ opacity: 0, y: 22 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.5, ease: [0.22, 1, 0.36, 1] }}
-            className="lg:col-span-6"
+            className="w-full lg:col-span-6"
           >
-            <div className="mb-4 inline-flex items-center gap-2 rounded-lg border border-[#FF6B35]/25 bg-white/90 px-3 py-1.5 text-[11px] font-extrabold tracking-wide text-[#FF6B35] shadow-xs sm:text-xs dark:border-[#FF6B35]/30 dark:bg-[#171625]/90">
+            <div className="mb-4 inline-flex items-center gap-2 rounded-lg border border-[#FF6B35]/25 bg-white/90 px-3 py-1.5 text-[0.6875rem] font-extrabold tracking-wide text-[#FF6B35] shadow-xs sm:text-xs dark:border-[#FF6B35]/30 dark:bg-[#171625]/90">
               <Sparkles className="h-3.5 w-3.5 shrink-0" />
               <span>OFFICIAL PERSONAL ENCRYPTION WEB MESSENGER</span>
             </div>
 
-            <h1 className="text-4xl leading-[1.08] font-black tracking-tight text-[#181623] sm:text-5xl lg:text-[3.55rem] dark:text-white">
+            <h1 className="text-[clamp(2.25rem,1.65rem+2.4vw,3.55rem)] leading-[1.08] font-black tracking-tight text-[#181623] dark:text-white">
               Let&apos;s Connect{' '}
               <span className="block">with Your Circle</span>
               <span className="bg-gradient-to-r from-[#FF6B35] via-[#F7931E] to-[#7C5CFC] bg-clip-text text-transparent">
@@ -261,7 +261,7 @@ export function SilicaLandingPage({
               </span>
             </h1>
 
-            <p className="mt-5 max-w-xl text-base leading-relaxed text-[#585472] sm:text-lg dark:text-[#ACA8C8]">
+            <p className="mt-5 w-full max-w-xl text-[clamp(0.95rem,0.88rem+0.35vw,1.125rem)] leading-relaxed text-[#585472] dark:text-[#ACA8C8]">
               Experience ultra-fast private messaging, crystal-clear HD video &amp; noise-canceled vocal calls,
               ephemeral 24-hour stories, and client-side{' '}
               <span className="font-semibold text-[#181623] dark:text-white">AES-256-GCM encryption</span>{' '}
@@ -348,8 +348,8 @@ export function SilicaLandingPage({
             transition={{ duration: 0.55, delay: 0.08, ease: [0.22, 1, 0.36, 1] }}
             className="relative flex items-center justify-center lg:col-span-6"
           >
-            <div className="relative mx-auto flex w-full max-w-[540px] items-center justify-center py-4">
-              <div className="relative flex h-[360px] w-[360px] items-center justify-center sm:h-[430px] sm:w-[430px]">
+            <div className="relative mx-auto flex w-full max-w-[33.75rem] items-center justify-center py-4">
+              <div className="relative flex h-[22.5rem] w-[22.5rem] items-center justify-center sm:h-[26.875rem] sm:w-[26.875rem]">
                 <div className="absolute inset-4 rounded-full bg-gradient-to-tr from-[#FF6B35] via-[#FF8C42] to-[#FFB36B] opacity-90 shadow-[0_24px_70px_-15px_rgba(255,107,53,0.5)]" />
                 <div className="pointer-events-none absolute inset-0 rounded-full border-2 border-dashed border-[#181623]/25 dark:border-white/25" />
 
@@ -357,7 +357,7 @@ export function SilicaLandingPage({
                 <motion.div
                   whileHover={{ y: -4 }}
                   transition={{ type: 'spring', stiffness: 260, damping: 22 }}
-                  className="relative z-10 w-[285px] overflow-hidden rounded-[28px] border border-white/60 bg-white/95 p-4 shadow-[0_28px_60px_-15px_rgba(24,22,35,0.35)] backdrop-blur-xl sm:w-[312px] dark:border-white/15 dark:bg-[#141322]/95"
+                  className="relative z-10 w-[17.8125rem] overflow-hidden rounded-[1.75rem] border border-white/60 bg-white/95 p-4 shadow-[0_28px_60px_-15px_rgba(24,22,35,0.35)] backdrop-blur-xl sm:w-[19.5rem] dark:border-white/15 dark:bg-[#141322]/95"
                 >
                   <div className="flex items-center justify-between border-b border-black/[0.06] pb-3 dark:border-white/[0.08]">
                     <div className="flex items-center gap-2.5">
@@ -371,7 +371,7 @@ export function SilicaLandingPage({
                         <p className="text-xs font-extrabold text-[#181623] dark:text-white">
                           Oyshe Sen
                         </p>
-                        <p className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
+                        <p className="text-[0.625rem] font-semibold text-emerald-600 dark:text-emerald-400">
                           Online · AES-256-GCM
                         </p>
                       </div>
@@ -401,12 +401,12 @@ export function SilicaLandingPage({
                     <div className="max-w-[85%] rounded-2xl rounded-tl-sm bg-[#F3F2F8] px-3.5 py-2.5 text-xs font-medium text-[#181623] dark:bg-[#1E1C30] dark:text-[#F4F3FA]">
                       Hey! Are we ready for the encrypted design review call on{' '}
                       <span className="font-bold text-[#FF6B35]">Silica</span>?
-                      <span className="mt-1 block text-[9px] text-[#7D7897]">10:44 AM</span>
+                      <span className="mt-1 block text-[0.5625rem] text-[#7D7897]">10:44 AM</span>
                     </div>
 
                     <div className="ml-auto max-w-[88%] rounded-2xl rounded-tr-sm bg-gradient-to-r from-[#FF6B35] to-[#F7931E] px-3.5 py-2.5 text-xs font-semibold text-white shadow-sm">
                       Sharing my screen &amp; encrypted design files right now!
-                      <div className="mt-1 flex items-center justify-end gap-1 text-[9px] text-white/85">
+                      <div className="mt-1 flex items-center justify-end gap-1 text-[0.5625rem] text-white/85">
                         <span>10:45 AM</span>
                         <CheckCheck className="h-3 w-3" />
                       </div>
@@ -421,7 +421,7 @@ export function SilicaLandingPage({
                       >
                         <Play className="h-3 w-3 fill-current" />
                       </button>
-                      <div className="flex flex-1 items-center gap-[2px]">
+                      <div className="flex flex-1 items-center gap-[0.125rem]">
                         {WAVEFORM_BARS.slice(0, 18).map((height, i) => (
                           <span
                             key={i}
@@ -434,7 +434,7 @@ export function SilicaLandingPage({
                           />
                         ))}
                       </div>
-                      <span className="font-mono text-[10px] font-bold text-[#6E6A85] dark:text-[#ACA8C8]">
+                      <span className="font-mono text-[0.625rem] font-bold text-[#6E6A85] dark:text-[#ACA8C8]">
                         0:19
                       </span>
                     </div>
@@ -444,7 +444,7 @@ export function SilicaLandingPage({
                   <button
                     type="button"
                     onClick={() => handleActionClick('signup')}
-                    className="mt-3.5 flex w-full items-center justify-between rounded-xl border border-black/[0.07] bg-[#F7F6FB] px-3 py-2 text-left text-[11px] font-medium text-[#7D7897] transition-colors hover:border-[#FF6B35]/40 dark:border-white/10 dark:bg-[#1D1B2E] dark:text-[#9D99B8] cursor-pointer"
+                    className="mt-3.5 flex w-full items-center justify-between rounded-xl border border-black/[0.07] bg-[#F7F6FB] px-3 py-2 text-left text-[0.6875rem] font-medium text-[#7D7897] transition-colors hover:border-[#FF6B35]/40 dark:border-white/10 dark:bg-[#1D1B2E] dark:text-[#9D99B8] cursor-pointer"
                   >
                     <span>Reply instantly on Silica...</span>
                     <Send className="h-3.5 w-3.5 text-[#FF6B35]" />
@@ -457,7 +457,7 @@ export function SilicaLandingPage({
                   animate={{ opacity: 1, x: 0 }}
                   whileHover={{ y: -3, scale: 1.02 }}
                   transition={{ delay: 0.25, duration: 0.45 }}
-                  className="absolute -bottom-3 left-0 z-20 flex max-w-[240px] items-start gap-2.5 rounded-2xl border border-white/80 bg-white/92 p-3 shadow-[0_18px_40px_-10px_rgba(24,22,35,0.22)] backdrop-blur-md sm:-left-10 dark:border-white/15 dark:bg-[#171628]/92"
+                  className="absolute -bottom-3 left-0 z-20 flex max-w-[15rem] items-start gap-2.5 rounded-2xl border border-white/80 bg-white/92 p-3 shadow-[0_18px_40px_-10px_rgba(24,22,35,0.22)] backdrop-blur-md sm:-left-10 dark:border-white/15 dark:bg-[#171628]/92"
                 >
                   <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#10B981] to-[#047857] text-xs font-extrabold text-white">
                     AK
@@ -467,11 +467,11 @@ export function SilicaLandingPage({
                       <p className="truncate text-xs font-extrabold text-[#181623] dark:text-white">
                         Ankan Karmakar
                       </p>
-                      <span className="text-[9px] font-bold text-emerald-600 dark:text-emerald-400">
+                      <span className="text-[0.5625rem] font-bold text-emerald-600 dark:text-emerald-400">
                         Verified
                       </span>
                     </div>
-                    <p className="mt-0.5 text-[11px] leading-snug text-[#585472] dark:text-[#C5C2DC]">
+                    <p className="mt-0.5 text-[0.6875rem] leading-snug text-[#585472] dark:text-[#C5C2DC]">
                       &ldquo;Zero-knowledge AES-256-GCM encryption with crystal-clear vocal calls!&rdquo;
                     </p>
                   </div>
@@ -483,7 +483,7 @@ export function SilicaLandingPage({
                   animate={{ opacity: 1, x: 0 }}
                   whileHover={{ y: -3, scale: 1.02 }}
                   transition={{ delay: 0.35, duration: 0.45 }}
-                  className="absolute -top-2 right-0 z-20 flex max-w-[232px] items-start gap-2.5 rounded-2xl border border-white/80 bg-white/92 p-3 shadow-[0_18px_40px_-10px_rgba(24,22,35,0.22)] backdrop-blur-md sm:-right-8 dark:border-white/15 dark:bg-[#171628]/92"
+                  className="absolute -top-2 right-0 z-20 flex max-w-[14.5rem] items-start gap-2.5 rounded-2xl border border-white/80 bg-white/92 p-3 shadow-[0_18px_40px_-10px_rgba(24,22,35,0.22)] backdrop-blur-md sm:-right-8 dark:border-white/15 dark:bg-[#171628]/92"
                 >
                   <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#FF6B35] to-[#EC4899] text-xs font-extrabold text-white">
                     AI
@@ -492,7 +492,7 @@ export function SilicaLandingPage({
                     <p className="truncate text-xs font-extrabold text-[#181623] dark:text-white">
                       Akbarul Islam
                     </p>
-                    <p className="mt-0.5 text-[11px] leading-snug text-[#585472] dark:text-[#C5C2DC]">
+                    <p className="mt-0.5 text-[0.6875rem] leading-snug text-[#585472] dark:text-[#C5C2DC]">
                       &ldquo;Instant 60fps screen share &amp; zero-delay media attachments.&rdquo;
                     </p>
                   </div>
@@ -627,7 +627,7 @@ export function SilicaLandingPage({
         </div>
 
         {/* Layered Aurora Gallery Showcase Stage */}
-        <div className="relative mt-10 overflow-hidden rounded-[32px] border border-black/[0.08] bg-gradient-to-br from-[#FFE5D4] via-[#F7E8FF] to-[#E6E9FF] p-4 shadow-[0_32px_80px_-20px_rgba(24,22,35,0.2)] sm:p-8 dark:border-white/10 dark:from-[#1B1528] dark:via-[#17162B] dark:to-[#121829]">
+        <div className="relative mt-10 overflow-hidden rounded-[2rem] border border-black/[0.08] bg-gradient-to-br from-[#FFE5D4] via-[#F7E8FF] to-[#E6E9FF] p-4 shadow-[0_32px_80px_-20px_rgba(24,22,35,0.2)] sm:p-8 dark:border-white/10 dark:from-[#1B1528] dark:via-[#17162B] dark:to-[#121829]">
           <AnimatePresence mode="popLayout">
             <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
               {/* Gallery Card 1: 4-Column Conversation & Ephemeral Stories Sidebar */}
@@ -651,12 +651,12 @@ export function SilicaLandingPage({
                         <span className="text-xs font-extrabold text-[#181623] dark:text-white">
                           01 · Encrypted Threads
                         </span>
-                        <p className="text-[10px] text-[#6E6A85] dark:text-[#ACA8C8]">
+                        <p className="text-[0.625rem] text-[#6E6A85] dark:text-[#ACA8C8]">
                           Instant Latest-Message Focus
                         </p>
                       </div>
                     </div>
-                    <span className="rounded-md bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
+                    <span className="rounded-md bg-emerald-500/15 px-2 py-0.5 text-[0.625rem] font-bold text-emerald-600 dark:text-emerald-400">
                       AES-256-GCM
                     </span>
                   </div>
@@ -675,7 +675,7 @@ export function SilicaLandingPage({
                         >
                           {st.initials}
                         </div>
-                        <span className="text-[10px] font-semibold text-[#6E6A85] dark:text-[#ACA8C8]">
+                        <span className="text-[0.625rem] font-semibold text-[#6E6A85] dark:text-[#ACA8C8]">
                           {st.name}
                         </span>
                       </div>
@@ -728,13 +728,13 @@ export function SilicaLandingPage({
                             <p className="truncate text-xs font-extrabold text-[#181623] dark:text-white">
                               {item.name}
                             </p>
-                            <p className="truncate text-[11px] font-medium text-[#6E6A85] dark:text-[#ACA8C8]">
+                            <p className="truncate text-[0.6875rem] font-medium text-[#6E6A85] dark:text-[#ACA8C8]">
                               {item.preview}
                             </p>
                           </div>
                         </div>
                         <div className="flex flex-col items-end gap-1">
-                          <span className="text-[10px] font-semibold text-[#7D7897]">
+                          <span className="text-[0.625rem] font-semibold text-[#7D7897]">
                             {item.time}
                           </span>
                           <CheckCheck className="h-3.5 w-3.5 text-[#7C5CFC]" />
@@ -769,11 +769,11 @@ export function SilicaLandingPage({
                           <h3 className="text-sm font-extrabold text-[#181623] dark:text-white">
                             02 · Real-Time Encrypted Thread &amp; Media Vault
                           </h3>
-                          <span className="rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
+                          <span className="rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-[0.625rem] font-bold text-emerald-600 dark:text-emerald-400">
                             Verified Read Receipts
                           </span>
                         </div>
-                        <p className="text-[11px] text-[#6E6A85] dark:text-[#ACA8C8]">
+                        <p className="text-[0.6875rem] text-[#6E6A85] dark:text-[#ACA8C8]">
                           Smooth instant-bottom scroll · Universal file, photo, video &amp; voice attachments
                         </p>
                       </div>
@@ -784,7 +784,7 @@ export function SilicaLandingPage({
                     <div className="flex flex-col items-start">
                       <div className="max-w-[85%] rounded-2xl rounded-tl-sm bg-[#F3F2F8] px-4 py-2.5 text-xs font-medium text-[#181623] sm:text-sm dark:bg-[#1E1C30] dark:text-[#F4F3FA]">
                         Every message and media attachment is encrypted in the browser with AES-256-GCM before transmission.
-                        <div className="mt-1 text-[10px] text-[#7D7897]">10:41 AM</div>
+                        <div className="mt-1 text-[0.625rem] text-[#7D7897]">10:41 AM</div>
                       </div>
                     </div>
 
@@ -796,12 +796,12 @@ export function SilicaLandingPage({
                           </div>
                           <div>
                             <p className="text-xs font-bold">Silica_Brand_Guidelines_v4.pdf</p>
-                            <p className="text-[10px] opacity-90">
+                            <p className="text-[0.625rem] opacity-90">
                               2.8 MB · Encrypted Document · Instant Lightbox Preview
                             </p>
                           </div>
                         </div>
-                        <div className="mt-1 flex items-center justify-end gap-1 text-[10px] text-white/85">
+                        <div className="mt-1 flex items-center justify-end gap-1 text-[0.625rem] text-white/85">
                           <span>10:43 AM</span>
                           <CheckCheck className="h-3 w-3" />
                         </div>
@@ -848,14 +848,14 @@ export function SilicaLandingPage({
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2 pb-4">
                     <div>
-                      <span className="rounded-md bg-emerald-500/15 px-2 py-0.5 text-[10px] font-extrabold text-emerald-600 dark:text-emerald-400">
+                      <span className="rounded-md bg-emerald-500/15 px-2 py-0.5 text-[0.625rem] font-extrabold text-emerald-600 dark:text-emerald-400">
                         03 · HD 1080P60 WEBRTC &amp; VOCAL CLARITY ENGINE
                       </span>
                       <h3 className="mt-1 text-base font-extrabold text-[#181623] dark:text-white">
                         High-Bitrate Video, Screen Sharing &amp; Creator-Locked Call Recording
                       </h3>
                     </div>
-                    <span className="rounded-lg bg-[#FF6B35]/12 px-2.5 py-1 font-mono text-[11px] font-bold text-[#FF6B35]">
+                    <span className="rounded-lg bg-[#FF6B35]/12 px-2.5 py-1 font-mono text-[0.6875rem] font-bold text-[#FF6B35]">
                       REC · Initiator-Owned
                     </span>
                   </div>
@@ -863,10 +863,10 @@ export function SilicaLandingPage({
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                     <div className="relative flex h-44 flex-col justify-between overflow-hidden rounded-2xl bg-gradient-to-br from-[#1F1C35] to-[#121122] p-4 text-white">
                       <div className="flex items-center justify-between">
-                        <span className="rounded-lg bg-black/45 px-2.5 py-1 text-[11px] font-bold backdrop-blur-md">
+                        <span className="rounded-lg bg-black/45 px-2.5 py-1 text-[0.6875rem] font-bold backdrop-blur-md">
                           Akbarul Islam (Host)
                         </span>
-                        <span className="rounded-lg bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
+                        <span className="rounded-lg bg-emerald-500/20 px-2 py-0.5 text-[0.625rem] font-bold text-emerald-300">
                           85Hz High-Pass + Vocal EQ
                         </span>
                       </div>
@@ -875,7 +875,7 @@ export function SilicaLandingPage({
                           AI
                         </div>
                       </div>
-                      <div className="flex items-center justify-between text-[11px] text-white/80">
+                      <div className="flex items-center justify-between text-[0.6875rem] text-white/80">
                         <span>2.5 Mbps Adaptive Stream</span>
                         <span>48 kHz Noise-Suppressed</span>
                       </div>
@@ -883,7 +883,7 @@ export function SilicaLandingPage({
 
                     <div className="relative flex h-44 flex-col justify-between overflow-hidden rounded-2xl bg-gradient-to-br from-[#2B1E3F] to-[#17152B] p-4 text-white">
                       <div className="flex items-center justify-between">
-                        <span className="rounded-lg bg-black/45 px-2.5 py-1 text-[11px] font-bold backdrop-blur-md">
+                        <span className="rounded-lg bg-black/45 px-2.5 py-1 text-[0.6875rem] font-bold backdrop-blur-md">
                           60fps Live Screen Share
                         </span>
                         <MonitorUp className="h-4 w-4 text-[#FF8C42]" />
@@ -892,11 +892,11 @@ export function SilicaLandingPage({
                         <p className="text-xs font-extrabold text-white">
                           Interactive Desktop &amp; Window Stream
                         </p>
-                        <p className="mt-1 text-[10px] text-white/75">
+                        <p className="mt-1 text-[0.625rem] text-white/75">
                           High-contrast glassmorphic call banner &amp; call disconnect tone
                         </p>
                       </div>
-                      <div className="flex items-center justify-between text-[11px] text-white/80">
+                      <div className="flex items-center justify-between text-[0.6875rem] text-white/80">
                         <span>DTLS-SRTP Encrypted</span>
                         <span>Zero-Echo Compressor</span>
                       </div>
@@ -920,7 +920,7 @@ export function SilicaLandingPage({
                   }`}
                 >
                   <div>
-                    <span className="rounded-md bg-[#7C5CFC]/15 px-2 py-0.5 text-[10px] font-extrabold text-[#7C5CFC]">
+                    <span className="rounded-md bg-[#7C5CFC]/15 px-2 py-0.5 text-[0.625rem] font-extrabold text-[#7C5CFC]">
                       04 · STORIES, PRIVACY SHIELD &amp; PASSKEYS
                     </span>
                     <h3 className="mt-1 text-base font-extrabold text-[#181623] dark:text-white">
@@ -935,7 +935,7 @@ export function SilicaLandingPage({
                         <p className="text-xs font-extrabold text-[#181623] dark:text-white">
                           24-Hour Photo, Video &amp; Gradient Stories
                         </p>
-                        <p className="mt-0.5 text-[11px] text-[#6E6A85] dark:text-[#ACA8C8]">
+                        <p className="mt-0.5 text-[0.6875rem] text-[#6E6A85] dark:text-[#ACA8C8]">
                           Share moments exclusively with confirmed friends with instant emoji reactions.
                         </p>
                       </div>
@@ -947,7 +947,7 @@ export function SilicaLandingPage({
                         <p className="text-xs font-extrabold text-[#181623] dark:text-white">
                           Strict Bi-Directional Block Protection
                         </p>
-                        <p className="mt-0.5 text-[11px] text-[#6E6A85] dark:text-[#ACA8C8]">
+                        <p className="mt-0.5 text-[0.6875rem] text-[#6E6A85] dark:text-[#ACA8C8]">
                           Hides DP, stories, online status &amp; last seen while blocking calls and messages both ways.
                         </p>
                       </div>
@@ -959,7 +959,7 @@ export function SilicaLandingPage({
                         <p className="text-xs font-extrabold text-[#181623] dark:text-white">
                           FIDO2 Hardware Passkey Vault Gate
                         </p>
-                        <p className="mt-0.5 text-[11px] text-[#6E6A85] dark:text-[#ACA8C8]">
+                        <p className="mt-0.5 text-[0.6875rem] text-[#6E6A85] dark:text-[#ACA8C8]">
                           Lock your local IndexedDB message cache behind Touch ID, Face ID, or Windows Hello.
                         </p>
                       </div>
@@ -1038,13 +1038,13 @@ export function SilicaLandingPage({
             <div className="mt-6 rounded-2xl border border-black/[0.06] bg-[#FAF9F6] p-4 dark:border-white/10 dark:bg-[#1B1A2D]">
               <div className="flex items-center justify-between text-xs font-bold">
                 <span className="text-[#181623] dark:text-white">Ciphertext Payload Verification</span>
-                <span className="font-mono text-[11px] text-emerald-600 dark:text-emerald-400">
+                <span className="font-mono text-[0.6875rem] text-emerald-600 dark:text-emerald-400">
                   PBKDF2 · 100,000 Iterations
                 </span>
               </div>
-              <div className="mt-2.5 flex items-center justify-between rounded-xl bg-white px-3.5 py-2.5 font-mono text-[11px] text-[#6E6A85] shadow-2xs dark:bg-[#121120] dark:text-[#ACA8C8]">
+              <div className="mt-2.5 flex items-center justify-between rounded-xl bg-white px-3.5 py-2.5 font-mono text-[0.6875rem] text-[#6E6A85] shadow-2xs dark:bg-[#121120] dark:text-[#ACA8C8]">
                 <span className="truncate">e2ee:v1:iv_9f8a7c...c4b219a0e4f78d12</span>
-                <span className="ml-2 shrink-0 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
+                <span className="ml-2 shrink-0 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[0.625rem] font-bold text-emerald-600 dark:text-emerald-400">
                   VERIFIED
                 </span>
               </div>
@@ -1147,7 +1147,7 @@ export function SilicaLandingPage({
                   <p className="text-xs font-extrabold text-[#181623] dark:text-white">
                     85 Hz High-Pass + 2.6 kHz Vocal Presence Boost
                   </p>
-                  <p className="text-[11px] text-[#6E6A85] dark:text-[#ACA8C8]">
+                  <p className="text-[0.6875rem] text-[#6E6A85] dark:text-[#ACA8C8]">
                     1x / 1.5x / 2x scrubbable voice note playback
                   </p>
                 </div>
@@ -1196,7 +1196,7 @@ export function SilicaLandingPage({
                   <h3 className="text-lg font-extrabold text-[#181623] dark:text-white">
                     Personal Circle
                   </h3>
-                  <span className="rounded-md bg-amber-500/15 px-2 py-0.5 text-[10px] font-extrabold text-amber-700 dark:text-amber-300">
+                  <span className="rounded-md bg-amber-500/15 px-2 py-0.5 text-[0.625rem] font-extrabold text-amber-700 dark:text-amber-300">
                     Limited Intro
                   </span>
                 </div>
@@ -1239,7 +1239,7 @@ export function SilicaLandingPage({
               whileHover={{ y: -6 }}
               className="relative flex flex-col justify-between rounded-3xl border-2 border-[#FF6B35] bg-white p-7 shadow-[0_24px_50px_-15px_rgba(255,107,53,0.28)] dark:bg-[#171528]"
             >
-              <div className="-mt-10 mb-3 inline-flex self-start rounded-full bg-gradient-to-r from-[#FF6B35] to-[#F7931E] px-3.5 py-1 text-[10px] font-black tracking-wider text-white uppercase shadow-sm">
+              <div className="-mt-10 mb-3 inline-flex self-start rounded-full bg-gradient-to-r from-[#FF6B35] to-[#F7931E] px-3.5 py-1 text-[0.625rem] font-black tracking-wider text-white uppercase shadow-sm">
                 Most Popular · Full Silica Suite
               </div>
               <div>
@@ -1291,7 +1291,7 @@ export function SilicaLandingPage({
                   <h3 className="text-lg font-extrabold text-[#181623] dark:text-white">
                     Group, Studios &amp; Enterprises
                   </h3>
-                  <span className="rounded-md bg-[#7C5CFC]/15 px-2 py-0.5 text-[10px] font-extrabold text-[#7C5CFC]">
+                  <span className="rounded-md bg-[#7C5CFC]/15 px-2 py-0.5 text-[0.625rem] font-extrabold text-[#7C5CFC]">
                     Enterprise
                   </span>
                 </div>
@@ -1379,7 +1379,7 @@ export function SilicaLandingPage({
                   <p className="truncate text-xs font-extrabold text-[#181623] dark:text-white">
                     {t.name}
                   </p>
-                  <p className="truncate text-[11px] font-medium text-[#7D7897]">
+                  <p className="truncate text-[0.6875rem] font-medium text-[#7D7897]">
                     {t.role} · <span className="font-mono">{t.handle}</span>
                   </p>
                 </div>
@@ -1393,10 +1393,10 @@ export function SilicaLandingPage({
       {/* SECTION 7: FINAL CONVERSION CTA                                       */}
       {/* ===================================================================== */}
       <section className="relative z-10 mx-auto max-w-7xl px-4 pb-20 sm:px-6 lg:px-8">
-        <div className="relative overflow-hidden rounded-[32px] bg-gradient-to-r from-[#181623] via-[#231E38] to-[#181623] px-6 py-14 text-center text-white shadow-2xl sm:px-12 sm:py-16">
+        <div className="relative overflow-hidden rounded-[2rem] bg-gradient-to-r from-[#181623] via-[#231E38] to-[#181623] px-6 py-14 text-center text-white shadow-2xl sm:px-12 sm:py-16">
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute -top-24 left-1/2 h-72 w-[600px] -translate-x-1/2 rounded-full bg-gradient-to-r from-[#FF6B35]/35 via-[#F7931E]/25 to-[#7C5CFC]/35 blur-3xl"
+            className="pointer-events-none absolute -top-24 left-1/2 h-72 w-[37.5rem] -translate-x-1/2 rounded-full bg-gradient-to-r from-[#FF6B35]/35 via-[#F7931E]/25 to-[#7C5CFC]/35 blur-3xl"
           />
           <div className="relative z-10 mx-auto max-w-2xl">
             <span className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/10 px-3 py-1 font-mono text-xs font-bold text-[#FFB36B]">
@@ -1460,7 +1460,7 @@ export function SilicaLandingPage({
               </p>
 
               {/* Technical Spec Ledger Pill */}
-              <div className="mt-6 inline-flex flex-wrap items-center gap-2 rounded-xl border border-black/[0.08] bg-white/80 px-3.5 py-2 text-[11px] font-semibold text-[#4B4763] dark:border-white/[0.08] dark:bg-[#131220] dark:text-[#C5C2DC]">
+              <div className="mt-6 inline-flex flex-wrap items-center gap-2 rounded-xl border border-black/[0.08] bg-white/80 px-3.5 py-2 text-[0.6875rem] font-semibold text-[#4B4763] dark:border-white/[0.08] dark:bg-[#131220] dark:text-[#C5C2DC]">
                 <span className="h-2 w-2 rounded-full bg-emerald-500" />
                 <span className="font-mono">AES-256-GCM</span>
                 <span className="opacity-40">/</span>
@@ -1473,7 +1473,7 @@ export function SilicaLandingPage({
             {/* Navigation Columns (7 Cols split into 3 structured lists) */}
             <div className="grid grid-cols-2 gap-8 sm:grid-cols-3 lg:col-span-7">
               <div>
-                <h3 className="font-mono text-[11px] font-bold tracking-widest text-[#7D7897] uppercase dark:text-[#8E8AA8]">
+                <h3 className="font-mono text-[0.6875rem] font-bold tracking-widest text-[#7D7897] uppercase dark:text-[#8E8AA8]">
                   Messenger
                 </h3>
                 <ul className="mt-4 space-y-2.5 text-sm font-semibold text-[#3F3B57] dark:text-[#C8C5DF]">
@@ -1523,7 +1523,7 @@ export function SilicaLandingPage({
               </div>
 
               <div>
-                <h3 className="font-mono text-[11px] font-bold tracking-widest text-[#7D7897] uppercase dark:text-[#8E8AA8]">
+                <h3 className="font-mono text-[0.6875rem] font-bold tracking-widest text-[#7D7897] uppercase dark:text-[#8E8AA8]">
                   Architecture
                 </h3>
                 <ul className="mt-4 space-y-2.5 text-sm font-semibold text-[#3F3B57] dark:text-[#C8C5DF]">
@@ -1567,7 +1567,7 @@ export function SilicaLandingPage({
               </div>
 
               <div className="col-span-2 sm:col-span-1">
-                <h3 className="font-mono text-[11px] font-bold tracking-widest text-[#7D7897] uppercase dark:text-[#8E8AA8]">
+                <h3 className="font-mono text-[0.6875rem] font-bold tracking-widest text-[#7D7897] uppercase dark:text-[#8E8AA8]">
                   Access &amp; Studio
                 </h3>
                 <ul className="mt-4 space-y-2.5 text-sm font-semibold text-[#3F3B57] dark:text-[#C8C5DF]">

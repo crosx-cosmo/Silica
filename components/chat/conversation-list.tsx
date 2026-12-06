@@ -198,7 +198,7 @@ export const ConversationList = React.memo(function ConversationList({
                 <ArrowLeft className="h-3.5 w-3.5" />
               </button>
             )}
-            <h2 className="text-[17px] font-bold tracking-tight text-[#1D1B2B] dark:text-white truncate">
+            <h2 className="text-[1.0625rem] font-bold tracking-tight text-[#1D1B2B] dark:text-white truncate">
               {mode === 'archive' ? 'Archived' : 'My chats'}
             </h2>
             <span className="inline-flex h-6 min-w-6 items-center justify-center rounded-full bg-[#F1EEFF] px-2 text-xs font-semibold text-[#48407A] font-mono tabular-nums dark:bg-[#272340] dark:text-[#D5CEFF]">
@@ -282,7 +282,7 @@ export const ConversationList = React.memo(function ConversationList({
               </button>
             </div>
           ) : (
-            <kbd className="pointer-events-none absolute right-2.5 flex h-5 w-5 items-center justify-center rounded-md bg-[#EAE6FA] text-[10px] font-semibold text-[#6F66A3] font-mono dark:bg-[#2D2948] dark:text-[#C5BAFF]">
+            <kbd className="pointer-events-none absolute right-2.5 flex h-5 w-5 items-center justify-center rounded-md bg-[#EAE6FA] text-[0.625rem] font-semibold text-[#6F66A3] font-mono dark:bg-[#2D2948] dark:text-[#C5BAFF]">
               /
             </kbd>
           )}
@@ -311,7 +311,7 @@ export const ConversationList = React.memo(function ConversationList({
                     : 'Filter online contacts'
                 }
                 className={cn(
-                  'inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold transition-all shrink-0 cursor-pointer',
+                  'inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[0.65625rem] font-semibold transition-all shrink-0 cursor-pointer',
                   activeFilter === 'online'
                     ? 'bg-emerald-500/20 text-emerald-700 ring-1 ring-emerald-500/40 dark:bg-emerald-500/25 dark:text-emerald-300'
                     : onlineCount > 0
@@ -341,7 +341,7 @@ export const ConversationList = React.memo(function ConversationList({
                   type="button"
                   onClick={() => setActiveFilter(tab)}
                   className={cn(
-                    'rounded-lg px-2 py-0.5 text-[11px] font-medium capitalize transition-colors',
+                    'rounded-lg px-2 py-0.5 text-[0.6875rem] font-medium capitalize transition-colors',
                     activeFilter === tab
                       ? 'bg-[#EFEAFF] text-[#3C327A] dark:bg-[#2D284D] dark:text-[#DCD5FF]'
                       : 'text-[#8C88A3] hover:text-[#1D1B2B] dark:hover:text-white'
@@ -394,7 +394,7 @@ export const ConversationList = React.memo(function ConversationList({
               </span>
               <span>Archived chats</span>
             </span>
-            <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-[#E8E3FF] px-1.5 text-[10.5px] font-bold text-[#3C3566] font-mono tabular-nums dark:bg-[#322C52] dark:text-[#DDD6FF]">
+            <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-[#E8E3FF] px-1.5 text-[0.65625rem] font-bold text-[#3C3566] font-mono tabular-nums dark:bg-[#322C52] dark:text-[#DDD6FF]">
               {archivedCount}
             </span>
           </button>
@@ -420,7 +420,7 @@ export const ConversationList = React.memo(function ConversationList({
                 ? 'No archived chats'
                 : 'No conversations yet'}
             </p>
-            <p className="mt-1 text-xs text-[#8D89A3] max-w-[220px]">
+            <p className="mt-1 text-xs text-[#8D89A3] max-w-[13.75rem]">
               {searchQuery
                 ? 'Try searching a different contact name or handle.'
                 : mode === 'archive'
@@ -575,7 +575,7 @@ export const ConversationList = React.memo(function ConversationList({
                     <div className="flex items-center gap-1.5 min-w-0">
                       <span
                         className={cn(
-                          'text-[13.5px] font-semibold truncate',
+                          'text-[0.84375rem] font-semibold truncate',
                           isSelected
                             ? 'text-[#1F4A2B] dark:text-[#B8F3C5]'
                             : 'text-[#1D1B2B] dark:text-white'
@@ -589,7 +589,7 @@ export const ConversationList = React.memo(function ConversationList({
                       {isGroup ? (
                         <span
                           className={cn(
-                            'shrink-0 rounded-full px-1.5 py-0.5 text-[9.5px] font-semibold font-mono tabular-nums',
+                            'shrink-0 rounded-full px-1.5 py-0.5 text-[0.59375rem] font-semibold font-mono tabular-nums',
                             isSelected
                               ? 'bg-[#D3F3D8] text-[#1F542E] dark:bg-[#234733] dark:text-[#B8F3C5]'
                               : 'bg-[#F0ECFF] text-[#5B4BD6] dark:bg-[#272342] dark:text-[#CFC5FF]'
@@ -601,7 +601,7 @@ export const ConversationList = React.memo(function ConversationList({
                         <span
                           title={presenceLabel}
                           className={cn(
-                            'shrink-0 inline-flex items-center gap-1 text-[10px] font-medium max-w-[135px] truncate',
+                            'shrink-0 inline-flex items-center gap-1 text-[0.625rem] font-medium max-w-[8.4375rem] truncate',
                             isAnyBlocked
                               ? 'text-rose-600 dark:text-rose-400 font-semibold'
                               : status === 'online'
@@ -625,7 +625,7 @@ export const ConversationList = React.memo(function ConversationList({
                     {chat.last_message?.created_at && (
                       <span
                         className={cn(
-                          'text-[10.5px] shrink-0 font-mono tabular-nums group-hover:opacity-0 transition-opacity',
+                          'text-[0.65625rem] shrink-0 font-mono tabular-nums group-hover:opacity-0 transition-opacity',
                           isSelected
                             ? 'text-[#4D7C5A] dark:text-[#86C997]'
                             : 'text-[#9F9BB3] dark:text-[#787491]'

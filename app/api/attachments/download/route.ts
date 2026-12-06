@@ -60,6 +60,7 @@ export async function GET(req: NextRequest) {
             headers: {
               'Content-Type': contentType,
               'Content-Disposition': `attachment; filename="${safeName}"`,
+              'Content-Security-Policy': "default-src 'none'; sandbox",
               'X-Content-Type-Options': 'nosniff',
               'Cache-Control': 'private, no-store',
             },
@@ -77,6 +78,7 @@ export async function GET(req: NextRequest) {
         headers: {
           'Content-Type': localFile.contentType || 'application/octet-stream',
           'Content-Disposition': `attachment; filename="${safeName}"`,
+          'Content-Security-Policy': "default-src 'none'; sandbox",
           'X-Content-Type-Options': 'nosniff',
           'Cache-Control': 'private, no-store',
         },
@@ -84,9 +86,8 @@ export async function GET(req: NextRequest) {
     }
 
     return NextResponse.json({ error: 'Attachment not found.' }, { status: 404 });
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Failed to download attachment.';
-    return NextResponse.json({ error: message }, { status: 500 });
+  } catch {
+    return NextResponse.json({ error: 'Failed to download attachment.' }, { status: 500 });
   }
 }
 

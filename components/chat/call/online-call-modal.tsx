@@ -2245,8 +2245,8 @@ export function OnlineCallModal({
           <span className="absolute -top-0.5 -right-0.5 h-2.5 w-2.5 rounded-full bg-[#A855F7] shadow-[0_0_8px_2px_rgba(168,85,247,0.95)] animate-pulse" />
         </div>
         <div className="min-w-0">
-          <p className="text-xs font-bold truncate max-w-[130px]">{title}</p>
-          <p className="font-mono text-[10.5px] text-[#D9F99D]">
+          <p className="text-xs font-bold truncate max-w-[8.125rem]">{title}</p>
+          <p className="font-mono text-[0.65625rem] text-[#D9F99D]">
             {callState === 'connected' ? formatDuration(elapsedSeconds) : 'Ringing...'}
           </p>
         </div>
@@ -2378,7 +2378,7 @@ export function OnlineCallModal({
             }`}
           />
           {activeFaceFilter !== 'none' && !isScreenSharing && hasAnyRemoteVideo && (
-            <span className="pointer-events-none absolute top-1.5 left-1.5 z-10 inline-flex items-center gap-1 rounded-full bg-black/65 px-2 py-0.5 text-[9.5px] font-bold text-[#D9F99D] backdrop-blur-xs">
+            <span className="pointer-events-none absolute top-1.5 left-1.5 z-10 inline-flex items-center gap-1 rounded-full bg-black/65 px-2 py-0.5 text-[0.59375rem] font-bold text-[#D9F99D] backdrop-blur-xs">
               <Sparkles className="h-2.5 w-2.5" />
               <span>
                 {VIDEO_FACE_FILTERS.find((f) => f.id === activeFaceFilter)?.shortLabel || 'AR'}
@@ -2438,7 +2438,7 @@ export function OnlineCallModal({
                     : 'HD Signal'}
                 </span>
                 {networkRttMs !== null && (
-                  <span className="hidden sm:inline font-mono text-[10px] opacity-80">
+                  <span className="hidden sm:inline font-mono text-[0.625rem] opacity-80">
                     {networkRttMs}ms
                   </span>
                 )}
@@ -2527,7 +2527,7 @@ export function OnlineCallModal({
 
           {/* Low Network Adaptive Optimization Alert Banner */}
           {networkQuality === 'low' && callState === 'connected' && (
-            <div className="mx-auto flex items-center gap-2 rounded-full border border-amber-400/40 bg-amber-950/75 px-3.5 py-1 text-[11px] font-medium text-amber-200 shadow-lg backdrop-blur-md">
+            <div className="mx-auto flex items-center gap-2 rounded-full border border-amber-400/40 bg-amber-950/75 px-3.5 py-1 text-[0.6875rem] font-medium text-amber-200 shadow-lg backdrop-blur-md">
               <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
               <span>
                 Weak network connection detected ({networkRttMs ? `${networkRttMs}ms` : 'High latency'}) • Adaptive Anti-Jitter Voice & Low-Bandwidth Video active
@@ -2641,10 +2641,10 @@ export function OnlineCallModal({
                 <div className="mb-2 flex items-center justify-between px-2">
                   <div className="flex items-center gap-1.5">
                     <Sparkles className="h-3.5 w-3.5 text-[#D9F99D]" />
-                    <span className="text-[11px] font-extrabold uppercase tracking-wider text-white">
+                    <span className="text-[0.6875rem] font-extrabold uppercase tracking-wider text-white">
                       Live AR Face Filters
                     </span>
-                    <span className="rounded-full bg-[#A855F7]/25 px-2 py-0.5 text-[9.5px] font-bold text-[#E9D5FF]">
+                    <span className="rounded-full bg-[#A855F7]/25 px-2 py-0.5 text-[0.59375rem] font-bold text-[#E9D5FF]">
                       60 FPS Zero-Lag
                     </span>
                   </div>
@@ -2677,7 +2677,7 @@ export function OnlineCallModal({
                             toast.success(`${filter.emoji} ${filter.label} filter applied!`);
                           }
                         }}
-                        className={`relative flex shrink-0 flex-col items-center gap-1 rounded-2xl border px-3 py-2 text-center transition-all cursor-pointer min-w-[78px] ${
+                        className={`relative flex shrink-0 flex-col items-center gap-1 rounded-2xl border px-3 py-2 text-center transition-all cursor-pointer min-w-[4.875rem] ${
                           isSelected
                             ? 'border-[#D9F99D] bg-gradient-to-b from-[#6D5CE7]/45 to-[#A855F7]/35 text-white shadow-[0_0_18px_rgba(217,249,157,0.3)]'
                             : 'border-white/10 bg-white/5 text-white/75 hover:border-white/25 hover:bg-white/10 hover:text-white'
@@ -2685,7 +2685,7 @@ export function OnlineCallModal({
                         title={`${filter.label} (${filter.badge})`}
                       >
                         <span className="text-lg leading-none">{filter.emoji}</span>
-                        <span className="text-[10.5px] font-bold tracking-tight whitespace-nowrap">
+                        <span className="text-[0.65625rem] font-bold tracking-tight whitespace-nowrap">
                           {filter.shortLabel}
                         </span>
                         {isSelected && (
@@ -2757,7 +2757,7 @@ export function OnlineCallModal({
             >
               <Sparkles className="h-5 w-5" />
               {activeFaceFilter !== 'none' && (
-                <span className="absolute -top-1 -right-1 flex h-4 w-4 items-center justify-center rounded-full bg-[#D9F99D] text-[10px] shadow-sm">
+                <span className="absolute -top-1 -right-1 flex h-4 w-4 items-center justify-center rounded-full bg-[#D9F99D] text-[0.625rem] shadow-sm">
                   {VIDEO_FACE_FILTERS.find((f) => f.id === activeFaceFilter)?.emoji || '✨'}
                 </span>
               )}

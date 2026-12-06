@@ -7,6 +7,7 @@ import {
   MAX_MESSAGE_LENGTH,
   EDIT_MESSAGE_WINDOW_MS,
   DELETE_EVERYONE_AFTER_SEEN_WINDOW_MS,
+  MEDIA_STORAGE_SHORTAGE_NOTICE,
 } from '@/lib/services/message-service';
 import type {
   ExtendedMessage,
@@ -35,6 +36,9 @@ import {
   Sparkles,
   Ban,
   Timer,
+  Star,
+  Pin,
+  HardDrive,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { toast } from 'sonner';
@@ -154,7 +158,7 @@ function InlineMessageEditor({
   };
 
   return (
-    <div className="w-full min-w-[220px] sm:min-w-[280px]">
+    <div className="w-full min-w-[13.75rem] sm:min-w-[17.5rem]">
       <textarea
         ref={textareaRef}
         value={content}
@@ -164,7 +168,7 @@ function InlineMessageEditor({
         maxLength={MAX_MESSAGE_LENGTH}
         className="w-full resize-none rounded-xl border border-white/20 bg-[#252336] p-2.5 text-xs text-white placeholder:text-[#9D98B5] focus:border-[#B5A8FF] focus:outline-none"
       />
-      <div className="mt-2 flex items-center justify-between text-[10px]">
+      <div className="mt-2 flex items-center justify-between text-[0.625rem]">
         <span className="text-[#ABA6C4] font-mono tabular-nums">
           {MAX_MESSAGE_LENGTH - content.length} left
         </span>
@@ -214,9 +218,12 @@ export interface MessageBubbleProps {
   isLatestReadMessage?: boolean;
   readReceiptsEnabled?: boolean;
   isEditing?: boolean;
+  isPinnedMessage?: boolean;
   onRetry?: (clientId: string) => void;
   onReply?: (message: ExtendedMessage) => void;
   onForward?: (message: ExtendedMessage) => void;
+  onToggleStar?: (messageId: string) => void;
+  onTogglePin?: (message: ExtendedMessage) => void;
   onStartEdit?: (messageId: string) => void;
   onCancelEdit?: () => void;
   onSaveEdit?: (messageId: string, newContent: string) => Promise<boolean>;
@@ -339,6 +346,7 @@ export function areMessageBubblePropsEqual(
     prev.isLatestReadMessage !== next.isLatestReadMessage ||
     prev.readReceiptsEnabled !== next.readReceiptsEnabled ||
     prev.isEditing !== next.isEditing ||
+    prev.isPinnedMessage !== next.isPinnedMessage ||
     prev.isActiveSearchMatch !== next.isActiveSearchMatch ||
     prev.searchHighlight !== next.searchHighlight ||
     prev.showAvatar !== next.showAvatar ||
@@ -368,7 +376,9 @@ export function areMessageBubblePropsEqual(
     mA.reply_to_message_id !== mB.reply_to_message_id ||
     mA.is_encrypted !== mB.is_encrypted ||
     mA.e2ee_verified !== mB.e2ee_verified ||
-    mA.is_forwarded !== mB.is_forwarded
+    mA.is_forwarded !== mB.is_forwarded ||
+    mA.is_starred !== mB.is_starred ||
+    mA.is_media_purged_for_storage !== mB.is_media_purged_for_storage
   ) {
     return false;
   }
@@ -431,6 +441,8 @@ export function areMessageBubblePropsEqual(
     prev.onRetry !== next.onRetry ||
     prev.onReply !== next.onReply ||
     prev.onForward !== next.onForward ||
+    prev.onToggleStar !== next.onToggleStar ||
+    prev.onTogglePin !== next.onTogglePin ||
     prev.onStartEdit !== next.onStartEdit ||
     prev.onCancelEdit !== next.onCancelEdit ||
     prev.onSaveEdit !== next.onSaveEdit ||
@@ -456,9 +468,12 @@ function MessageBubbleComponent({
   isLatestReadMessage = false,
   readReceiptsEnabled = true,
   isEditing = false,
+  isPinnedMessage = false,
   onRetry,
   onReply,
   onForward,
+  onToggleStar,
+  onTogglePin,
   onStartEdit,
   onCancelEdit,
   onSaveEdit,
@@ -930,7 +945,7 @@ function MessageBubbleComponent({
       >
         {/* Author + Timestamp Header Row ABOVE Bubble */}
         <div
-          className={`mb-1 flex items-center gap-1.5 px-0.5 text-[11px] select-none ${
+          className={`mb-1 flex items-center gap-1.5 px-0.5 text-[0.6875rem] select-none ${
             isCurrentUser ? 'justify-end' : 'justify-start'
           }`}
         >
@@ -947,7 +962,7 @@ function MessageBubbleComponent({
                     <span className="inline-flex items-center gap-0.5 text-[#3B82F6] dark:text-[#60A5FA]">
                       <CheckCheck className="h-3.5 w-3.5 stroke-[2.4]" />
                       {isLatestReadMessage && (
-                        <span className="text-[10px] font-semibold tracking-tight">
+                        <span className="text-[0.625rem] font-semibold tracking-tight">
                           Seen
                         </span>
                       )}
@@ -969,12 +984,12 @@ function MessageBubbleComponent({
                 const resolvedProfile = senderProfile || message.sender_profile;
                 if (resolvedProfile) onInspectProfile(resolvedProfile);
               }}
-              className="font-semibold text-[12px] text-[#1D1B2B] hover:text-[#6D5CE7] hover:underline dark:text-[#F4F3FA] dark:hover:text-[#D9F99D]"
+              className="font-semibold text-[0.75rem] text-[#1D1B2B] hover:text-[#6D5CE7] hover:underline dark:text-[#F4F3FA] dark:hover:text-[#D9F99D]"
             >
               {displayName}
             </button>
           ) : (
-            <span className="font-semibold text-[12px] text-[#1D1B2B] dark:text-[#F4F3FA]">
+            <span className="font-semibold text-[0.75rem] text-[#1D1B2B] dark:text-[#F4F3FA]">
               {isCurrentUser ? `${displayName} (You)` : displayName}
             </span>
           )}
@@ -985,7 +1000,7 @@ function MessageBubbleComponent({
             •
           </span>
 
-          <span className="font-mono text-[10.5px] tabular-nums text-[#9B96B0] dark:text-[#7E7998]">
+          <span className="font-mono text-[0.65625rem] tabular-nums text-[#9B96B0] dark:text-[#7E7998]">
             {formattedTimestamp}
           </span>
 
@@ -1021,8 +1036,28 @@ function MessageBubbleComponent({
           )}
 
           {message.edited_at && !isDeleted && (
-            <span className="text-[10px] italic text-[#9B96B0] dark:text-[#7E7998]">
+            <span className="text-[0.625rem] italic text-[#9B96B0] dark:text-[#7E7998]">
               (edited)
+            </span>
+          )}
+
+          {!isDeleted && message.is_starred && (
+            <span
+              className="inline-flex items-center gap-0.5 rounded-full bg-amber-400/15 px-1.5 py-0.5 text-[0.58rem] font-semibold text-amber-600 dark:text-amber-300"
+              title="Starred message"
+            >
+              <Star className="h-2.5 w-2.5 fill-amber-400 text-amber-400" />
+              <span>Starred</span>
+            </span>
+          )}
+
+          {!isDeleted && isPinnedMessage && (
+            <span
+              className="inline-flex items-center gap-0.5 rounded-full bg-violet-500/15 px-1.5 py-0.5 text-[0.58rem] font-semibold text-violet-600 dark:text-[#D9F99D]"
+              title="Pinned in conversation"
+            >
+              <Pin className="h-2.5 w-2.5" />
+              <span>Pinned</span>
             </span>
           )}
         </div>
@@ -1078,7 +1113,45 @@ function MessageBubbleComponent({
                       <Reply className="h-3.5 w-3.5 text-[#6D5CE7] dark:text-[#C5BAFF]" />
                       <span>Reply</span>
                     </span>
-                    <span className="text-[10px] text-[#8E89A6]">Swipe right</span>
+                    <span className="text-[0.625rem] text-[#8E89A6]">Swipe right</span>
+                  </button>
+                )}
+
+                {!isDeleted && onToggleStar && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowHoldMenu(false);
+                      onToggleStar(message.id);
+                    }}
+                    className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 font-medium text-[#1D1B2B] hover:bg-[#F3F0FF] dark:text-[#F4F3FA] dark:hover:bg-[#28253E] cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2">
+                      <Star
+                        className={`h-3.5 w-3.5 ${
+                          message.is_starred
+                            ? 'fill-amber-400 text-amber-400'
+                            : 'text-amber-500'
+                        }`}
+                      />
+                      <span>{message.is_starred ? 'Unstar Message' : 'Star Message'}</span>
+                    </span>
+                  </button>
+                )}
+
+                {!isDeleted && onTogglePin && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowHoldMenu(false);
+                      onTogglePin(message);
+                    }}
+                    className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 font-medium text-[#1D1B2B] hover:bg-[#F3F0FF] dark:text-[#F4F3FA] dark:hover:bg-[#28253E] cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2">
+                      <Pin className="h-3.5 w-3.5 text-[#6D5CE7] dark:text-[#D9F99D]" />
+                      <span>{isPinnedMessage ? 'Unpin Message' : 'Pin Message'}</span>
+                    </span>
                   </button>
                 )}
 
@@ -1116,7 +1189,7 @@ function MessageBubbleComponent({
                         <Pencil className="h-3.5 w-3.5 text-[#6D5CE7] dark:text-[#C5BAFF]" />
                         <span>Edit Message</span>
                       </span>
-                      <span className="font-mono text-[10px] text-[#7D7896] dark:text-[#A8A3C2]">
+                      <span className="font-mono text-[0.625rem] text-[#7D7896] dark:text-[#A8A3C2]">
                         {isAdminOverride
                           ? 'Admin Override'
                           : canEditWithin5Min
@@ -1162,7 +1235,7 @@ function MessageBubbleComponent({
 
         {/* Dual Delete Options Modal Card ("Delete From Me" & "Delete From Everyone's") */}
         {showDeleteConfirm && (
-          <div className="mb-2 w-full min-w-[245px] sm:min-w-[275px] rounded-2xl border border-red-200 bg-white p-3.5 shadow-xl dark:border-red-900/60 dark:bg-[#1B1929] text-xs z-30">
+          <div className="mb-2 w-full min-w-[15.3125rem] sm:min-w-[17.1875rem] rounded-2xl border border-red-200 bg-white p-3.5 shadow-xl dark:border-red-900/60 dark:bg-[#1B1929] text-xs z-30">
             <div className="flex items-center justify-between mb-1.5">
               <p className="font-bold text-[#1D1B2B] dark:text-white">
                 Delete message?
@@ -1175,7 +1248,7 @@ function MessageBubbleComponent({
                 <X className="h-3.5 w-3.5" />
               </button>
             </div>
-            <p className="text-[11px] text-[#7D7896] dark:text-[#A49FC0] mb-3 leading-relaxed">
+            <p className="text-[0.6875rem] text-[#7D7896] dark:text-[#A49FC0] mb-3 leading-relaxed">
               {isAdminOverride
                 ? "Super Admin Override • You can delete this message from everyone's view or just for yourself."
                 : isCurrentUser
@@ -1195,7 +1268,7 @@ function MessageBubbleComponent({
                   type="button"
                   onClick={() => void handleDeleteForEveryoneConfirmed()}
                   disabled={isDeleting || isDeletingForMe || !canDeleteForEveryone}
-                  className="flex w-full items-center justify-between rounded-xl bg-red-600 px-3 py-2 text-[11.5px] font-semibold text-white hover:bg-red-700 disabled:opacity-40 transition-colors cursor-pointer"
+                  className="flex w-full items-center justify-between rounded-xl bg-red-600 px-3 py-2 text-[0.71875rem] font-semibold text-white hover:bg-red-700 disabled:opacity-40 transition-colors cursor-pointer"
                 >
                   <span className="inline-flex items-center gap-1.5">
                     {isDeleting ? (
@@ -1206,11 +1279,11 @@ function MessageBubbleComponent({
                     <span>Delete From Everyone&apos;s</span>
                   </span>
                   {isAdminOverride ? (
-                    <span className="font-mono text-[10px] opacity-90">Admin</span>
+                    <span className="font-mono text-[0.625rem] opacity-90">Admin</span>
                   ) : (
                     seenAtMs &&
                     canDeleteForEveryone && (
-                      <span className="font-mono text-[10px] opacity-90">
+                      <span className="font-mono text-[0.625rem] opacity-90">
                         {formatRemainingWindow(deleteEveryoneRemainingMs)}
                       </span>
                     )
@@ -1223,7 +1296,7 @@ function MessageBubbleComponent({
                   type="button"
                   onClick={() => void handleDeleteForMeConfirmed()}
                   disabled={isDeleting || isDeletingForMe}
-                  className="flex w-full items-center justify-between rounded-xl border border-[#E4E0F5] bg-[#F8F7FD] px-3 py-2 text-[11.5px] font-semibold text-[#1D1B2B] hover:bg-[#EFEAFF] dark:border-[#322E4B] dark:bg-[#252238] dark:text-white dark:hover:bg-[#2F2B47] transition-colors cursor-pointer"
+                  className="flex w-full items-center justify-between rounded-xl border border-[#E4E0F5] bg-[#F8F7FD] px-3 py-2 text-[0.71875rem] font-semibold text-[#1D1B2B] hover:bg-[#EFEAFF] dark:border-[#322E4B] dark:bg-[#252238] dark:text-white dark:hover:bg-[#2F2B47] transition-colors cursor-pointer"
                 >
                   <span className="inline-flex items-center gap-1.5">
                     {isDeletingForMe ? (
@@ -1240,7 +1313,7 @@ function MessageBubbleComponent({
                 type="button"
                 onClick={() => setShowDeleteConfirm(false)}
                 disabled={isDeleting || isDeletingForMe}
-                className="mt-0.5 rounded-xl py-1.5 text-center text-[11px] font-medium text-[#6C6786] hover:bg-black/5 dark:text-[#B8B3D1] dark:hover:bg-white/8 cursor-pointer"
+                className="mt-0.5 rounded-xl py-1.5 text-center text-[0.6875rem] font-medium text-[#6C6786] hover:bg-black/5 dark:text-[#B8B3D1] dark:hover:bg-white/8 cursor-pointer"
               >
                 Cancel
               </button>
@@ -1250,7 +1323,7 @@ function MessageBubbleComponent({
 
         {/* Signature Message Bubble Card (Harmonized Sent Gradient & Clean Received Surface) */}
         <div
-          className={`relative rounded-2xl px-4 py-2.5 text-[12.5px] leading-relaxed transition-all ${
+          className={`relative rounded-2xl px-4 py-2.5 text-[0.78125rem] leading-relaxed transition-all ${
             isDeleted
               ? 'border border-slate-200 bg-slate-100/80 text-slate-500 dark:border-slate-700/70 dark:bg-slate-800/60 dark:text-slate-400 reading:border-[#DFD1B9] reading:bg-[#F2E9D8] reading:text-[#86725B]'
               : isCurrentUser
@@ -1267,7 +1340,7 @@ function MessageBubbleComponent({
           {/* WhatsApp-Style Forwarded Message Indicator */}
           {message.is_forwarded && !isDeleted && (
             <div
-              className={`mb-1 flex items-center gap-1 text-[10.5px] italic select-none ${
+              className={`mb-1 flex items-center gap-1 text-[0.65625rem] italic select-none ${
                 isCurrentUser
                   ? 'text-white/80'
                   : 'text-slate-500 dark:text-slate-400'
@@ -1290,7 +1363,7 @@ function MessageBubbleComponent({
                   onJumpToMessage?.(message.reply_to!.id);
                 }
               }}
-              className={`mb-2 cursor-pointer rounded-xl border px-3 py-1.5 text-[11px] transition-colors select-none ${
+              className={`mb-2 cursor-pointer rounded-xl border px-3 py-1.5 text-[0.6875rem] transition-colors select-none ${
                 isCurrentUser
                   ? 'border-white/20 bg-white/12 text-white/90 hover:bg-white/20'
                   : 'border-slate-200/80 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900/60 dark:text-slate-200 dark:hover:bg-slate-900/90'
@@ -1298,7 +1371,7 @@ function MessageBubbleComponent({
               title="Click to view quoted message"
             >
               <div
-                className={`flex items-center gap-1 font-semibold text-[10.5px] ${
+                className={`flex items-center gap-1 font-semibold text-[0.65625rem] ${
                   isCurrentUser
                     ? 'text-[#D9F99D]'
                     : 'text-violet-600 dark:text-violet-300'
@@ -1368,7 +1441,7 @@ function MessageBubbleComponent({
                         }`}
                       />
                       <span
-                        className={`text-[11px] font-bold tracking-tight ${
+                        className={`text-[0.6875rem] font-bold tracking-tight ${
                           isCurrentUser
                             ? 'text-[#D9F99D]'
                             : 'text-violet-600 dark:text-[#D9F99D]'
@@ -1377,11 +1450,23 @@ function MessageBubbleComponent({
                         Ephemeral Story Reaction · 24h
                       </span>
                     </div>
-                    <p className="mt-0.5 truncate text-[11.5px] font-medium opacity-90">
+                    <p className="mt-0.5 truncate text-[0.71875rem] font-medium opacity-90">
                       {ephemeralStoryReaction.payload.storyExcerpt ||
                         `${ephemeralStoryReaction.payload.mediaType.toUpperCase()} Story`}
                     </p>
                   </div>
+                </div>
+              ) : message.is_media_purged_for_storage ||
+                message.content === MEDIA_STORAGE_SHORTAGE_NOTICE ? (
+                <div
+                  className={`flex items-center gap-2.5 rounded-xl border px-3 py-2 text-[0.71875rem] italic ${
+                    isCurrentUser
+                      ? 'border-white/25 bg-black/20 text-white/95'
+                      : 'border-amber-500/30 bg-amber-500/10 text-amber-900 dark:text-amber-200'
+                  }`}
+                >
+                  <HardDrive className="h-4 w-4 shrink-0 text-amber-400" />
+                  <span>{MEDIA_STORAGE_SHORTAGE_NOTICE}</span>
                 </div>
               ) : (
                 message.content && (
@@ -1400,6 +1485,9 @@ function MessageBubbleComponent({
                   className="mt-1 flex items-center justify-end gap-1 select-none text-[0.625rem]"
                   title={readStatusTitle}
                 >
+                  {message.is_starred && (
+                    <Star className="h-2.5 w-2.5 fill-amber-300 text-amber-300" />
+                  )}
                   <span className="font-mono text-white/75">{formattedTimestamp}</span>
                   {isSending ? (
                     <Clock className="h-3 w-3 animate-pulse text-white/75" />
@@ -1439,7 +1527,7 @@ function MessageBubbleComponent({
                 key={group.emoji}
                 type="button"
                 onClick={() => onToggleReaction?.(message.id, group.emoji)}
-                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11.5px] transition-[transform,background-color] duration-150 ease-out hover:scale-105 active:scale-92 cursor-pointer ${
+                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[0.71875rem] transition-[transform,background-color] duration-150 ease-out hover:scale-105 active:scale-92 cursor-pointer ${
                   group.hasReacted
                     ? 'border border-[#B7A6FF] bg-[#F1EEFF] text-[#3E3285] font-semibold dark:border-[#7B68EE] dark:bg-[#2E2754] dark:text-[#E2DCFF] shadow-2xs'
                     : 'border border-[#E7E5F4] bg-white text-[#403C59] hover:bg-[#F7F6FC] dark:border-[#2C2A3F] dark:bg-[#1E1C2E] dark:text-[#D4D0E8] dark:hover:bg-[#27243A]'
@@ -1448,7 +1536,7 @@ function MessageBubbleComponent({
                 aria-label={formatReactorTooltip(group.emoji, group.userIds)}
               >
                 <span className="leading-none">{group.emoji}</span>
-                <span className="text-[10px] font-mono tabular-nums">{group.count}</span>
+                <span className="text-[0.625rem] font-mono tabular-nums">{group.count}</span>
               </button>
             ))}
 
@@ -1468,7 +1556,7 @@ function MessageBubbleComponent({
 
         {/* Failed send retry banner */}
         {isCurrentUser && isError && message.client_id && (
-          <div className="mt-1 flex items-center gap-2 text-[11px] text-red-600 dark:text-red-400">
+          <div className="mt-1 flex items-center gap-2 text-[0.6875rem] text-red-600 dark:text-red-400">
             <span>{message.error_message || 'Could not deliver.'}</span>
             {onRetry && (
               <button
@@ -1500,7 +1588,7 @@ function MessageBubbleComponent({
                       key={emoji}
                       type="button"
                       onClick={() => onToggleReaction(message.id, emoji)}
-                      className={`flex h-6 w-6 items-center justify-center rounded-full text-[13.5px] leading-none transition-[transform,background-color] duration-150 ease-out hover:scale-125 active:scale-90 cursor-pointer ${
+                      className={`flex h-6 w-6 items-center justify-center rounded-full text-[0.84375rem] leading-none transition-[transform,background-color] duration-150 ease-out hover:scale-125 active:scale-90 cursor-pointer ${
                         isReacted
                           ? 'bg-[#EFEAFF] ring-1 ring-[#7A68F0] dark:bg-[#2F2952] dark:ring-[#D9F99D]'
                           : 'hover:bg-[#F4F1FF] dark:hover:bg-[#292640]'
@@ -1550,6 +1638,40 @@ function MessageBubbleComponent({
                 aria-label="Reply to message"
               >
                 <Reply className="h-3.5 w-3.5" />
+              </button>
+            )}
+
+            {/* Star / Unstar Message Button */}
+            {onToggleStar && (
+              <button
+                type="button"
+                onClick={() => onToggleStar(message.id)}
+                className="rounded-full p-1.5 text-[#7D7896] hover:bg-[#F3F0FF] hover:text-amber-500 dark:hover:bg-[#2C2845] dark:hover:text-amber-300 transition-[transform,background-color,color] duration-150 ease-out hover:scale-110 active:scale-90 cursor-pointer"
+                title={message.is_starred ? 'Unstar message' : 'Star message'}
+                aria-label={message.is_starred ? 'Unstar message' : 'Star message'}
+              >
+                <Star
+                  className={`h-3.5 w-3.5 ${
+                    message.is_starred ? 'fill-amber-400 text-amber-400' : ''
+                  }`}
+                />
+              </button>
+            )}
+
+            {/* Pin / Unpin Message Button */}
+            {onTogglePin && (
+              <button
+                type="button"
+                onClick={() => onTogglePin(message)}
+                className={`rounded-full p-1.5 transition-[transform,background-color,color] duration-150 ease-out hover:scale-110 active:scale-90 cursor-pointer ${
+                  isPinnedMessage
+                    ? 'bg-[#F3F0FF] text-[#4E3EC8] dark:bg-[#2C2845] dark:text-[#D9F99D]'
+                    : 'text-[#7D7896] hover:bg-[#F3F0FF] hover:text-[#232133] dark:hover:bg-[#2C2845] dark:hover:text-white'
+                }`}
+                title={isPinnedMessage ? 'Unpin message' : 'Pin message'}
+                aria-label={isPinnedMessage ? 'Unpin message' : 'Pin message'}
+              >
+                <Pin className="h-3.5 w-3.5" />
               </button>
             )}
 
@@ -1656,7 +1778,7 @@ export const DateSeparator = React.memo(function DateSeparator({
       <div className="absolute inset-x-6 flex items-center" aria-hidden="true">
         <div className="w-full border-t border-[#ECEAF7] dark:border-[#242236]" />
       </div>
-      <div className="relative rounded-full bg-white/95 px-3 py-0.5 text-[11px] font-medium text-[#8C87A6] dark:bg-[#13131D]/95 dark:text-[#7E7998]">
+      <div className="relative rounded-full bg-white/95 px-3 py-0.5 text-[0.6875rem] font-medium text-[#8C87A6] dark:bg-[#13131D]/95 dark:text-[#7E7998]">
         {formatted}
       </div>
     </div>
@@ -1673,7 +1795,7 @@ export const SystemMessagePill = React.memo(function SystemMessagePill({
 }) {
   return (
     <div className="my-2 flex justify-center px-4">
-      <span className="inline-flex items-center gap-1.5 rounded-full border border-[#E7E3F7] bg-[#F7F5FF]/90 px-3.5 py-1 text-[11px] font-medium text-[#5B5382] shadow-2xs dark:border-[#2C2845] dark:bg-[#1E1C30]/90 dark:text-[#C5BFE2]">
+      <span className="inline-flex items-center gap-1.5 rounded-full border border-[#E7E3F7] bg-[#F7F5FF]/90 px-3.5 py-1 text-[0.6875rem] font-medium text-[#5B5382] shadow-2xs dark:border-[#2C2845] dark:bg-[#1E1C30]/90 dark:text-[#C5BFE2]">
         <Users className="h-3 w-3 text-[#7A68F0] dark:text-[#D9F99D]" />
         <span>{content}</span>
       </span>

@@ -12,7 +12,7 @@ const badgeVariants = cva(
         primary:
           'bg-[#232133] text-white dark:bg-[#EAE7FF] dark:text-[#181625] px-2 py-0.5 rounded-lg',
         count:
-          'min-w-5 h-5 px-1.5 flex items-center justify-center rounded-full bg-[#ECE8FF] text-[11px] font-semibold text-[#3C3566] dark:bg-[#322C54] dark:text-[#DCD5FF] tabular-nums',
+          'min-w-5 h-5 px-1.5 flex items-center justify-center rounded-full bg-[#ECE8FF] text-[0.6875rem] font-semibold text-[#3C3566] dark:bg-[#322C54] dark:text-[#DCD5FF] tabular-nums',
         outline:
           'border border-[#E5E3F2] text-[#4D4A64] dark:border-[#2C2A3F] dark:text-[#B9B5D0] px-2 py-0.5 rounded-lg',
         muted:

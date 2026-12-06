@@ -37,11 +37,11 @@ export function AboutCreditsCard() {
         onClick={() => setExpanded((prev) => !prev)}
         className="flex w-full items-center justify-between text-left cursor-pointer"
       >
-        <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-[0.08em] text-[#4B4470] dark:text-[#CFC9EC]">
+        <span className="inline-flex items-center gap-1.5 text-[0.6875rem] font-bold uppercase tracking-[0.08em] text-[#4B4470] dark:text-[#CFC9EC]">
           <Sparkles className="h-3.5 w-3.5 text-[#7A68F0] dark:text-[#D9F99D]" />
           <span>About &amp; 3D Eagle Credits</span>
         </span>
-        <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#6D5CE7] dark:text-[#D9F99D]">
+        <span className="inline-flex items-center gap-1 text-[0.625rem] font-semibold text-[#6D5CE7] dark:text-[#D9F99D]">
           <span>
             {currentTier === 'high' ? 'High 3D' : 'Mid 3D'}
           </span>
@@ -54,7 +54,7 @@ export function AboutCreditsCard() {
       </button>
 
       {expanded && (
-        <div className="space-y-2.5 border-t border-[#E6E2F8] pt-2.5 text-[11px] text-[#6E6A86] dark:border-[#2C2944] dark:text-[#A4A0BC]">
+        <div className="space-y-2.5 border-t border-[#E6E2F8] pt-2.5 text-[0.6875rem] text-[#6E6A86] dark:border-[#2C2944] dark:text-[#A4A0BC]">
           <div className="space-y-1">
             <p className="font-semibold text-[#1D1B2B] dark:text-white flex items-center gap-1.5">
               <Cpu className="h-3.5 w-3.5 text-[#7A68F0]" />
@@ -66,7 +66,7 @@ export function AboutCreditsCard() {
                   key={t}
                   type="button"
                   onClick={() => handleSelectTier(t)}
-                  className={`rounded-lg border px-2.5 py-1.5 text-[10px] font-semibold uppercase transition-colors cursor-pointer ${
+                  className={`rounded-lg border px-2.5 py-1.5 text-[0.625rem] font-semibold uppercase transition-colors cursor-pointer ${
                     currentTier === t
                       ? 'border-[#6D5CE7] bg-[#6D5CE7] text-white dark:border-[#A855F7] dark:bg-[#A855F7]'
                       : 'border-[#E2DDF6] bg-white text-[#4B4470] hover:bg-[#F3F0FF] dark:border-[#2E2A47] dark:bg-[#151422] dark:text-[#CFC9EC]'
@@ -77,7 +77,7 @@ export function AboutCreditsCard() {
               ))}
             </div>
             {diag && (
-              <p className="text-[10px] text-[#8D89A3] pt-0.5">
+              <p className="text-[0.625rem] text-[#8D89A3] pt-0.5">
                 {diag.measuredFps} FPS • {diag.hardwareConcurrency} cores
                 {diag.deviceMemoryGb ? ` • ${diag.deviceMemoryGb}GB RAM` : ''} •{' '}
                 {diag.effectiveType.toUpperCase()}
@@ -90,7 +90,7 @@ export function AboutCreditsCard() {
               <Volume2 className="h-3.5 w-3.5 text-[#7A68F0]" />
               <span>Asset Credits &amp; Licenses</span>
             </p>
-            <ul className="space-y-1 text-[10.5px] leading-relaxed">
+            <ul className="space-y-1 text-[0.65625rem] leading-relaxed">
               <li>
                 • <strong>3D Golden/Bald Eagle Rig:</strong>{' '}
                 <code>/models/eagle.glb</code> &amp;{' '}

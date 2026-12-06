@@ -419,7 +419,7 @@ export function WebRtcDiagnosticsOverlay({
             <h3 className="text-xs font-bold tracking-wide text-white truncate">
               WebRTC PeerConnection & Media Track Inspector
             </h3>
-            <p className="font-mono text-[10px] text-white/55 truncate">
+            <p className="font-mono text-[0.625rem] text-white/55 truncate">
               Role: {role.toUpperCase()} • ID: {callId}
             </p>
           </div>
@@ -433,7 +433,7 @@ export function WebRtcDiagnosticsOverlay({
               appendLog('media', 'Manual Force Play triggered for audio & video elements');
               void pollPeerDiagnostics();
             }}
-            className="inline-flex items-center gap-1 rounded-lg border border-[#D9F99D]/40 bg-[#D9F99D]/15 px-2.5 py-1 text-[10.5px] font-semibold text-[#D9F99D] hover:bg-[#D9F99D]/25 transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1 rounded-lg border border-[#D9F99D]/40 bg-[#D9F99D]/15 px-2.5 py-1 text-[0.65625rem] font-semibold text-[#D9F99D] hover:bg-[#D9F99D]/25 transition-colors cursor-pointer"
             title="Force resume audio and video playback"
           >
             <Play className="h-3 w-3" />
@@ -443,7 +443,7 @@ export function WebRtcDiagnosticsOverlay({
           <button
             type="button"
             onClick={() => void handleCopyReport()}
-            className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-white/10 px-2 py-1 text-[10.5px] font-medium text-white/85 hover:bg-white/15 transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-white/10 px-2 py-1 text-[0.65625rem] font-medium text-white/85 hover:bg-white/15 transition-colors cursor-pointer"
             title="Copy JSON diagnostic report"
           >
             <Copy className="h-3 w-3" />
@@ -462,15 +462,15 @@ export function WebRtcDiagnosticsOverlay({
       </div>
 
       {/* Scrollable Diagnostic Body */}
-      <div className="flex-1 overflow-y-auto p-3 space-y-3 text-[11px]">
+      <div className="flex-1 overflow-y-auto p-3 space-y-3 text-[0.6875rem]">
         {/* 1. PeerConnection & ICE State Matrix */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
           <div className="rounded-xl border border-white/10 bg-white/5 p-2">
-            <span className="text-[9.5px] uppercase tracking-wider text-white/50 block">
+            <span className="text-[0.59375rem] uppercase tracking-wider text-white/50 block">
               Connection
             </span>
             <span
-              className={`mt-1 inline-block rounded-md border px-1.5 py-0.5 font-mono text-[10.5px] font-semibold ${badgeColor(
+              className={`mt-1 inline-block rounded-md border px-1.5 py-0.5 font-mono text-[0.65625rem] font-semibold ${badgeColor(
                 snapshot.connectionState
               )}`}
             >
@@ -479,11 +479,11 @@ export function WebRtcDiagnosticsOverlay({
           </div>
 
           <div className="rounded-xl border border-white/10 bg-white/5 p-2">
-            <span className="text-[9.5px] uppercase tracking-wider text-white/50 block">
+            <span className="text-[0.59375rem] uppercase tracking-wider text-white/50 block">
               ICE Connection
             </span>
             <span
-              className={`mt-1 inline-block rounded-md border px-1.5 py-0.5 font-mono text-[10.5px] font-semibold ${badgeColor(
+              className={`mt-1 inline-block rounded-md border px-1.5 py-0.5 font-mono text-[0.65625rem] font-semibold ${badgeColor(
                 snapshot.iceConnectionState
               )}`}
             >
@@ -492,11 +492,11 @@ export function WebRtcDiagnosticsOverlay({
           </div>
 
           <div className="rounded-xl border border-white/10 bg-white/5 p-2">
-            <span className="text-[9.5px] uppercase tracking-wider text-white/50 block">
+            <span className="text-[0.59375rem] uppercase tracking-wider text-white/50 block">
               ICE Gathering
             </span>
             <span
-              className={`mt-1 inline-block rounded-md border px-1.5 py-0.5 font-mono text-[10.5px] font-semibold ${badgeColor(
+              className={`mt-1 inline-block rounded-md border px-1.5 py-0.5 font-mono text-[0.65625rem] font-semibold ${badgeColor(
                 snapshot.iceGatheringState
               )}`}
             >
@@ -505,11 +505,11 @@ export function WebRtcDiagnosticsOverlay({
           </div>
 
           <div className="rounded-xl border border-white/10 bg-white/5 p-2">
-            <span className="text-[9.5px] uppercase tracking-wider text-white/50 block">
+            <span className="text-[0.59375rem] uppercase tracking-wider text-white/50 block">
               Signaling
             </span>
             <span
-              className={`mt-1 inline-block rounded-md border px-1.5 py-0.5 font-mono text-[10.5px] font-semibold ${badgeColor(
+              className={`mt-1 inline-block rounded-md border px-1.5 py-0.5 font-mono text-[0.65625rem] font-semibold ${badgeColor(
                 snapshot.signalingState
               )}`}
             >
@@ -521,28 +521,28 @@ export function WebRtcDiagnosticsOverlay({
         {/* 2. Active Transport Pair & RTP Bitrate / Frame Stats */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
           <div className="rounded-xl border border-white/10 bg-white/5 p-2.5">
-            <div className="flex items-center justify-between text-[10px] text-white/55">
+            <div className="flex items-center justify-between text-[0.625rem] text-white/55">
               <span>Selected ICE Pair</span>
               <Radio className="h-3 w-3 text-[#A855F7]" />
             </div>
-            <p className="mt-1 font-mono text-[10.5px] font-semibold text-[#E9D5FF] truncate">
+            <p className="mt-1 font-mono text-[0.65625rem] font-semibold text-[#E9D5FF] truncate">
               {snapshot.candidatePairInfo}
             </p>
-            <p className="mt-0.5 font-mono text-[10px] text-white/60">
+            <p className="mt-0.5 font-mono text-[0.625rem] text-white/60">
               RTT: {snapshot.rttMs !== null ? `${snapshot.rttMs} ms` : 'Measuring...'}
             </p>
           </div>
 
           <div className="rounded-xl border border-white/10 bg-white/5 p-2.5">
-            <div className="flex items-center justify-between text-[10px] text-white/55">
+            <div className="flex items-center justify-between text-[0.625rem] text-white/55">
               <span>Voice Audio RTP &amp; Hybrid Relay</span>
               <Volume2 className="h-3 w-3 text-[#D9F99D]" />
             </div>
-            <p className="mt-1 font-mono text-[10.5px] text-white">
+            <p className="mt-1 font-mono text-[0.65625rem] text-white">
               RTP RX: <strong className="text-[#D9F99D]">{formatBytes(snapshot.audioBytesReceived)}</strong>{' '}
               • TX: <strong>{formatBytes(snapshot.audioBytesSent)}</strong>
             </p>
-            <p className="mt-0.5 font-mono text-[10px] text-white/60">
+            <p className="mt-0.5 font-mono text-[0.625rem] text-white/60">
               Relay Pkts RX: <strong className="text-[#D9F99D]">{snapshot.relayAudioRxPackets}</strong> • TX:{' '}
               <strong>{snapshot.relayAudioTxPackets}</strong> •{' '}
               {snapshot.domMedia.remoteAudioMuted ? 'MUTED' : 'UNMUTED'}
@@ -550,15 +550,15 @@ export function WebRtcDiagnosticsOverlay({
           </div>
 
           <div className="rounded-xl border border-white/10 bg-white/5 p-2.5">
-            <div className="flex items-center justify-between text-[10px] text-white/55">
+            <div className="flex items-center justify-between text-[0.625rem] text-white/55">
               <span>Video RTP &amp; Hybrid Frames</span>
               <Video className="h-3 w-3 text-[#A855F7]" />
             </div>
-            <p className="mt-1 font-mono text-[10.5px] text-white">
+            <p className="mt-1 font-mono text-[0.65625rem] text-white">
               RTP RX: <strong className="text-[#E9D5FF]">{formatBytes(snapshot.videoBytesReceived)}</strong>{' '}
               • TX: <strong>{formatBytes(snapshot.videoBytesSent)}</strong>
             </p>
-            <p className="mt-0.5 font-mono text-[10px] text-white/60">
+            <p className="mt-0.5 font-mono text-[0.625rem] text-white/60">
               Frames: {snapshot.videoFramesDecoded + snapshot.relayVideoRxFrames} (Relay TX:{' '}
               {snapshot.relayVideoTxFrames}) • Remote: {snapshot.domMedia.remoteVideoResolution} • Local:{' '}
               {snapshot.domMedia.localVideoResolution}
@@ -569,20 +569,20 @@ export function WebRtcDiagnosticsOverlay({
         {/* 3. Local & Remote MediaStream Track Availability Table */}
         <div className="rounded-xl border border-white/10 bg-white/5 p-2.5 space-y-2">
           <div className="flex items-center justify-between">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-white/70">
+            <span className="text-[0.625rem] font-bold uppercase tracking-wider text-white/70">
               MediaStream Tracks Availability
             </span>
             <button
               type="button"
               onClick={() => void pollPeerDiagnostics()}
-              className="inline-flex items-center gap-1 text-[10px] text-[#D9F99D] hover:underline cursor-pointer"
+              className="inline-flex items-center gap-1 text-[0.625rem] text-[#D9F99D] hover:underline cursor-pointer"
             >
               <RefreshCw className="h-2.5 w-2.5" />
               <span>Refresh</span>
             </button>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 font-mono text-[10px]">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 font-mono text-[0.625rem]">
             {/* Local Tracks */}
             <div className="rounded-lg border border-white/8 bg-black/35 p-2">
               <div className="text-white/60 font-semibold mb-1">
@@ -669,17 +669,17 @@ export function WebRtcDiagnosticsOverlay({
         {/* 4. Real-Time Event Timeline Log */}
         <div className="rounded-xl border border-white/10 bg-black/50 p-2.5">
           <div className="flex items-center justify-between mb-1.5">
-            <span className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-white/70">
+            <span className="inline-flex items-center gap-1.5 text-[0.625rem] font-bold uppercase tracking-wider text-white/70">
               <Terminal className="h-3 w-3 text-[#A855F7]" />
               <span>Real-Time WebRTC Signaling & ICE Event Log</span>
             </span>
-            <span className="inline-flex items-center gap-1 text-[10px] text-emerald-300">
+            <span className="inline-flex items-center gap-1 text-[0.625rem] text-emerald-300">
               <CheckCircle2 className="h-3 w-3" />
               <span>Live</span>
             </span>
           </div>
 
-          <div className="max-h-36 overflow-y-auto space-y-1 font-mono text-[10px] pr-1">
+          <div className="max-h-36 overflow-y-auto space-y-1 font-mono text-[0.625rem] pr-1">
             {logs.length === 0 ? (
               <p className="text-white/40">Listening for RTCPeerConnection state transitions...</p>
             ) : (
@@ -689,7 +689,7 @@ export function WebRtcDiagnosticsOverlay({
                   className="flex items-start gap-2 rounded bg-white/[0.03] px-2 py-1 text-white/85"
                 >
                   <span className="text-white/45 shrink-0">{entry.timestamp}</span>
-                  <span className="uppercase text-[9px] font-bold px-1 rounded bg-[#A855F7]/25 text-[#E9D5FF] shrink-0">
+                  <span className="uppercase text-[0.5625rem] font-bold px-1 rounded bg-[#A855F7]/25 text-[#E9D5FF] shrink-0">
                     {entry.category}
                   </span>
                   <span className="break-all">{entry.message}</span>

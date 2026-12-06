@@ -436,7 +436,7 @@ export function ContactProfileModal({
                   <p className="truncate text-sm font-bold text-white">
                     {userProfile.display_name}
                   </p>
-                  <p className="flex items-center gap-1.5 text-[11px] text-white/70 truncate">
+                  <p className="flex items-center gap-1.5 text-[0.6875rem] text-white/70 truncate">
                     {isOnline && (
                       <span className="inline-block h-2 w-2 shrink-0 rounded-full bg-[#10B981]" />
                     )}
@@ -549,7 +549,7 @@ export function ContactProfileModal({
               {/* Bottom Gesture Hint Pill */}
               <div
                 onClick={(e) => e.stopPropagation()}
-                className="pointer-events-none absolute bottom-5 left-1/2 z-20 -translate-x-1/2 rounded-full border border-white/15 bg-black/65 px-3.5 py-1 text-[11px] font-medium text-white/80 backdrop-blur-md whitespace-nowrap"
+                className="pointer-events-none absolute bottom-5 left-1/2 z-20 -translate-x-1/2 rounded-full border border-white/15 bg-black/65 px-3.5 py-1 text-[0.6875rem] font-medium text-white/80 backdrop-blur-md whitespace-nowrap"
               >
                 Scroll, pinch, or double-click to zoom ({Math.round(zoom * 100)}%)
                 {zoom > 1 ? ' • Drag to pan' : ' • Swipe down or Esc to close'}
@@ -604,7 +604,7 @@ export function ContactProfileModal({
                     />
                   )}
                   <div className="absolute inset-0 flex items-center justify-center rounded-full bg-black/35 opacity-0 transition-opacity group-hover:opacity-100">
-                    <span className="inline-flex items-center gap-1 rounded-full bg-black/70 px-2.5 py-1 text-[10px] font-semibold text-white">
+                    <span className="inline-flex items-center gap-1 rounded-full bg-black/70 px-2.5 py-1 text-[0.625rem] font-semibold text-white">
                       <Maximize2 className="h-3 w-3" />
                       View DP
                     </span>
@@ -633,7 +633,7 @@ export function ContactProfileModal({
                 {isAdminUserProfile(userProfile) && <AdminBadge size="md" />}
               </div>
 
-              <div className="mt-1 inline-flex items-center gap-1.5 rounded-full border border-slate-200/80 bg-white/90 px-3 py-0.5 text-[11px] font-medium text-slate-600 shadow-2xs dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
+              <div className="mt-1 inline-flex items-center gap-1.5 rounded-full border border-slate-200/80 bg-white/90 px-3 py-0.5 text-[0.6875rem] font-medium text-slate-600 shadow-2xs dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
                 <span
                   className={cn(
                     'h-2 w-2 rounded-full',
@@ -702,7 +702,7 @@ export function ContactProfileModal({
                     <ShieldAlert className="h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" />
                     <span>Access Restricted by {userProfile.display_name}</span>
                   </div>
-                  <p className="mt-1 text-[11px] leading-relaxed text-rose-700/90 dark:text-rose-300/90">
+                  <p className="mt-1 text-[0.6875rem] leading-relaxed text-rose-700/90 dark:text-rose-300/90">
                     This contact has blocked you. Profile photo, stories, live online status, last
                     seen activity, calls, and messaging are unavailable.
                   </p>
@@ -715,7 +715,7 @@ export function ContactProfileModal({
                     <Ban className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
                     <span>You Blocked {userProfile.display_name}</span>
                   </div>
-                  <p className="mt-1 text-[11px] leading-relaxed text-amber-800/90 dark:text-amber-300/90">
+                  <p className="mt-1 text-[0.6875rem] leading-relaxed text-amber-800/90 dark:text-amber-300/90">
                     Please unblock this contact to send messages or start a voice or video call.
                   </p>
                 </div>
@@ -723,7 +723,7 @@ export function ContactProfileModal({
 
               {!isBlockedByThem && userProfile.bio && (
                 <div className="rounded-2xl border border-slate-100 bg-slate-50/80 p-3 dark:border-slate-800 dark:bg-slate-800/60">
-                  <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  <div className="flex items-center gap-1.5 text-[0.625rem] font-bold uppercase tracking-wider text-slate-400">
                     <Info className="h-3 w-3 text-violet-500" />
                     <span>About / Status</span>
                   </div>
@@ -739,7 +739,7 @@ export function ContactProfileModal({
                     <AtSign className="h-4 w-4" />
                   </div>
                   <div className="min-w-0 flex-1">
-                    <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                    <p className="text-[0.625rem] font-semibold uppercase tracking-wider text-slate-400">
                       Username
                     </p>
                     <p className="truncate text-xs font-bold text-slate-900 dark:text-white">
@@ -754,7 +754,7 @@ export function ContactProfileModal({
                       <Mail className="h-4 w-4" />
                     </div>
                     <div className="min-w-0 flex-1">
-                      <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                      <p className="text-[0.625rem] font-semibold uppercase tracking-wider text-slate-400">
                         Verified Account
                       </p>
                       <p className="truncate text-xs font-medium text-slate-900 dark:text-white">
@@ -768,11 +768,11 @@ export function ContactProfileModal({
               <div className="flex items-center justify-between rounded-2xl border border-emerald-500/20 bg-emerald-500/10 px-3.5 py-2.5">
                 <div className="flex items-center gap-2">
                   <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                  <span className="text-[11px] font-semibold text-emerald-900 dark:text-emerald-300">
+                  <span className="text-[0.6875rem] font-semibold text-emerald-900 dark:text-emerald-300">
                     AES-256-GCM End-to-End Encrypted
                   </span>
                 </div>
-                <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[9.5px] font-bold text-emerald-700 dark:text-emerald-300">
+                <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[0.59375rem] font-bold text-emerald-700 dark:text-emerald-300">
                   Verified
                 </span>
               </div>

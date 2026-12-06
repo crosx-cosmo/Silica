@@ -93,7 +93,7 @@ export function IncomingCallBanner({
 
               <div className="min-w-0 space-y-0.5">
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="inline-flex items-center gap-1 rounded-full border border-white/35 bg-white/18 px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-white shadow-xs backdrop-blur-md">
+                  <span className="inline-flex items-center gap-1 rounded-full border border-white/35 bg-white/18 px-2.5 py-0.5 text-[0.625rem] font-extrabold uppercase tracking-wider text-white shadow-xs backdrop-blur-md">
                     {incomingCall.mode === 'video' ? (
                       <>
                         <Video className="h-3 w-3 text-[#2DD4BF]" />
@@ -106,17 +106,17 @@ export function IncomingCallBanner({
                       </>
                     )}
                   </span>
-                  <span className="inline-flex items-center gap-0.5 rounded-full border border-emerald-300/50 bg-emerald-500/30 px-2 py-0.5 text-[9.5px] font-extrabold text-emerald-100 shadow-2xs backdrop-blur-md">
+                  <span className="inline-flex items-center gap-0.5 rounded-full border border-emerald-300/50 bg-emerald-500/30 px-2 py-0.5 text-[0.59375rem] font-extrabold text-emerald-100 shadow-2xs backdrop-blur-md">
                     <Sparkles className="h-2.5 w-2.5 text-emerald-200" />
                     <span>Encrypted</span>
                   </span>
                 </div>
 
-                <h4 className="truncate text-[16px] font-black tracking-tight text-white [text-shadow:0_2px_8px_rgba(0,0,0,0.75)]">
+                <h4 className="truncate text-[1rem] font-black tracking-tight text-white [text-shadow:0_2px_8px_rgba(0,0,0,0.75)]">
                   {incomingCall.callerName}
                 </h4>
 
-                <p className="flex items-center gap-1 truncate text-[11.5px] font-semibold text-[#E8E4FF] [text-shadow:0_1px_4px_rgba(0,0,0,0.7)]">
+                <p className="flex items-center gap-1 truncate text-[0.71875rem] font-semibold text-[#E8E4FF] [text-shadow:0_1px_4px_rgba(0,0,0,0.7)]">
                   <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[#2DD4BF]" />
                   <span>
                     {incomingCall.mode === 'video'

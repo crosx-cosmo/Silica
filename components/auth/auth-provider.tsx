@@ -19,6 +19,8 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
+  query,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -267,48 +269,75 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         // If authenticated via the Super Admin master password bridge token, resolve the existing amalpradhan170@gmail.com account in Firestore
         if (rawEmailLower === SUPER_ADMIN_BRIDGE_EMAIL) {
           try {
-            const [usersSnap, publicSnapAll] = await Promise.all([
-              getDocs(collection(db, 'users')).catch(() => null),
-              getDocs(collection(db, 'publicProfiles')).catch(() => null),
-            ]);
-
             let primaryAdminUid: string | null = null;
-            if (usersSnap) {
-              for (const d of usersSnap.docs) {
-                const docEmail = String(d.data()?.email || '')
-                  .trim()
-                  .toLowerCase();
-                if (docEmail === SUPER_ADMIN_EMAIL && d.id !== uid) {
-                  primaryAdminUid = d.id;
-                  break;
+            if (typeof window !== 'undefined') {
+              try {
+                const cachedAdminUid = window.localStorage.getItem(
+                  'silica_super_admin_primary_uid_v1'
+                );
+                if (cachedAdminUid && cachedAdminUid !== uid) {
+                  primaryAdminUid = cachedAdminUid;
                 }
+              } catch {
+                // Ignore storage read error
               }
             }
 
-            if (!primaryAdminUid && publicSnapAll) {
-              for (const d of publicSnapAll.docs) {
-                if (d.id === uid) continue;
-                const data = d.data();
-                const uname = String(data?.username || '')
-                  .trim()
-                  .toLowerCase();
-                const dname = String(data?.displayName || '')
-                  .trim()
-                  .toLowerCase();
-                if (
-                  data?.isAdmin === true ||
-                  uname === 'amalpradhan170' ||
-                  uname.startsWith('amalpradhan170_') ||
-                  uname.startsWith('amal_pradhan') ||
-                  dname === 'amal pradhan'
-                ) {
-                  primaryAdminUid = d.id;
-                  break;
+            if (!primaryAdminUid) {
+              const [usersSnap, publicSnapAll] = await Promise.all([
+                getDocs(query(collection(db, 'users'), limit(50))).catch(() => null),
+                getDocs(query(collection(db, 'publicProfiles'), limit(50))).catch(
+                  () => null
+                ),
+              ]);
+
+              if (usersSnap) {
+                for (const d of usersSnap.docs) {
+                  const docEmail = String(d.data()?.email || '')
+                    .trim()
+                    .toLowerCase();
+                  if (docEmail === SUPER_ADMIN_EMAIL && d.id !== uid) {
+                    primaryAdminUid = d.id;
+                    break;
+                  }
+                }
+              }
+
+              if (!primaryAdminUid && publicSnapAll) {
+                for (const d of publicSnapAll.docs) {
+                  if (d.id === uid) continue;
+                  const data = d.data();
+                  const uname = String(data?.username || '')
+                    .trim()
+                    .toLowerCase();
+                  const dname = String(data?.displayName || '')
+                    .trim()
+                    .toLowerCase();
+                  if (
+                    data?.isAdmin === true ||
+                    uname === 'amalpradhan170' ||
+                    uname.startsWith('amalpradhan170_') ||
+                    uname.startsWith('amal_pradhan') ||
+                    dname === 'amal pradhan'
+                  ) {
+                    primaryAdminUid = d.id;
+                    break;
+                  }
                 }
               }
             }
 
             if (primaryAdminUid) {
+              if (typeof window !== 'undefined') {
+                try {
+                  window.localStorage.setItem(
+                    'silica_super_admin_primary_uid_v1',
+                    primaryAdminUid
+                  );
+                } catch {
+                  // Ignore storage write error
+                }
+              }
               const targetPublicRef = doc(db, 'publicProfiles', primaryAdminUid);
               const targetPublicSnap = await getDoc(targetPublicRef);
               if (targetPublicSnap.exists()) {

@@ -73,7 +73,7 @@ export class FirebaseErrorBoundary extends React.Component<
                 : this.state.errorMessage}
             </p>
             {this.state.firestoreInfo?.path && (
-              <p className="mt-2 rounded-lg bg-[#F5F4FC] px-2.5 py-1 font-mono text-[11px] text-[#5B5578] dark:bg-[#1E1D2D] dark:text-[#A4A0BC]">
+              <p className="mt-2 rounded-lg bg-[#F5F4FC] px-2.5 py-1 font-mono text-[0.6875rem] text-[#5B5578] dark:bg-[#1E1D2D] dark:text-[#A4A0BC]">
                 {this.state.firestoreInfo.operationType.toUpperCase()} &middot;{' '}
                 {this.state.firestoreInfo.path}
               </p>

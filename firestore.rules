@@ -220,6 +220,9 @@ service cloud.firestore {
           'lastMessageSenderId',
           'lastMessageAt',
           'disappearingTimerSeconds',
+          'pinnedMessageId',
+          'pinnedMessagePreview',
+          'pinnedByName',
           'createdAt',
           'updatedAt'
         ])
@@ -260,6 +263,11 @@ service cloud.firestore {
           'lastMessageSenderId',
           'lastMessageAt',
           'disappearingTimerSeconds',
+          'onlyAdminsCanMessage',
+          'onlyAdminsCanEditInfo',
+          'pinnedMessageId',
+          'pinnedMessagePreview',
+          'pinnedByName',
           'createdAt',
           'updatedAt'
         ])
@@ -270,6 +278,8 @@ service cloud.firestore {
         && data.title.size() <= 80
         && (!('description' in data) || (data.description is string && data.description.size() <= 300))
         && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 150000))
+        && (!('onlyAdminsCanMessage' in data) || data.onlyAdminsCanMessage is bool)
+        && (!('onlyAdminsCanEditInfo' in data) || data.onlyAdminsCanEditInfo is bool)
         && isValidParticipantsList(data.participants)
         && isValidAdminList(data.adminIds)
         && isValidId(data.createdBy);
@@ -289,6 +299,9 @@ service cloud.firestore {
             && data.disappearingTimerSeconds in [0, 300, 3600, 86400, 604800, 2592000]
           )
         )
+        && (!('pinnedMessageId' in data) || data.pinnedMessageId == null || (data.pinnedMessageId is string && data.pinnedMessageId.size() <= 128))
+        && (!('pinnedMessagePreview' in data) || data.pinnedMessagePreview == null || (data.pinnedMessagePreview is string && data.pinnedMessagePreview.size() <= 240))
+        && (!('pinnedByName' in data) || data.pinnedByName == null || (data.pinnedByName is string && data.pinnedByName.size() <= 80))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp
         && (
@@ -410,6 +423,8 @@ service cloud.firestore {
           'deletedAt',
           'isForwarded',
           'hiddenBy',
+          'starredBy',
+          'isMediaPurgedForStorage',
           'readBy',
           'readAt',
           'expiresAt',
@@ -446,6 +461,15 @@ service cloud.firestore {
             && (data.hiddenBy.size() == 0 || isValidId(data.hiddenBy[0]))
           )
         )
+        && (
+          !('starredBy' in data)
+          || (
+            data.starredBy is list
+            && data.starredBy.size() <= 20
+            && (data.starredBy.size() == 0 || isValidId(data.starredBy[0]))
+          )
+        )
+        && (!('isMediaPurgedForStorage' in data) || data.isMediaPurgedForStorage is bool)
         && (!('readBy' in data) || (data.readBy is string && data.readBy.size() <= 128))
         && (!('readAt' in data) || data.readAt == null || data.readAt is timestamp)
         && (!('expiresAt' in data) || data.expiresAt == null || data.expiresAt is timestamp)
@@ -739,7 +763,7 @@ service cloud.firestore {
     match /conversations/{conversationId} {
       allow get: if isSignedIn()
         && isValidId(conversationId)
-        && (resource == null || request.auth.uid in existing().participants);
+        && (resource == null || request.auth.uid in existing().participants || existing().type == 'group');
       allow list: if isSignedIn() && request.auth.uid in existing().participants;
       allow create: if isVerifiedUser()
         && isValidId(conversationId)
@@ -766,15 +790,15 @@ service cloud.firestore {
       allow update: if isVerifiedUser()
         && isValidId(conversationId)
         && isValidConversation(incoming(), conversationId)
-        && request.auth.uid in existing().participants
         && incoming().type == existing().type
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          // Action 1: Any participant updates latest message preview and/or disappearing message timer (Direct & Group)
+          // Action 1: Any participant updates latest message preview, disappearing timer, or pinned message (Direct & Group)
           (
-            incoming().participants == existing().participants
+            request.auth.uid in existing().participants
+            && incoming().participants == existing().participants
             && (
               existing().type == 'group'
               || (
@@ -791,17 +815,25 @@ service cloud.firestore {
               'lastMessageSenderId',
               'lastMessageAt',
               'disappearingTimerSeconds',
+              'pinnedMessageId',
+              'pinnedMessagePreview',
+              'pinnedByName',
               'updatedAt'
             ])
           )
           ||
-          // Action 2: Group admin updates group metadata or manages participants/admins
+          // Action 2: Group admin (or any member when onlyAdminsCanEditInfo is false) updates group metadata, privacy settings, or manages participants/admins
           (
             existing().type == 'group'
-            && request.auth.uid in existing().adminIds
-            && incoming().lastMessageText == existing().lastMessageText
-            && incoming().lastMessageSenderId == existing().lastMessageSenderId
-            && incoming().lastMessageAt == existing().lastMessageAt
+            && request.auth.uid in existing().participants
+            && (
+              request.auth.uid in existing().adminIds
+              || existing().createdBy == request.auth.uid
+              || (
+                (!('onlyAdminsCanEditInfo' in existing()) || existing().onlyAdminsCanEditInfo == false)
+                && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'avatarUrl', 'updatedAt'])
+              )
+            )
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'title',
               'description',
@@ -809,6 +841,11 @@ service cloud.firestore {
               'participants',
               'adminIds',
               'disappearingTimerSeconds',
+              'onlyAdminsCanMessage',
+              'onlyAdminsCanEditInfo',
+              'pinnedMessageId',
+              'pinnedMessagePreview',
+              'pinnedByName',
               'updatedAt'
             ])
           )
@@ -816,6 +853,7 @@ service cloud.firestore {
           // Action 3: Group member removes solely themselves (leave group)
           (
             existing().type == 'group'
+            && request.auth.uid in existing().participants
             && !(request.auth.uid in incoming().participants)
             && incoming().participants.size() == existing().participants.size() - 1
             && existing().participants.hasAll(incoming().participants)
@@ -830,6 +868,27 @@ service cloud.firestore {
               'updatedAt'
             ])
           )
+          ||
+          // Action 4: Authenticated user joins group via group invite link
+          (
+            existing().type == 'group'
+            && !(request.auth.uid in existing().participants)
+            && request.auth.uid in incoming().participants
+            && incoming().participants.size() == existing().participants.size() + 1
+            && incoming().participants.hasAll(existing().participants)
+            && incoming().adminIds == existing().adminIds
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'participants',
+              'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isVerifiedUser()
+        && isValidId(conversationId)
+        && existing().type == 'group'
+        && (
+          request.auth.uid in existing().adminIds
+          || existing().createdBy == request.auth.uid
         );
 
       // 4a. Conversation Members, Read Receipts, Preferences & Live Typing
@@ -1003,7 +1062,7 @@ service cloud.firestore {
               ])
             )
             ||
-            // Action 4: Any participant chooses "Delete From Me" (adds own UID to hiddenBy)
+            // Action 4: Any participant chooses "Delete From Me" / "Clear Chat" (adds own UID to hiddenBy)
             (
               'hiddenBy' in incoming()
               && request.auth.uid in incoming().hiddenBy
@@ -1012,14 +1071,41 @@ service cloud.firestore {
                 'updatedAt'
               ])
             )
+            ||
+            // Action 5: Any participant stars or unstars a message
+            (
+              'starredBy' in incoming()
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'starredBy',
+                'updatedAt'
+              ])
+            )
+            ||
+            // Action 6: Automatic 30-day storage shortage media purge
+            (
+              'isMediaPurgedForStorage' in incoming()
+              && incoming().isMediaPurgedForStorage == true
+              && incoming().attachments.size() == 0
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'content',
+                'attachments',
+                'isMediaPurgedForStorage',
+                'updatedAt'
+              ])
+            )
           );
         allow delete: if isVerifiedUser()
           && isValidId(conversationId)
           && isValidId(messageId)
-          && isConversationMember(conversationId)
-          && 'expiresAt' in existing()
-          && existing().expiresAt is timestamp
-          && request.time >= existing().expiresAt;
+          && (
+            (
+              isConversationMember(conversationId)
+              && 'expiresAt' in existing()
+              && existing().expiresAt is timestamp
+              && request.time >= existing().expiresAt
+            )
+            || isGroupAdmin(conversationId)
+          );
 
         // 4b-i. Per-Message Emoji Reactions Sub-Collection
         match /reactions/{reactionId} {
@@ -1088,7 +1174,11 @@ service cloud.firestore {
         && exists(/databases/$(database)/documents/publicProfiles/$(request.auth.uid));
       allow delete: if isVerifiedUser()
         && isValidId(storyId)
-        && existing().authorId == request.auth.uid;
+        && (
+          existing().authorId == request.auth.uid
+          || ('expiresAt' in existing() && existing().expiresAt is timestamp && request.time >= existing().expiresAt)
+          || ('createdAt' in existing() && existing().createdAt is timestamp && request.time >= existing().createdAt + duration.value(24, 'h'))
+        );
 
       // 5a. Story View Receipts (/stories/{storyId}/views/{viewerId})
       match /views/{viewerId} {

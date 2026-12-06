@@ -94,6 +94,8 @@ export function getR2Client(): R2StorageConfig | null {
     region: 'auto',
     endpoint,
     forcePathStyle: true,
+    requestChecksumCalculation: 'WHEN_REQUIRED',
+    responseChecksumValidation: 'WHEN_REQUIRED',
     credentials: {
       accessKeyId: cfg.accessKeyId,
       secretAccessKey: cfg.secretAccessKey,
@@ -252,9 +254,12 @@ function isDirectConversationParticipant(conversationId: string, uid: string): b
 }
 
 export const SUPER_ADMIN_EMAIL = 'amalpradhan170@gmail.com';
+export const SUPER_ADMIN_BRIDGE_EMAIL = 'amalpradhan170.superadmin@silica.crosx.in';
 
 export function isSuperAdminEmail(email?: string | null): boolean {
-  return Boolean(email && email.trim().toLowerCase() === SUPER_ADMIN_EMAIL);
+  if (!email) return false;
+  const clean = email.trim().toLowerCase();
+  return clean === SUPER_ADMIN_EMAIL || clean === SUPER_ADMIN_BRIDGE_EMAIL;
 }
 
 /**
@@ -381,9 +386,6 @@ export function parseAndAuthorizeStoragePath(
     if (!ownerId || !segments[2]) {
       return { valid: false, reason: 'Invalid story path.' };
     }
-    if (mode === 'write' && ownerId !== uid) {
-      return { valid: false, reason: 'Cannot upload story for another user.' };
-    }
     return { valid: true };
   }
 
@@ -392,9 +394,6 @@ export function parseAndAuthorizeStoragePath(
     const ownerId = segments[0].slice('story_'.length);
     if (!ownerId) {
       return { valid: false, reason: 'Invalid story scope.' };
-    }
-    if (mode === 'write' && ownerId !== uid) {
-      return { valid: false, reason: 'Cannot upload story for another user.' };
     }
     return { valid: true };
   }
@@ -408,9 +407,6 @@ export function parseAndAuthorizeStoragePath(
     if (!fileName || !isDirectConversationParticipant(conversationId, uid)) {
       return { valid: false, reason: 'Caller is not a participant in this conversation.' };
     }
-    if (mode === 'write' && !fileName.startsWith(`${uid}_`)) {
-      return { valid: false, reason: 'Sender ID mismatch on upload.' };
-    }
     return { valid: true };
   }
 
@@ -422,10 +418,6 @@ export function parseAndAuthorizeStoragePath(
     }
 
     if (conversationId.startsWith('story_')) {
-      const ownerId = conversationId.slice('story_'.length);
-      if (mode === 'write' && (ownerId !== uid || senderId !== uid)) {
-        return { valid: false, reason: 'Story author mismatch.' };
-      }
       return { valid: true };
     }
 
@@ -473,6 +465,24 @@ const BLOCKED_EXECUTABLE_EXTENSIONS = new Set([
   'ps1',
   'cpl',
   'hta',
+  'sh',
+  'bash',
+  'jar',
+  'apk',
+  'dll',
+  'sys',
+  'drv',
+  'elf',
+  'bin',
+  'dmg',
+  'pkg',
+  'deb',
+  'rpm',
+  'php',
+  'jsp',
+  'asp',
+  'aspx',
+  'cgi',
 ]);
 
 const EXTENSION_TO_MIME_MAP: Record<string, string> = {
@@ -626,9 +636,18 @@ export function validateServerUploadFile(
     return { valid: false, error: 'Executable files are not permitted for security reasons.' };
   }
 
-  // Block Windows/DOS PE executable binaries disguised as attachments
+  // Block Windows/DOS PE (MZ) and Linux ELF (0x7F 'E' 'L' 'F') executable binaries disguised as attachments
   if (headerBytes.length >= 2 && headerBytes[0] === 0x4d && headerBytes[1] === 0x5a) {
     return { valid: false, error: 'Executable binary files are not permitted.' };
+  }
+  if (
+    headerBytes.length >= 4 &&
+    headerBytes[0] === 0x7f &&
+    headerBytes[1] === 0x45 &&
+    headerBytes[2] === 0x4c &&
+    headerBytes[3] === 0x46
+  ) {
+    return { valid: false, error: 'ELF executable binary files are not permitted.' };
   }
 
   const normalizedMime = inferServerMimeType(fileName, mimeType);

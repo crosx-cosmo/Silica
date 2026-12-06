@@ -5,6 +5,7 @@
  */
 
 import {
+  arrayRemove,
   arrayUnion,
   collection,
   deleteDoc,
@@ -48,6 +49,9 @@ export { firestoreTimestampToIso };
 export const MAX_MESSAGE_LENGTH = 2800;
 export const EDIT_MESSAGE_WINDOW_MS = 24 * 60 * 60 * 1000;
 export const DELETE_EVERYONE_AFTER_SEEN_WINDOW_MS = 5 * 60 * 1000;
+export const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
+export const MEDIA_STORAGE_SHORTAGE_NOTICE =
+  'The Media Has Been Deleted Due To Database Storage Shortage Issue';
 
 export function cacheUserProfile(profile: UserProfile): void {
   setCachedUserProfile(profile);
@@ -165,16 +169,23 @@ export function mapFirestoreMessageDoc(
   const hiddenBy = Array.isArray(data.hiddenBy)
     ? (data.hiddenBy as unknown[]).map(String).filter(Boolean)
     : [];
+  const starredBy = Array.isArray(data.starredBy)
+    ? (data.starredBy as unknown[]).map(String).filter(Boolean)
+    : [];
+  const resolvedPlainContent = cachedContent ? cachedContent.text : rawContent;
+  const isMediaPurgedForStorage =
+    Boolean(data.isMediaPurgedForStorage) ||
+    resolvedPlainContent === MEDIA_STORAGE_SHORTAGE_NOTICE;
 
   return {
     id,
     conversation_id: conversationId,
     sender_id: senderId,
-    content: cachedContent ? cachedContent.text : rawContent,
+    content: resolvedPlainContent,
     message_type: (data.messageType as ExtendedMessage['message_type']) || 'text',
     reply_to_message_id: replyId || null,
     reply_to: replySummary,
-    attachments: mappedAttachments,
+    attachments: isMediaPurgedForStorage ? [] : mappedAttachments,
     edited_at: isEdited && data.editedAt ? firestoreTimestampToIso(data.editedAt) : null,
     deleted_at: isDeleted && data.deletedAt ? firestoreTimestampToIso(data.deletedAt) : null,
     expires_at: data.expiresAt ? firestoreTimestampToIso(data.expiresAt) : null,
@@ -184,6 +195,8 @@ export function mapFirestoreMessageDoc(
     read_at: data.readAt ? firestoreTimestampToIso(data.readAt) : null,
     is_forwarded: isForwarded,
     hidden_by: hiddenBy,
+    starred_by: starredBy,
+    is_media_purged_for_storage: isMediaPurgedForStorage,
     created_at: createdAt,
     updated_at: updatedAt,
     reactions: reactionsMap.get(id) || [],
@@ -630,6 +643,134 @@ export async function deleteMessageForMe(
     // Even if Firestore update fails (e.g. legacy doc schema), local hide succeeds immediately
     return { success: true };
   }
+}
+
+/**
+ * Automatically purges media attachments older than 30 days from Firestore & Cloudflare R2
+ * and sets the message text to "The Media Has Been Deleted Due To Database Storage Shortage Issue".
+ */
+export async function purgeOldMediaAttachmentForStorage(
+  conversationId: string,
+  messageId: string,
+  attachmentPaths: string[] = []
+): Promise<void> {
+  if (!conversationId || !messageId) return;
+  try {
+    if (attachmentPaths.length > 0) {
+      await Promise.allSettled(
+        attachmentPaths.filter(Boolean).map((path) => cleanupOrphanedStorageFile(path))
+      );
+    }
+    const encryptedNotice = await encryptTextForConversation(
+      MEDIA_STORAGE_SHORTAGE_NOTICE,
+      conversationId
+    );
+    const msgRef = doc(db, 'conversations', conversationId, 'messages', messageId);
+    await updateDoc(msgRef, {
+      content: encryptedNotice,
+      attachments: [],
+      messageType: 'text',
+      isMediaPurgedForStorage: true,
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-fatal if another participant already purged or lacks write permission on legacy doc
+  }
+}
+
+/**
+ * Starred messages helpers (localStorage mirror + Firestore starredBy array).
+ */
+const LOCAL_STARRED_MESSAGES_KEY = 'silica_starred_messages_v1';
+
+export function getLocallyStarredMessageIds(userId: string): Set<string> {
+  if (typeof window === 'undefined' || !userId) return new Set();
+  try {
+    const raw = window.localStorage.getItem(`${LOCAL_STARRED_MESSAGES_KEY}_${userId}`);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    return new Set(Array.isArray(parsed) ? parsed.map(String) : []);
+  } catch {
+    return new Set();
+  }
+}
+
+export function setLocalStarredMessageId(
+  userId: string,
+  messageId: string,
+  starred: boolean
+): void {
+  if (typeof window === 'undefined' || !userId || !messageId) return;
+  try {
+    const existing = getLocallyStarredMessageIds(userId);
+    if (starred) {
+      existing.add(messageId);
+    } else {
+      existing.delete(messageId);
+    }
+    window.localStorage.setItem(
+      `${LOCAL_STARRED_MESSAGES_KEY}_${userId}`,
+      JSON.stringify(Array.from(existing).slice(-1000))
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export async function toggleStarMessage(
+  conversationId: string,
+  messageId: string,
+  userId: string,
+  currentlyStarred: boolean
+): Promise<{ success: boolean; starred: boolean }> {
+  if (!conversationId || !messageId || !userId) {
+    return { success: false, starred: currentlyStarred };
+  }
+  const nextStarred = !currentlyStarred;
+  setLocalStarredMessageId(userId, messageId, nextStarred);
+
+  if (messageId.startsWith('temp_')) {
+    return { success: true, starred: nextStarred };
+  }
+
+  try {
+    const msgRef = doc(db, 'conversations', conversationId, 'messages', messageId);
+    await updateDoc(msgRef, {
+      starredBy: nextStarred ? arrayUnion(userId) : arrayRemove(userId),
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Local starred state still persists immediately
+  }
+  return { success: true, starred: nextStarred };
+}
+
+/**
+ * Clears all messages in a conversation for the current user (hides them locally & in Firestore hiddenBy).
+ */
+export async function clearConversationChat(
+  conversationId: string,
+  userId: string,
+  messageIds: string[]
+): Promise<{ success: boolean; clearedCount: number }> {
+  if (!conversationId || !userId) {
+    return { success: false, clearedCount: 0 };
+  }
+
+  const validIds = Array.from(new Set(messageIds.filter(Boolean)));
+  validIds.forEach((id) => addLocallyHiddenMessageId(userId, id));
+
+  const persistedIds = validIds.filter((id) => !id.startsWith('temp_'));
+  await Promise.allSettled(
+    persistedIds.map((id) =>
+      updateDoc(doc(db, 'conversations', conversationId, 'messages', id), {
+        hiddenBy: arrayUnion(userId),
+        updatedAt: serverTimestamp(),
+      })
+    )
+  );
+
+  return { success: true, clearedCount: validIds.length };
 }
 
 /**

@@ -32,6 +32,7 @@ import {
 } from 'lucide-react';
 import { Avatar } from '@/components/ui/avatar';
 import { AdminBadge, isAdminUserProfile } from '@/components/ui/admin-badge';
+import { ThemedSelect } from '@/components/ui/themed-select';
 import {
   SUPER_ADMIN_EMAIL,
   ADMIN_PORTAL_UNLOCKED_STORAGE_KEY,
@@ -46,6 +47,7 @@ import {
   fetchAllCallsForAdmin,
   adminUpdateUserProfile,
   adminDeleteUserAccount,
+  adminClearUserDataFromDatabases,
   adminEditAnyMessage,
   adminDeleteAnyMessage,
   adminForwardAnyMessage,
@@ -190,6 +192,8 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
   const [editUserDiscoverable, setEditUserDiscoverable] = React.useState(true);
   const [editUserReadReceipts, setEditUserReadReceipts] = React.useState(true);
   const [isSavingUser, setIsSavingUser] = React.useState(false);
+  const [clearingUserDataId, setClearingUserDataId] = React.useState<string | null>(null);
+  const [selectedClearUserId, setSelectedClearUserId] = React.useState<string>('');
 
   React.useEffect(() => {
     if (open && initialTab) {
@@ -511,6 +515,24 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
     }
   };
 
+  const handleClearUserData = async (u: AdminUserRecord) => {
+    setClearingUserDataId(u.id);
+    try {
+      const res = await adminClearUserDataFromDatabases(u.id, u.username);
+      if (res.success) {
+        toast.success(
+          `Cleared @${u.username}'s data from databases (${res.deletedMessages} msgs, ${res.deletedStories} stories, ${res.deletedR2Files} R2 files wiped)`
+        );
+        setUsers((prev) => prev.filter((item) => item.id !== u.id));
+        await loadAllAdminData();
+      } else {
+        toast.error(res.error || 'Failed to clear user data from databases.');
+      }
+    } finally {
+      setClearingUserDataId(null);
+    }
+  };
+
   // Message Actions inside Admin Chat Inspector
   const handleAdminSaveMessageEdit = async (msgId: string) => {
     if (!selectedConvId || !editingMsgText.trim()) return;
@@ -677,7 +699,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
         initial={{ opacity: 0, scale: 0.985, y: 10 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
         transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-        className={`relative flex h-full w-full max-w-[1440px] flex-col overflow-hidden sm:rounded-[2rem] border transition-colors duration-200 will-change-transform ${shellBg}`}
+        className={`relative flex h-full w-full max-w-[90rem] flex-col overflow-hidden sm:rounded-[2rem] border transition-colors duration-200 will-change-transform ${shellBg}`}
         style={{
           backgroundImage: isLight
             ? 'radial-gradient(ellipse at 18% 12%, rgba(255, 122, 47, 0.10), transparent 55%), radial-gradient(ellipse at 85% 88%, rgba(232, 93, 4, 0.08), transparent 55%)'
@@ -779,7 +801,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
               <button
                 type="button"
                 onClick={() => handleToggleAdminMode('dark')}
-                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-bold transition-all cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[0.6875rem] font-bold transition-all cursor-pointer ${
                   !isLight
                     ? 'bg-gradient-to-r from-[#FF7A2F] to-[#E85D04] text-white shadow-xs'
                     : 'text-[#6E5849] hover:text-[#1C120B]'
@@ -792,7 +814,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
               <button
                 type="button"
                 onClick={() => handleToggleAdminMode('light')}
-                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-bold transition-all cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[0.6875rem] font-bold transition-all cursor-pointer ${
                   isLight
                     ? 'bg-gradient-to-r from-[#FF7A2F] to-[#E85D04] text-white shadow-xs'
                     : 'text-[#C8B3A4] hover:text-white'
@@ -836,12 +858,12 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                   />
                   <div className="leading-tight">
                     <div className="flex items-center gap-1.5">
-                      <p className={`text-[11px] font-bold truncate max-w-[115px] ${textPrimary}`}>
+                      <p className={`text-[0.6875rem] font-bold truncate max-w-[7.1875rem] ${textPrimary}`}>
                         {realAdminProfile?.display_name || 'Amal Pradhan'}
                       </p>
                       <AdminBadge size="xs" showVerifiedIcon={false} />
                     </div>
-                    <p className={`text-[9.5px] font-semibold ${textAccent}`}>
+                    <p className={`text-[0.59375rem] font-semibold ${textAccent}`}>
                       {SUPER_ADMIN_EMAIL}
                     </p>
                   </div>
@@ -877,7 +899,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
               <button
                 type="button"
                 onClick={stopImpersonatingUser}
-                className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/20 border border-amber-500/40 px-3 py-1.5 text-[11px] font-bold text-amber-600 dark:text-amber-300 hover:bg-amber-500/30 cursor-pointer"
+                className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/20 border border-amber-500/40 px-3 py-1.5 text-[0.6875rem] font-bold text-amber-600 dark:text-amber-300 hover:bg-amber-500/30 cursor-pointer"
                 title="Stop impersonating user and return to Admin account"
               >
                 <LogOut className="h-3 w-3" />
@@ -905,7 +927,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
               initial={{ opacity: 0, scale: 0.97, y: 10 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-              className={`w-full max-w-[460px] rounded-[2rem] border p-6 sm:p-8 transition-colors will-change-transform ${cardBg}`}
+              className={`w-full max-w-[28.75rem] rounded-[2rem] border p-6 sm:p-8 transition-colors will-change-transform ${cardBg}`}
             >
               {/* Top Luxury Emblem & Admin Badge */}
               <div className="flex flex-col items-center text-center">
@@ -935,7 +957,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
               >
                 <div>
                   <label
-                    className={`mb-1.5 block text-[11px] font-bold uppercase tracking-wider ${textSecondary}`}
+                    className={`mb-1.5 block text-[0.6875rem] font-bold uppercase tracking-wider ${textSecondary}`}
                   >
                     Admin Email
                   </label>
@@ -957,7 +979,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
 
                 <div>
                   <label
-                    className={`mb-1.5 block text-[11px] font-bold uppercase tracking-wider ${textSecondary}`}
+                    className={`mb-1.5 block text-[0.6875rem] font-bold uppercase tracking-wider ${textSecondary}`}
                   >
                     Admin Password
                   </label>
@@ -1016,7 +1038,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
 
               {/* Security Notice (No Hardcoded Email/Password Exposed) */}
               <div
-                className={`mt-5 rounded-2xl border p-3.5 text-[11px] leading-relaxed ${subCardBg}`}
+                className={`mt-5 rounded-2xl border p-3.5 text-[0.6875rem] leading-relaxed ${subCardBg}`}
               >
                 <div className="flex items-center justify-between gap-2 mb-1">
                   <span className={`font-extrabold ${textPrimary}`}>
@@ -1106,7 +1128,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                         <h2 className={`text-base font-bold ${textPrimary}`}>
                           Live Firestore Telemetry
                         </h2>
-                        <p className={`text-[11px] ${textSecondary}`}>
+                        <p className={`text-[0.6875rem] ${textSecondary}`}>
                           Real-time records across users, chats, stories &amp; calls
                         </p>
                       </div>
@@ -1129,14 +1151,14 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                             : 'border-[#5A3721] bg-[#25170E]/95'
                         }`}
                       >
-                        <p className={`text-[10px] font-medium ${textSecondary}`}>
+                        <p className={`text-[0.625rem] font-medium ${textSecondary}`}>
                           Total Live Firestore Records
                         </p>
                         <div className="flex items-center gap-2 mt-0.5">
                           <span className={`font-mono text-sm font-extrabold ${textPrimary}`}>
                             {totalRecords.toLocaleString()}
                           </span>
-                          <span className="rounded-full bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[9.5px] font-bold text-emerald-600 dark:text-emerald-400">
+                          <span className="rounded-full bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[0.59375rem] font-bold text-emerald-600 dark:text-emerald-400">
                             LIVE
                           </span>
                         </div>
@@ -1147,11 +1169,11 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                           key={col.label}
                           className="group flex flex-1 flex-col items-center gap-1.5 h-full justify-end"
                         >
-                          <span className={`font-mono text-[10px] font-bold ${textSecondary}`}>
+                          <span className={`font-mono text-[0.625rem] font-bold ${textSecondary}`}>
                             {col.count}
                           </span>
                           <div
-                            className={`relative flex w-full max-w-[26px] flex-col items-center justify-end h-32 rounded-full p-0.5 overflow-hidden ${
+                            className={`relative flex w-full max-w-[1.625rem] flex-col items-center justify-end h-32 rounded-full p-0.5 overflow-hidden ${
                               isLight ? 'bg-[#F2E8DEC0]' : 'bg-[#24170F]'
                             }`}
                           >
@@ -1167,7 +1189,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                             />
                           </div>
                           <span
-                            className={`text-[10px] font-medium ${
+                            className={`text-[0.625rem] font-medium ${
                               col.active ? `font-bold ${textAccent}` : textSecondary
                             }`}
                           >
@@ -1179,7 +1201,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
 
                     {/* Chart Bottom Legend */}
                     <div
-                      className={`flex items-center gap-5 border-t pt-2.5 text-[11px] ${
+                      className={`flex items-center gap-5 border-t pt-2.5 text-[0.6875rem] ${
                         isLight
                           ? 'border-[#EAE0D5] text-[#6E5849]'
                           : 'border-[#2E1C11] text-[#C7B09E]'
@@ -1225,7 +1247,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                       <button
                         type="button"
                         onClick={() => setActiveTab('users')}
-                        className={`flex w-full items-center justify-between rounded-xl border px-3 py-2 text-left text-[11px] font-semibold transition-all cursor-pointer ${
+                        className={`flex w-full items-center justify-between rounded-xl border px-3 py-2 text-left text-[0.6875rem] font-semibold transition-all cursor-pointer ${
                           isLight
                             ? 'border-[#E5D2C3] bg-white text-[#26170C] hover:border-[#E85D04]'
                             : 'border-[#4A2E1B] bg-[#24160D]/90 text-[#F5E8DD] hover:border-[#FF7A2F] hover:bg-[#2F1D12]'
@@ -1238,7 +1260,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                       <button
                         type="button"
                         onClick={() => setActiveTab('conversations')}
-                        className={`flex w-full items-center justify-between rounded-xl border px-3 py-2 text-left text-[11px] font-semibold transition-all cursor-pointer ${
+                        className={`flex w-full items-center justify-between rounded-xl border px-3 py-2 text-left text-[0.6875rem] font-semibold transition-all cursor-pointer ${
                           isLight
                             ? 'border-[#E5D2C3] bg-white text-[#26170C] hover:border-[#E85D04]'
                             : 'border-[#4A2E1B] bg-[#24160D]/90 text-[#F5E8DD] hover:border-[#FF7A2F] hover:bg-[#2F1D12]'
@@ -1253,7 +1275,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                       <button
                         type="button"
                         onClick={() => setActiveTab('stories_calls')}
-                        className={`flex w-full items-center justify-between rounded-xl border px-3 py-2 text-left text-[11px] font-semibold transition-all cursor-pointer ${
+                        className={`flex w-full items-center justify-between rounded-xl border px-3 py-2 text-left text-[0.6875rem] font-semibold transition-all cursor-pointer ${
                           isLight
                             ? 'border-[#E5D2C3] bg-white text-[#26170C] hover:border-[#E85D04]'
                             : 'border-[#4A2E1B] bg-[#24160D]/90 text-[#F5E8DD] hover:border-[#FF7A2F] hover:bg-[#2F1D12]'
@@ -1294,7 +1316,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                         value={quickCommandInput}
                         onChange={(e) => setQuickCommandInput(e.target.value)}
                         placeholder="Type @username to instant login..."
-                        className={`flex-1 min-w-0 bg-transparent text-[11px] focus:outline-none ${
+                        className={`flex-1 min-w-0 bg-transparent text-[0.6875rem] focus:outline-none ${
                           isLight
                             ? 'text-[#1C120B] placeholder:text-[#967E6B]'
                             : 'text-white placeholder:text-[#8E725E]'
@@ -1318,7 +1340,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                     <div className="flex items-start justify-between">
                       <div>
                         <p className={`text-xs font-bold ${textPrimary}`}>Total Users</p>
-                        <p className={`text-[10.5px] ${textSecondary}`}>
+                        <p className={`text-[0.65625rem] ${textSecondary}`}>
                           {onlineUsersCount} online right now
                         </p>
                       </div>
@@ -1335,8 +1357,8 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                         {users.length}
                       </span>
                     </div>
-                    <div className="flex items-center gap-2 text-[11px]">
-                      <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
+                    <div className="flex items-center gap-2 text-[0.6875rem]">
+                      <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 font-mono text-[0.625rem] font-bold text-emerald-600 dark:text-emerald-400">
                         Active
                       </span>
                       <span className={textSecondary}>Passwordless login ready</span>
@@ -1348,7 +1370,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                     <div className="flex items-start justify-between">
                       <div>
                         <p className={`text-xs font-bold ${textPrimary}`}>Conversations</p>
-                        <p className={`text-[10.5px] ${textSecondary}`}>
+                        <p className={`text-[0.65625rem] ${textSecondary}`}>
                           {directChatsCount} Direct · {groupChatsCount} Groups
                         </p>
                       </div>
@@ -1365,8 +1387,8 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                         {conversations.length}
                       </span>
                     </div>
-                    <div className="flex items-center gap-2 text-[11px]">
-                      <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
+                    <div className="flex items-center gap-2 text-[0.6875rem]">
+                      <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 font-mono text-[0.625rem] font-bold text-emerald-600 dark:text-emerald-400">
                         E2EE
                       </span>
                       <span className={textSecondary}>Full edit/delete override</span>
@@ -1378,7 +1400,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                     <div className="flex items-start justify-between">
                       <div>
                         <p className={`text-xs font-bold ${textPrimary}`}>24h Stories</p>
-                        <p className={`text-[10.5px] ${textSecondary}`}>
+                        <p className={`text-[0.65625rem] ${textSecondary}`}>
                           Ephemeral photos, video &amp; voice
                         </p>
                       </div>
@@ -1395,8 +1417,8 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                         {stories.length}
                       </span>
                     </div>
-                    <div className="flex items-center gap-2 text-[11px]">
-                      <span className="rounded-full bg-[#FF7A2F]/20 px-2 py-0.5 font-mono text-[10px] font-bold text-[#E85D04] dark:text-[#FF9254]">
+                    <div className="flex items-center gap-2 text-[0.6875rem]">
+                      <span className="rounded-full bg-[#FF7A2F]/20 px-2 py-0.5 font-mono text-[0.625rem] font-bold text-[#E85D04] dark:text-[#FF9254]">
                         Live 24h
                       </span>
                       <span className={textSecondary}>Instant story moderation</span>
@@ -1408,7 +1430,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                     <div className="flex items-start justify-between">
                       <div>
                         <p className={`text-xs font-bold ${textPrimary}`}>Encrypted Calls</p>
-                        <p className={`text-[10.5px] ${textSecondary}`}>
+                        <p className={`text-[0.65625rem] ${textSecondary}`}>
                           Audio &amp; HD video call sessions
                         </p>
                       </div>
@@ -1425,8 +1447,8 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                         {calls.length}
                       </span>
                     </div>
-                    <div className="flex items-center gap-2 text-[11px]">
-                      <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
+                    <div className="flex items-center gap-2 text-[0.6875rem]">
+                      <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 font-mono text-[0.625rem] font-bold text-emerald-600 dark:text-emerald-400">
                         WebRTC
                       </span>
                       <span className={textSecondary}>Low-latency P2P relay</span>
@@ -1442,7 +1464,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                   <div className="flex items-start justify-between">
                     <div>
                       <h3 className={`text-base font-bold ${textPrimary}`}>Channel Demand</h3>
-                      <p className={`text-[11px] ${textSecondary}`}>
+                      <p className={`text-[0.6875rem] ${textSecondary}`}>
                         Encrypted workload distribution
                       </p>
                     </div>
@@ -1463,7 +1485,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                         <span className={`font-semibold ${textPrimary}`}>
                           Direct E2EE Chats
                         </span>
-                        <span className={`font-mono text-[11px] font-bold ${textAccent}`}>
+                        <span className={`font-mono text-[0.6875rem] font-bold ${textAccent}`}>
                           {directChatsCount} threads
                         </span>
                       </div>
@@ -1490,7 +1512,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                         <span className={`font-semibold ${textPrimary}`}>
                           Group Workspaces
                         </span>
-                        <span className={`font-mono text-[11px] font-bold ${textAccent}`}>
+                        <span className={`font-mono text-[0.6875rem] font-bold ${textAccent}`}>
                           {groupChatsCount} groups
                         </span>
                       </div>
@@ -1517,7 +1539,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                         <span className={`font-semibold ${textPrimary}`}>
                           Discoverable Profiles
                         </span>
-                        <span className={`font-mono text-[11px] font-bold ${textAccent}`}>
+                        <span className={`font-mono text-[0.6875rem] font-bold ${textAccent}`}>
                           {discoverableCount} / {users.length}
                         </span>
                       </div>
@@ -1546,13 +1568,13 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                     }`}
                   >
                     <div>
-                      <p className={`text-[10.5px] ${textSecondary}`}>Encryption Cipher</p>
+                      <p className={`text-[0.65625rem] ${textSecondary}`}>Encryption Cipher</p>
                       <p className={`font-mono text-sm font-extrabold mt-0.5 ${textPrimary}`}>
                         AES-256-GCM
                       </p>
                     </div>
                     <div>
-                      <p className={`text-[10.5px] ${textSecondary}`}>Admin Bypass</p>
+                      <p className={`text-[0.65625rem] ${textSecondary}`}>Admin Bypass</p>
                       <p className="font-mono text-sm font-extrabold text-emerald-600 dark:text-emerald-400 mt-0.5">
                         100% Unlocked
                       </p>
@@ -1580,7 +1602,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                       <span className={`font-mono text-2xl font-extrabold ${textPrimary}`}>
                         {totalRecords}
                       </span>
-                      <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
+                      <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 font-mono text-[0.625rem] font-bold text-emerald-600 dark:text-emerald-400">
                         Events
                       </span>
                     </div>
@@ -1588,7 +1610,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
 
                   {/* 7x4 Glowing Orange Heatmap Grid */}
                   <div className="my-4">
-                    <div className={`mb-1.5 grid grid-cols-7 gap-1.5 text-center text-[10px] font-bold ${textSecondary}`}>
+                    <div className={`mb-1.5 grid grid-cols-7 gap-1.5 text-center text-[0.625rem] font-bold ${textSecondary}`}>
                       {heatmapDays.map((d, idx) => (
                         <span key={idx}>{d}</span>
                       ))}
@@ -1639,21 +1661,21 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                         <h3 className={`text-base font-bold ${textPrimary}`}>
                           Recent Accounts &amp; 1-Click Login
                         </h3>
-                        <p className={`text-[11px] ${textSecondary}`}>
+                        <p className={`text-[0.6875rem] ${textSecondary}`}>
                           Login to any user&apos;s account immediately without a password
                         </p>
                       </div>
                       <button
                         type="button"
                         onClick={() => setActiveTab('users')}
-                        className={`rounded-full border px-3 py-1 text-[11px] font-semibold cursor-pointer ${pillBtnBg}`}
+                        className={`rounded-full border px-3 py-1 text-[0.6875rem] font-semibold cursor-pointer ${pillBtnBg}`}
                       >
                         See all ({users.length})
                       </button>
                     </div>
 
                     {/* User Rows with 1-Click Login */}
-                    <div className="space-y-2.5 max-h-[210px] overflow-y-auto pr-1">
+                    <div className="space-y-2.5 max-h-[13.125rem] overflow-y-auto pr-1">
                       {users.slice(0, 4).map((u) => {
                         const isCurrentlyImpersonated =
                           impersonatedProfile?.id === u.id;
@@ -1679,7 +1701,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                                     <AdminBadge size="xs" showVerifiedIcon={false} />
                                   )}
                                 </div>
-                                <p className={`truncate text-[10.5px] ${textSecondary}`}>
+                                <p className={`truncate text-[0.65625rem] ${textSecondary}`}>
                                   @{u.username} {u.email ? `· ${u.email}` : ''}
                                 </p>
                               </div>
@@ -1687,7 +1709,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
 
                             <div className="flex items-center gap-1.5 shrink-0">
                               <span
-                                className={`hidden sm:inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                className={`hidden sm:inline-flex items-center rounded-full px-2 py-0.5 text-[0.625rem] font-bold ${
                                   u.liveStatus === 'online'
                                     ? 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-400'
                                     : isLight
@@ -1701,7 +1723,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                               <button
                                 type="button"
                                 onClick={() => handleInstantLoginAsUser(u)}
-                                className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11px] font-bold transition-all cursor-pointer ${
+                                className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-[0.6875rem] font-bold transition-all cursor-pointer ${
                                   isCurrentlyImpersonated
                                     ? 'bg-emerald-500 text-slate-950'
                                     : 'bg-gradient-to-r from-[#FF7A2F] to-[#E85D04] text-white shadow-[0_2px_10px_rgba(232,93,4,0.35)] hover:brightness-110'
@@ -1722,7 +1744,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
 
                   {/* Bottom Infrastructure Pipeline Bar */}
                   <div
-                    className={`mt-4 flex items-center justify-between rounded-2xl border px-4 py-2.5 text-[11px] ${subCardBg}`}
+                    className={`mt-4 flex items-center justify-between rounded-2xl border px-4 py-2.5 text-[0.6875rem] ${subCardBg}`}
                   >
                     <div className="flex items-center gap-2">
                       <span className="h-2.5 w-2.5 rounded-full bg-[#FF7A2F] shadow-[0_0_8px_#FF7A2F]" />
@@ -1733,7 +1755,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                         isLight ? 'border-[#D9C7B8]' : 'border-[#5A3822]'
                       }`}
                     />
-                    <span className="rounded-full bg-[#FF7A2F]/15 px-2.5 py-0.5 font-mono text-[10px] font-bold text-[#E85D04] dark:text-[#FF9357]">
+                    <span className="rounded-full bg-[#FF7A2F]/15 px-2.5 py-0.5 font-mono text-[0.625rem] font-bold text-[#E85D04] dark:text-[#FF9357]">
                       Admin Override Active
                     </span>
                     <div
@@ -1757,7 +1779,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
           {activeTab === 'users' && (
             <div className="space-y-4">
               <div className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border p-4 ${cardBg}`}>
-                <div className="relative flex-1 min-w-[240px]">
+                <div className="relative flex-1 min-w-[15rem]">
                   <Search className={`pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 ${textSecondary}`} />
                   <input
                     type="text"
@@ -1802,7 +1824,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                                   <AdminBadge size="xs" />
                                 )}
                                 {isImpersonated && (
-                                  <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[9.5px] font-bold text-emerald-600 dark:text-emerald-400">
+                                  <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[0.59375rem] font-bold text-emerald-600 dark:text-emerald-400">
                                     Logged In
                                   </span>
                                 )}
@@ -1810,14 +1832,14 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                               <p className={`truncate text-xs font-semibold ${textAccent}`}>
                                 @{u.username}
                               </p>
-                              <p className={`truncate text-[11px] ${textSecondary}`}>
+                              <p className={`truncate text-[0.6875rem] ${textSecondary}`}>
                                 {u.email || `${u.username}@silica.crosx.in`}
                               </p>
                             </div>
                           </div>
 
                           <span
-                            className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
+                            className={`rounded-full px-2.5 py-0.5 text-[0.625rem] font-bold ${
                               u.liveStatus === 'online'
                                 ? 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-400'
                                 : u.liveStatus === 'away'
@@ -1832,12 +1854,12 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                         </div>
 
                         {u.bio && (
-                          <p className={`mt-2.5 line-clamp-2 rounded-xl border px-3 py-1.5 text-[11px] ${subCardBg} ${textSecondary}`}>
+                          <p className={`mt-2.5 line-clamp-2 rounded-xl border px-3 py-1.5 text-[0.6875rem] ${subCardBg} ${textSecondary}`}>
                             {u.bio}
                           </p>
                         )}
 
-                        <div className={`mt-2.5 flex flex-wrap items-center gap-2 text-[10px] font-mono ${textSecondary}`}>
+                        <div className={`mt-2.5 flex flex-wrap items-center gap-2 text-[0.625rem] font-mono ${textSecondary}`}>
                           <span>UID: {u.id.slice(0, 12)}...</span>
                           <span>·</span>
                           <span>
@@ -1893,6 +1915,21 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
+
+                        <button
+                          type="button"
+                          disabled={clearingUserDataId === u.id}
+                          onClick={() => void handleClearUserData(u)}
+                          className="w-full mt-1 inline-flex items-center justify-center gap-1.5 rounded-xl border border-rose-500/35 bg-rose-500/10 px-3 py-1.5 text-[0.6875rem] font-bold text-rose-600 hover:bg-rose-500/20 dark:text-rose-300 disabled:opacity-50 cursor-pointer"
+                          title="Permanently wipe this user's messages, stories, Cloudflare R2 media, friendships & profile from databases"
+                        >
+                          {clearingUserDataId === u.id ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <Trash2 className="h-3 w-3" />
+                          )}
+                          <span>Clear User&apos;s Data From Databases</span>
+                        </button>
                       </div>
                     </div>
                   );
@@ -1905,7 +1942,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
               TAB 3: ALL CHATS & UNIVERSAL MESSAGE CONTROL (EDIT / DELETE / FORWARD / INJECT)
              --------------------------------------------------------- */}
           {activeTab === 'conversations' && (
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 h-[calc(100dvh-230px)] min-h-[520px]">
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 h-[calc(100dvh-230px)] min-h-[32.5rem]">
               {/* Left Pane (4 cols): All Platform Conversations */}
               <div className={`lg:col-span-4 flex flex-col overflow-hidden rounded-[1.5rem] border ${cardBg}`}>
                 <div
@@ -1961,7 +1998,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-1.5">
                             <span
-                              className={`rounded-md px-1.5 py-0.5 font-mono text-[9.5px] font-bold ${
+                              className={`rounded-md px-1.5 py-0.5 font-mono text-[0.59375rem] font-bold ${
                                 isLight
                                   ? 'bg-[#FFF0E5] text-[#D94E04]'
                                   : 'bg-[#2D1C11] text-[#FF8A4C]'
@@ -1973,7 +2010,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                               {title}
                             </h4>
                           </div>
-                          <p className={`mt-1 truncate text-[11px] ${textSecondary}`}>
+                          <p className={`mt-1 truncate text-[0.6875rem] ${textSecondary}`}>
                             {c.lastMessagePreview || 'No messages yet'}
                           </p>
                           <div className="mt-1 flex flex-wrap items-center gap-1.5">
@@ -1985,7 +2022,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                                   e.stopPropagation();
                                   handleInstantLoginAsUser(p);
                                 }}
-                                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[9.5px] font-semibold transition-colors ${
+                                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.59375rem] font-semibold transition-colors ${
                                   isLight
                                     ? 'bg-[#F2E8DE] text-[#4A3728] hover:bg-[#FF7A2F] hover:text-white'
                                     : 'bg-[#29190F] text-[#E8D5C5] hover:bg-[#FF7A2F] hover:text-white'
@@ -2042,7 +2079,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                         <h3 className={`text-sm font-bold ${textPrimary}`}>
                           {getConversationTitle(selectedConversation)}
                         </h3>
-                        <p className={`text-[11px] font-mono ${textSecondary}`}>
+                        <p className={`text-[0.6875rem] font-mono ${textSecondary}`}>
                           ID: {selectedConversation.id} · {convMessages.length} decrypted
                           messages
                         </p>
@@ -2054,7 +2091,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                             key={p.id}
                             type="button"
                             onClick={() => handleInstantLoginAsUser(p)}
-                            className="inline-flex items-center gap-1 rounded-full bg-gradient-to-r from-[#FF7A2F] to-[#E85D04] px-2.5 py-1 text-[10.5px] font-bold text-white shadow-xs hover:brightness-110 cursor-pointer"
+                            className="inline-flex items-center gap-1 rounded-full bg-gradient-to-r from-[#FF7A2F] to-[#E85D04] px-2.5 py-1 text-[0.65625rem] font-bold text-white shadow-xs hover:brightness-110 cursor-pointer"
                             title={`Login immediately as ${p.display_name} (@${p.username})`}
                           >
                             <LogIn className="h-3 w-3" />
@@ -2083,18 +2120,20 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                           </span>
                         </div>
                         <div className="flex items-center gap-2">
-                          <select
+                          <ThemedSelect
                             value={forwardTargetConvId}
-                            onChange={(e) => setForwardTargetConvId(e.target.value)}
-                            className={`rounded-xl border px-2.5 py-1 text-xs focus:outline-none ${inputBg}`}
-                          >
-                            <option value="">Select destination chat...</option>
-                            {conversations.map((c) => (
-                              <option key={c.id} value={c.id}>
-                                {getConversationTitle(c)}
-                              </option>
-                            ))}
-                          </select>
+                            onChange={setForwardTargetConvId}
+                            themeVariant={isLight ? 'admin-light' : 'admin-dark'}
+                            size="sm"
+                            placeholder="Select destination chat..."
+                            searchPlaceholder="Search destination chat..."
+                            className="min-w-[13.5rem]"
+                            options={conversations.map((c) => ({
+                              value: c.id,
+                              label: getConversationTitle(c),
+                              badge: c.isGroup ? 'GROUP' : 'DIRECT',
+                            }))}
+                          />
                           <button
                             type="button"
                             disabled={!forwardTargetConvId}
@@ -2147,20 +2186,20 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                                     <AdminBadge size="xs" />
                                   )}
                                   {senderProfile && (
-                                    <span className={`text-[10.5px] ${textSecondary}`}>
+                                    <span className={`text-[0.65625rem] ${textSecondary}`}>
                                       @{senderProfile.username}
                                     </span>
                                   )}
-                                  <span className={`font-mono text-[10px] ${textSecondary}`}>
+                                  <span className={`font-mono text-[0.625rem] ${textSecondary}`}>
                                     {new Date(m.created_at).toLocaleString()}
                                   </span>
                                   {m.edited_at && (
-                                    <span className="rounded bg-[#FF7A2F]/15 px-1.5 py-0.5 text-[9px] font-semibold text-[#E85D04] dark:text-[#FF9B64]">
+                                    <span className="rounded bg-[#FF7A2F]/15 px-1.5 py-0.5 text-[0.5625rem] font-semibold text-[#E85D04] dark:text-[#FF9B64]">
                                       edited
                                     </span>
                                   )}
                                   {m.deleted_at && (
-                                    <span className="rounded bg-red-500/15 px-1.5 py-0.5 text-[9px] font-semibold text-red-500">
+                                    <span className="rounded bg-red-500/15 px-1.5 py-0.5 text-[0.5625rem] font-semibold text-red-500">
                                       soft-deleted
                                     </span>
                                   )}
@@ -2174,7 +2213,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                                       setEditingMsgId(m.id);
                                       setEditingMsgText(m.content || '');
                                     }}
-                                    className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[10.5px] font-semibold cursor-pointer ${pillBtnBg}`}
+                                    className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[0.65625rem] font-semibold cursor-pointer ${pillBtnBg}`}
                                     title="Edit message content (No time or sender restriction)"
                                   >
                                     <Pencil className="h-3 w-3 text-[#FF7A2F]" />
@@ -2191,7 +2230,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                                         )?.id || selectedConversation.id
                                       );
                                     }}
-                                    className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[10.5px] font-semibold cursor-pointer ${pillBtnBg}`}
+                                    className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[0.65625rem] font-semibold cursor-pointer ${pillBtnBg}`}
                                     title="Forward this message to any conversation"
                                   >
                                     <Forward className="h-3 w-3 text-[#FF7A2F]" />
@@ -2203,7 +2242,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                                     onClick={() =>
                                       void handleAdminDeleteMessage(m.id, 'everyone')
                                     }
-                                    className="inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-[10.5px] font-semibold text-amber-600 dark:text-amber-300 hover:bg-amber-500/20 cursor-pointer"
+                                    className="inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-[0.65625rem] font-semibold text-amber-600 dark:text-amber-300 hover:bg-amber-500/20 cursor-pointer"
                                     title="Delete for Everyone"
                                   >
                                     <Trash2 className="h-3 w-3" />
@@ -2215,7 +2254,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                                     onClick={() =>
                                       void handleAdminDeleteMessage(m.id, 'purge')
                                     }
-                                    className="inline-flex items-center gap-1 rounded-lg border border-red-500/40 bg-red-500/10 px-2 py-1 text-[10.5px] font-semibold text-red-500 hover:bg-red-500/20 cursor-pointer"
+                                    className="inline-flex items-center gap-1 rounded-lg border border-red-500/40 bg-red-500/10 px-2 py-1 text-[0.65625rem] font-semibold text-red-500 hover:bg-red-500/20 cursor-pointer"
                                     title="Hard-purge document permanently from Firestore"
                                   >
                                     <span>Purge</span>
@@ -2272,25 +2311,27 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                           : 'border-[#2D1C11] bg-[#160E09]'
                       }`}
                     >
-                      <select
+                      <ThemedSelect
                         value={injectSenderId}
-                        onChange={(e) => setInjectSenderId(e.target.value)}
-                        className={`h-9 rounded-xl border px-2.5 text-xs font-semibold focus:outline-none ${inputBg}`}
+                        onChange={setInjectSenderId}
+                        themeVariant={isLight ? 'admin-light' : 'admin-dark'}
+                        size="md"
+                        placeholder="Select sender..."
                         title="Choose which participant to send as"
-                      >
-                        {selectedConversation.participantProfiles.map((p) => (
-                          <option key={p.id} value={p.id}>
-                            Send as {p.display_name} (@{p.username})
-                          </option>
-                        ))}
-                      </select>
+                        className="min-w-[13.5rem]"
+                        options={selectedConversation.participantProfiles.map((p) => ({
+                          value: p.id,
+                          label: `Send as ${p.display_name}`,
+                          sublabel: `@${p.username}`,
+                        }))}
+                      />
 
                       <input
                         type="text"
                         value={injectMessageText}
                         onChange={(e) => setInjectMessageText(e.target.value)}
                         placeholder="Send encrypted message into this thread as selected user..."
-                        className={`h-9 flex-1 min-w-[200px] rounded-xl border px-3.5 text-xs focus:outline-none ${inputBg}`}
+                        className={`h-9 flex-1 min-w-[12.5rem] rounded-xl border px-3.5 text-xs focus:outline-none ${inputBg}`}
                       />
 
                       <button
@@ -2353,14 +2394,14 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                               <p className={`truncate text-xs font-bold ${textPrimary}`}>
                                 {st.displayName} (@{st.username})
                               </p>
-                              <span className="rounded bg-[#FF7A2F]/15 px-1.5 py-0.5 font-mono text-[9.5px] uppercase text-[#E85D04] dark:text-[#FF8A4C]">
+                              <span className="rounded bg-[#FF7A2F]/15 px-1.5 py-0.5 font-mono text-[0.59375rem] uppercase text-[#E85D04] dark:text-[#FF8A4C]">
                                 {st.mediaType}
                               </span>
                             </div>
-                            <p className={`mt-0.5 truncate text-[11px] ${textSecondary}`}>
+                            <p className={`mt-0.5 truncate text-[0.6875rem] ${textSecondary}`}>
                               {st.textContent || st.mediaUrl || 'Media story'}
                             </p>
-                            <p className={`mt-0.5 font-mono text-[10px] ${textSecondary}`}>
+                            <p className={`mt-0.5 font-mono text-[0.625rem] ${textSecondary}`}>
                               {st.viewerCount} views · {st.reactionCount} reactions
                             </p>
                           </div>
@@ -2412,14 +2453,14 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                       >
                         <div className="min-w-0">
                           <div className="flex items-center gap-2">
-                            <span className="rounded bg-[#FF7A2F]/15 px-1.5 py-0.5 font-mono text-[9.5px] uppercase text-[#E85D04] dark:text-[#FF8A4C]">
+                            <span className="rounded bg-[#FF7A2F]/15 px-1.5 py-0.5 font-mono text-[0.59375rem] uppercase text-[#E85D04] dark:text-[#FF8A4C]">
                               {c.mode}
                             </span>
                             <p className={`truncate text-xs font-bold ${textPrimary}`}>
                               Caller: {c.callerName}
                             </p>
                             <span
-                              className={`rounded-full px-2 py-0.5 text-[9.5px] font-bold ${
+                              className={`rounded-full px-2 py-0.5 text-[0.59375rem] font-bold ${
                                 c.status === 'ringing' || c.status === 'accepted'
                                   ? 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-400'
                                   : isLight
@@ -2430,7 +2471,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                               {c.status}
                             </span>
                           </div>
-                          <p className={`mt-1 font-mono text-[10px] ${textSecondary}`}>
+                          <p className={`mt-1 font-mono text-[0.625rem] ${textSecondary}`}>
                             Conv: {c.conversationId} ·{' '}
                             {new Date(c.createdAt).toLocaleString()}
                           </p>
@@ -2525,6 +2566,65 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                   <span>Download JSON Ledger</span>
                 </button>
               </div>
+
+              {/* Dedicated Privacy Consultation Card: Clear User's Data From Databases */}
+              <div className={`md:col-span-3 rounded-[1.5rem] border border-rose-500/35 p-5 ${cardBg}`}>
+                <div className="flex flex-wrap items-start justify-between gap-4">
+                  <div className="max-w-2xl">
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-rose-500/15 px-2.5 py-0.5 text-[0.625rem] font-bold uppercase tracking-wider text-rose-500">
+                      We Want Trust, Not Personal Data • 7–30 Day Consultation Guarantee
+                    </span>
+                    <h3 className={`mt-2 text-base font-bold ${textPrimary}`}>
+                      Clear User&apos;s Data From Databases (Firestore &amp; Cloudflare R2 Wipe)
+                    </h3>
+                    <p className={`mt-1 text-xs leading-relaxed ${textSecondary}`}>
+                      When a user emails Support requesting personal data deletion, select their account below after private consultation to permanently wipe their profile, username claim, friendships, presence, 24h stories, chat messages, and Cloudflare R2 media objects.
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <ThemedSelect
+                      value={selectedClearUserId}
+                      onChange={setSelectedClearUserId}
+                      themeVariant={isLight ? 'admin-light' : 'admin-dark'}
+                      size="md"
+                      placeholder="Select user account to wipe..."
+                      searchPlaceholder="Search user by name, @handle, or email..."
+                      className="min-w-[16.5rem]"
+                      options={users.map((u) => ({
+                        value: u.id,
+                        label: `${u.display_name} (@${u.username})`,
+                        sublabel: u.email || undefined,
+                        dotColorClass:
+                          u.liveStatus === 'online'
+                            ? 'bg-emerald-500'
+                            : u.liveStatus === 'away'
+                            ? 'bg-amber-400'
+                            : 'bg-slate-400',
+                      }))}
+                    />
+                    <button
+                      type="button"
+                      disabled={!selectedClearUserId || clearingUserDataId !== null}
+                      onClick={() => {
+                        const target = users.find((u) => u.id === selectedClearUserId);
+                        if (target) {
+                          void handleClearUserData(target);
+                          setSelectedClearUserId('');
+                        }
+                      }}
+                      className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-rose-600 px-4 text-xs font-bold text-white shadow-sm hover:bg-rose-700 disabled:opacity-45 cursor-pointer"
+                    >
+                      {clearingUserDataId ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Trash2 className="h-3.5 w-3.5" />
+                      )}
+                      <span>Clear User&apos;s Data From Databases</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
             </div>
           )}
         </div>
@@ -2611,15 +2711,31 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                       <label className={`mb-1 block font-semibold ${textSecondary}`}>
                         Presence Status
                       </label>
-                      <select
+                      <ThemedSelect
                         value={editUserStatus}
-                        onChange={(e) => setEditUserStatus(e.target.value as UserStatus)}
-                        className={`h-9 w-full rounded-xl border px-2.5 focus:outline-none ${inputBg}`}
-                      >
-                        <option value="online">Online</option>
-                        <option value="away">Away</option>
-                        <option value="offline">Offline</option>
-                      </select>
+                        onChange={(val) => setEditUserStatus(val as UserStatus)}
+                        themeVariant={isLight ? 'admin-light' : 'admin-dark'}
+                        size="md"
+                        searchable={false}
+                        className="w-full"
+                        options={[
+                          {
+                            value: 'online',
+                            label: 'Online',
+                            dotColorClass: 'bg-emerald-500',
+                          },
+                          {
+                            value: 'away',
+                            label: 'Away',
+                            dotColorClass: 'bg-amber-400',
+                          },
+                          {
+                            value: 'offline',
+                            label: 'Offline',
+                            dotColorClass: 'bg-slate-400',
+                          },
+                        ]}
+                      />
                     </div>
 
                     <div className="flex flex-col justify-end gap-2">

@@ -11,22 +11,29 @@
     --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     --font-mono: 'JetBrains Mono', monospace;
 
-    /* Fluid Typography (REM + VW via clamp) */
+    /* 1. REM + VW Fluid Typography via clamp() */
+    --text-fluid-2xs: clamp(0.625rem, 0.59rem + 0.15vw, 0.6875rem);
     --text-fluid-xs: clamp(0.6875rem, 0.65rem + 0.18vw, 0.75rem);
     --text-fluid-sm: clamp(0.78125rem, 0.74rem + 0.22vw, 0.875rem);
     --text-fluid-base: clamp(0.875rem, 0.83rem + 0.25vw, 0.96875rem);
     --text-fluid-lg: clamp(1rem, 0.94rem + 0.35vw, 1.125rem);
     --text-fluid-xl: clamp(1.125rem, 1.02rem + 0.55vw, 1.375rem);
     --text-fluid-2xl: clamp(1.375rem, 1.2rem + 0.9vw, 1.875rem);
+    --text-fluid-display: clamp(2rem, 1.55rem + 2.2vw, 3.5rem);
 
-    /* Fluid Spacing (REM + VW via clamp) */
+    /* 1. REM + VW Fluid Spacing via clamp() */
     --space-fluid-xs: clamp(0.25rem, 0.2rem + 0.25vw, 0.375rem);
     --space-fluid-sm: clamp(0.5rem, 0.42rem + 0.4vw, 0.75rem);
     --space-fluid-md: clamp(0.75rem, 0.62rem + 0.65vw, 1.25rem);
     --space-fluid-lg: clamp(1rem, 0.82rem + 0.9vw, 1.75rem);
+    --space-fluid-xl: clamp(1.5rem, 1.15rem + 1.6vw, 2.75rem);
 
-    /* Thin Border Details (PX strictly for borders/dividers) */
+    /* 2. % & REM Fluid Container Sizing */
+    --container-max-width: min(100%, 90rem);
+
+    /* 4. PX – Borders & Precise Hairline Separators Only */
     --border-hairline: 1px solid rgba(255, 255, 255, 0.07);
+    --border-separator: 0.5px solid rgba(255, 255, 255, 0.1);
     --border-subtle: 1px solid rgba(255, 255, 255, 0.12);
     --bg-app: #ECEEFF;
     --text-primary: #1D1B2B;
@@ -52,6 +59,7 @@
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     text-rendering: optimizeLegibility;
+    width: 100%;
     max-width: 100vw;
     overflow-x: hidden;
   }
@@ -72,6 +80,7 @@
     line-height: 1.5;
     width: 100%;
     max-width: 100vw;
+    min-height: 100svh;
     min-height: 100dvh;
     overflow-x: hidden;
     overflow-y: auto;
@@ -80,7 +89,7 @@
   }
 }
 
-/* Signature Whisper subtle chat lattice backdrop */
+/* Signature Whisper subtle chat lattice backdrop (REM grid) */
 .bg-chat-lattice {
   background-color: #FAF9FF;
   background-image: radial-gradient(rgba(109, 92, 231, 0.07) 1px, transparent 1px);
@@ -149,7 +158,7 @@ html.reading .text-\[\#8D89A3\] {
   color: #6B5B47 !important;
 }
 
-/* Viewport-safe full height containers (100svh / 100dvh) */
+/* 3. VW / VH / SVH / DVH – Viewport-Safe Full-Height Containers */
 .h-viewport-safe {
   height: 100svh;
   height: 100dvh;
@@ -161,7 +170,19 @@ html.reading .text-\[\#8D89A3\] {
   min-height: 100dvh;
 }
 
-/* Fluid Typography & Spacing Utilities */
+/* 2. % – Fluid Container & Layout Utilities */
+.container-fluid {
+  width: 100%;
+  max-width: var(--container-max-width);
+  margin-inline: auto;
+  padding-inline: var(--space-fluid-md);
+}
+
+/* 1. REM + clamp() Fluid Typography & Spacing Utilities */
+.text-fluid-2xs {
+  font-size: var(--text-fluid-2xs);
+}
+
 .text-fluid-xs {
   font-size: var(--text-fluid-xs);
 }
@@ -186,12 +207,20 @@ html.reading .text-\[\#8D89A3\] {
   font-size: var(--text-fluid-2xl);
 }
 
+.text-fluid-display {
+  font-size: var(--text-fluid-display);
+}
+
 .p-fluid-sm {
   padding: var(--space-fluid-sm);
 }
 
 .p-fluid-md {
   padding: var(--space-fluid-md);
+}
+
+.p-fluid-lg {
+  padding: var(--space-fluid-lg);
 }
 
 .px-fluid-md {
@@ -210,12 +239,12 @@ html.reading .text-\[\#8D89A3\] {
 /* Custom subtle scrollbars scaled in REM */
 ::-webkit-scrollbar {
   width: 0.3125rem;
-  height: 0px;
+  height: 0rem;
 }
 
 ::-webkit-scrollbar:horizontal {
   display: none;
-  height: 0px;
+  height: 0rem;
 }
 
 ::-webkit-scrollbar-track {

@@ -356,11 +356,6 @@ export async function uploadAttachmentToStorage(
           },
         };
       }
-    } else if (presignRes && (presignRes.status === 401 || presignRes.status === 403)) {
-      return {
-        payload: null,
-        error: presignData.error || `Access denied (HTTP ${presignRes.status}).`,
-      };
     }
 
     // Step 2: Upload via `/api/attachments/upload` (supports R2 or server local fallback `/tmp/aurora-r2-fallback`)

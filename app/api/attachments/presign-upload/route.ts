@@ -214,9 +214,10 @@ export async function POST(req: NextRequest) {
         },
       }
     );
-  } catch (err: unknown) {
-    const message =
-      err instanceof Error ? err.message : 'Failed to create presigned upload URL.';
-    return NextResponse.json({ error: message }, { status: 500 });
+  } catch {
+    return NextResponse.json(
+      { error: 'Failed to create presigned upload URL.' },
+      { status: 500 }
+    );
   }
 }

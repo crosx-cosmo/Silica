@@ -30,6 +30,10 @@ import {
   formatStoryRelativeTime,
   formatStoryDurationBadge,
 } from '@/lib/services/story-service';
+import {
+  fetchAttachmentBlobUrl,
+  getSignedAttachmentUrl,
+} from '@/lib/services/attachment-service';
 import type { StoryGroup, StoryItem, StoryViewerEntry } from '@/types/chat.types';
 import type { UserProfile } from '@/types/database.types';
 import { toast } from 'sonner';
@@ -328,10 +332,40 @@ export function StoryViewerModal({
     }
   };
 
+  const [fallbackMediaMap, setFallbackMediaMap] = React.useState<Record<string, string>>({});
+  const recoveringStoryIdsRef = React.useRef<Set<string>>(new Set());
+
+  const handleRecoverStoryMedia = React.useCallback(async (story: StoryItem) => {
+    if (!story) return;
+    if (story.inline_data && fallbackMediaMap[story.id] !== story.inline_data) {
+      setFallbackMediaMap((prev) => ({ ...prev, [story.id]: story.inline_data! }));
+      return;
+    }
+    if (!story.storage_path || recoveringStoryIdsRef.current.has(story.id)) return;
+    recoveringStoryIdsRef.current.add(story.id);
+    try {
+      const blobUrl = await fetchAttachmentBlobUrl(story.storage_path, 'story_media');
+      if (blobUrl) {
+        setFallbackMediaMap((prev) => ({ ...prev, [story.id]: blobUrl }));
+        return;
+      }
+      const freshSigned = await getSignedAttachmentUrl(story.storage_path);
+      if (freshSigned) {
+        setFallbackMediaMap((prev) => ({ ...prev, [story.id]: freshSigned }));
+      }
+    } finally {
+      recoveringStoryIdsRef.current.delete(story.id);
+    }
+  }, [fallbackMediaMap]);
+
   if (!isOpen || !activeGroup || !currentStory) return null;
 
   const bgConfig = getStoryBackground(currentStory.background_style);
-  const mediaSrc = currentStory.signed_url || currentStory.inline_data || null;
+  const mediaSrc =
+    fallbackMediaMap[currentStory.id] ||
+    currentStory.inline_data ||
+    currentStory.signed_url ||
+    null;
   const effectiveVideoCapSec = Math.min(
     MAX_VIDEO_STORY_DURATION_SECONDS,
     Math.max(1, videoTotalSec || currentStory.duration_seconds || 30)
@@ -376,12 +410,15 @@ export function StoryViewerModal({
           {currentStory.media_type === 'video' && mediaSrc ? (
             <div className="absolute inset-0 flex items-center justify-center bg-[#090810]">
               <video
-                key={currentStory.id}
+                key={`${currentStory.id}_${mediaSrc}`}
                 ref={videoRef}
                 src={mediaSrc}
                 autoPlay
                 playsInline
                 muted={isMuted}
+                onError={() => {
+                  void handleRecoverStoryMedia(currentStory);
+                }}
                 onLoadedMetadata={(e) => {
                   const vid = e.currentTarget;
                   if (Number.isFinite(vid.duration) && vid.duration > 0) {
@@ -421,6 +458,9 @@ export function StoryViewerModal({
                 src={mediaSrc}
                 alt={currentStory.text_content || `${activeGroup.author_name}'s story`}
                 referrerPolicy="no-referrer"
+                onError={() => {
+                  void handleRecoverStoryMedia(currentStory);
+                }}
                 className={`h-full w-full ${
                   fitContain ? 'object-contain' : 'object-cover'
                 }`}

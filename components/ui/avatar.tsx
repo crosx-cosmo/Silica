@@ -16,11 +16,11 @@ export interface AvatarProps extends React.HTMLAttributes<HTMLDivElement> {
 }
 
 const sizeClasses = {
-  xs: 'h-6 w-6 text-xs',
-  sm: 'h-8 w-8 text-xs',
-  md: 'h-10 w-10 text-sm',
-  lg: 'h-12 w-12 text-base',
-  xl: 'h-16 w-16 text-lg',
+  xs: 'h-6 w-6 min-h-6 min-w-6 aspect-square text-xs',
+  sm: 'h-8 w-8 min-h-8 min-w-8 aspect-square text-xs',
+  md: 'h-10 w-10 min-h-10 min-w-10 aspect-square text-sm',
+  lg: 'h-12 w-12 min-h-12 min-w-12 aspect-square text-base',
+  xl: 'h-16 w-16 min-h-16 min-w-16 aspect-square text-lg',
 };
 
 const sizePixels = {
@@ -32,11 +32,11 @@ const sizePixels = {
 };
 
 const statusSizeClasses = {
-  xs: 'h-2 w-2 ring-1',
-  sm: 'h-2.5 w-2.5 ring-2',
-  md: 'h-3 w-3 ring-2',
-  lg: 'h-3.5 w-3.5 ring-2',
-  xl: 'h-4 w-4 ring-2',
+  xs: 'h-2 w-2 aspect-square ring-1',
+  sm: 'h-2.5 w-2.5 aspect-square ring-2',
+  md: 'h-3 w-3 aspect-square ring-2',
+  lg: 'h-3.5 w-3.5 aspect-square ring-2',
+  xl: 'h-4 w-4 aspect-square ring-2',
 };
 
 const statusColors = {
@@ -97,7 +97,7 @@ export const Avatar = React.memo(function Avatar({
     src && (src.startsWith('data:image/') || src.startsWith('blob:'))
   );
 
-  const innerClassName = `relative flex items-center justify-center overflow-hidden rounded-full ring-2 ring-violet-500/20 font-medium text-white shadow-xs ${sizeClasses[size]} ${
+  const innerClassName = `relative flex h-full w-full aspect-square shrink-0 items-center justify-center overflow-hidden rounded-full ring-2 ring-violet-500/20 font-medium text-white shadow-xs ${sizeClasses[size]} ${
     !src || imageError ? `bg-gradient-to-br ${gradient}` : 'bg-zinc-200 dark:bg-zinc-800'
   }`;
 
@@ -110,7 +110,7 @@ export const Avatar = React.memo(function Avatar({
           alt={alt}
           decoding="async"
           loading="lazy"
-          className="h-full w-full rounded-full object-cover"
+          className="h-full w-full aspect-square rounded-full object-cover object-center"
           referrerPolicy="no-referrer"
           onError={() => setFailedSrc(src)}
         />
@@ -120,7 +120,7 @@ export const Avatar = React.memo(function Avatar({
           alt={alt}
           width={px}
           height={px}
-          className="h-full w-full rounded-full object-cover"
+          className="h-full w-full aspect-square rounded-full object-cover object-center"
           referrerPolicy="no-referrer"
           onError={() => setFailedSrc(src)}
         />
@@ -131,7 +131,7 @@ export const Avatar = React.memo(function Avatar({
 
   return (
     <div
-      className={`relative inline-flex shrink-0 select-none rounded-full ${className}`}
+      className={`relative inline-flex aspect-square shrink-0 items-center justify-center select-none rounded-full ${sizeClasses[size]} ${className}`}
       {...props}
     >
       {layoutId ? (

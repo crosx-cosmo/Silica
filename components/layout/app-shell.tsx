@@ -53,6 +53,7 @@ import {
   ContactBlockStatus,
   StoryGroup,
   StoryItem,
+  ExtendedMessage,
 } from '@/types/chat.types';
 import type { DisappearingTimerSeconds, UserProfile } from '@/types/database.types';
 import { useIsMobile } from '@/hooks/use-mobile';
@@ -68,6 +69,10 @@ import {
   updateConversationDisappearingTimer,
   formatDisappearingTimerLabel,
   updateGroupDetails,
+  updateGroupPrivacySettings,
+  pinConversationMessage,
+  joinGroupViaInviteLink,
+  deleteGroupConversation,
   addGroupMembers,
   removeGroupMember,
   leaveGroupConversation,
@@ -1143,7 +1148,15 @@ export function AppShell() {
       conversationId: string,
       updates: { title?: string; description?: string; avatarUrl?: string }
     ): Promise<boolean> => {
-      const res = await updateGroupDetails(conversationId, updates);
+      const target = conversations.find((c) => c.id === conversationId);
+      const res = await updateGroupDetails(conversationId, updates, {
+        actorId: user?.id,
+        actorName: profile?.display_name || user?.displayName || 'Admin',
+        participants: target?.participants || [],
+        previousTitle: target?.title || undefined,
+        previousDescription: target?.description || undefined,
+        previousAvatarUrl: target?.avatar_url || null,
+      });
       if (!res.success) {
         toast.error(res.error || 'Could not update group details.');
         return false;
@@ -1151,7 +1164,32 @@ export function AppShell() {
       toast.success('Group details updated');
       return true;
     },
-    []
+    [conversations, user?.id, user?.displayName, profile?.display_name]
+  );
+
+  const handleUpdateGroupPrivacy = React.useCallback(
+    async (
+      conversationId: string,
+      settings: { onlyAdminsCanMessage?: boolean; onlyAdminsCanEditInfo?: boolean }
+    ): Promise<boolean> => {
+      if (!user) return false;
+      const target = conversations.find((c) => c.id === conversationId);
+      const res = await updateGroupPrivacySettings({
+        conversationId,
+        actorId: user.id,
+        actorName: profile?.display_name || user.displayName || 'Admin',
+        participants: target?.participants || [],
+        onlyAdminsCanMessage: settings.onlyAdminsCanMessage,
+        onlyAdminsCanEditInfo: settings.onlyAdminsCanEditInfo,
+      });
+      if (!res.success) {
+        toast.error(res.error || 'Could not update group privacy settings.');
+        return false;
+      }
+      toast.success('Group privacy settings updated');
+      return true;
+    },
+    [user, profile?.display_name, conversations]
   );
 
   const handleAddGroupMembers = React.useCallback(
@@ -1161,7 +1199,11 @@ export function AppShell() {
       const res = await addGroupMembers(
         conversationId,
         newMemberIds,
-        target.participants || []
+        target.participants || [],
+        {
+          actorId: user?.id,
+          actorName: profile?.display_name || user?.displayName || 'Admin',
+        }
       );
       if (!res.success) {
         toast.error(res.error || 'Could not add member to group.');
@@ -1170,18 +1212,26 @@ export function AppShell() {
       toast.success('Member added to group');
       return true;
     },
-    [conversations]
+    [conversations, user?.id, user?.displayName, profile?.display_name]
   );
 
   const handleRemoveGroupMember = React.useCallback(
     async (conversationId: string, targetUserId: string): Promise<boolean> => {
       const target = conversations.find((c) => c.id === conversationId);
       if (!target) return false;
+      const removedProfile = (target.participant_profiles || []).find(
+        (p) => p.id === targetUserId
+      );
       const res = await removeGroupMember(
         conversationId,
         targetUserId,
         target.participants || [],
-        target.admin_ids || []
+        target.admin_ids || [],
+        {
+          actorId: user?.id,
+          actorName: profile?.display_name || user?.displayName || 'Admin',
+          removedMemberName: removedProfile?.display_name || 'a member',
+        }
       );
       if (!res.success) {
         toast.error(res.error || 'Could not remove member.');
@@ -1190,7 +1240,7 @@ export function AppShell() {
       toast.success('Member removed from group');
       return true;
     },
-    [conversations]
+    [conversations, user?.id, user?.displayName, profile?.display_name]
   );
 
   const handleLeaveGroup = React.useCallback(
@@ -1202,7 +1252,8 @@ export function AppShell() {
         conversationId,
         user.id,
         target.participants || [],
-        target.admin_ids || []
+        target.admin_ids || [],
+        profile?.display_name || user.displayName || 'Member'
       );
       if (!res.success) {
         toast.error(res.error || 'Could not leave group.');
@@ -1214,8 +1265,115 @@ export function AppShell() {
       toast.success(`Left "${target.title || 'group'}"`);
       return true;
     },
+    [user, profile?.display_name, conversations, selectedConversationId]
+  );
+
+  const handleDeleteGroup = React.useCallback(
+    async (conversationId: string): Promise<boolean> => {
+      if (!user) return false;
+      const target = conversations.find((c) => c.id === conversationId);
+      const res = await deleteGroupConversation(conversationId);
+      if (!res.success) {
+        toast.error(res.error || 'Could not delete group.');
+        return false;
+      }
+      if (selectedConversationId === conversationId) {
+        setSelectedConversationId(null);
+      }
+      setConversationsState((prev) => ({
+        ...prev,
+        items: prev.items.filter((c) => c.id !== conversationId),
+      }));
+      toast.success(`Group "${target?.title || 'Group'}" permanently deleted`);
+      return true;
+    },
     [user, conversations, selectedConversationId]
   );
+
+  const handleJoinGroupByInvite = React.useCallback(
+    async (inviteCodeOrLink: string): Promise<boolean> => {
+      if (!user) return false;
+      let groupId = inviteCodeOrLink.trim();
+      try {
+        if (groupId.includes('joinGroup=')) {
+          const parsedUrl = new URL(
+            groupId.startsWith('http') ? groupId : `https://silica.crosx.in/${groupId}`
+          );
+          groupId = parsedUrl.searchParams.get('joinGroup') || groupId;
+        }
+      } catch {
+        // Fallback to regex extraction if URL constructor fails
+        const match = groupId.match(/joinGroup=([A-Za-z0-9_-]+)/);
+        if (match?.[1]) groupId = match[1];
+      }
+
+      if (!groupId) {
+        toast.error('Invalid group invite link or code.');
+        return false;
+      }
+
+      const res = await joinGroupViaInviteLink({
+        conversationId: groupId,
+        userId: user.id,
+        userName: profile?.display_name || user.displayName || 'Member',
+      });
+      if (!res.success) {
+        toast.error(res.error || 'Could not join group via invite link.');
+        return false;
+      }
+      setActiveTab('chats');
+      setSelectedConversationId(res.conversationId || groupId);
+      toast.success('Joined group via invite link!');
+      return true;
+    },
+    [user, profile?.display_name]
+  );
+
+  const handlePinMessage = React.useCallback(
+    async (conversationId: string, message: ExtendedMessage | null): Promise<void> => {
+      if (!user) return;
+      const target = conversations.find((c) => c.id === conversationId);
+      const preview = message
+        ? message.content?.trim() ||
+          (message.attachments && message.attachments.length > 0
+            ? `📎 ${message.attachments[0].file_name}`
+            : 'Pinned message')
+        : null;
+      const res = await pinConversationMessage({
+        conversationId,
+        actorId: user.id,
+        actorName: profile?.display_name || user.displayName || 'Participant',
+        participants: target?.participants || [],
+        messageId: message ? message.id : null,
+        messagePreview: preview,
+      });
+      if (!res.success) {
+        toast.error(res.error || 'Could not update pinned message.');
+        return;
+      }
+      toast.success(message ? 'Message pinned to top 📌' : 'Message unpinned');
+    },
+    [user, profile?.display_name, conversations]
+  );
+
+  // Automatically process ?joinGroup=<conversationId> invite links once authenticated
+  React.useEffect(() => {
+    if (typeof window === 'undefined' || !user || needsEmailVerification || !isVaultBiometricallyUnlocked) {
+      return;
+    }
+    const params = new URLSearchParams(window.location.search);
+    const joinGroupParam = params.get('joinGroup');
+    if (!joinGroupParam) return;
+
+    params.delete('joinGroup');
+    const cleanSearch = params.toString();
+    const cleanUrl = `${window.location.pathname}${cleanSearch ? `?${cleanSearch}` : ''}${window.location.hash}`;
+    window.history.replaceState(window.history.state, '', cleanUrl);
+
+    queueMicrotask(() => {
+      void handleJoinGroupByInvite(joinGroupParam);
+    });
+  }, [user, needsEmailVerification, isVaultBiometricallyUnlocked, handleJoinGroupByInvite]);
 
   const handleReplyToStory = React.useCallback(
     async (authorId: string, replyText: string) => {
@@ -1527,7 +1685,7 @@ export function AppShell() {
             <button
               type="button"
               onClick={() => setIsAdminPanelOpen(true)}
-              className="inline-flex items-center gap-1 rounded-full border border-[#5A3721] bg-[#2B1A10] px-3 py-1 text-[11px] font-bold text-[#FFE8D9] hover:border-[#FF7A2F] hover:text-white cursor-pointer"
+              className="inline-flex items-center gap-1 rounded-full border border-[#5A3721] bg-[#2B1A10] px-3 py-1 text-[0.6875rem] font-bold text-[#FFE8D9] hover:border-[#FF7A2F] hover:text-white cursor-pointer"
             >
               <Flame className="h-3 w-3 text-[#FF7A2F]" />
               <span>Admin Panel / Switch User</span>
@@ -1535,7 +1693,7 @@ export function AppShell() {
             <button
               type="button"
               onClick={stopImpersonatingUser}
-              className="inline-flex items-center gap-1 rounded-full bg-gradient-to-r from-[#FF7A2F] to-[#E85D04] px-3 py-1 text-[11px] font-bold text-white shadow-xs hover:brightness-110 cursor-pointer"
+              className="inline-flex items-center gap-1 rounded-full bg-gradient-to-r from-[#FF7A2F] to-[#E85D04] px-3 py-1 text-[0.6875rem] font-bold text-white shadow-xs hover:brightness-110 cursor-pointer"
             >
               <LogOut className="h-3 w-3" />
               <span>Exit User Account</span>
@@ -1765,7 +1923,7 @@ export function AppShell() {
 
           {/* Column 2: Dynamic Middle-Left Panel */}
           <section
-            className={`flex h-full w-full flex-col border-r border-[#EEECF7] bg-white dark:border-[#242236] dark:bg-[#151520] md:w-[300px] lg:w-[324px] shrink-0 ${
+            className={`flex h-full w-full flex-col border-r border-[#EEECF7] bg-white dark:border-[#242236] dark:bg-[#151520] md:w-[18.75rem] lg:w-[20.25rem] shrink-0 ${
               isMobile && selectedConversationId ? 'hidden' : 'flex'
             }`}
             aria-label="Conversation panel"
@@ -1845,7 +2003,7 @@ export function AppShell() {
 
             {activeTab === 'settings' && (
               <div className="flex flex-1 flex-col p-4 overflow-y-auto">
-                <h2 className="mb-3 text-[17px] font-bold tracking-tight text-[#1D1B2B] dark:text-white">
+                <h2 className="mb-3 text-[1.0625rem] font-bold tracking-tight text-[#1D1B2B] dark:text-white">
                   Settings
                 </h2>
                 <div
@@ -1874,7 +2032,7 @@ export function AppShell() {
                     <p className="text-xs font-medium text-[#6B5CE7] dark:text-[#C5BAFF] truncate">
                       @{profile?.username || 'user'}
                     </p>
-                    <p className="text-[11px] text-[#8D89A3] truncate mt-0.5">
+                    <p className="text-[0.6875rem] text-[#8D89A3] truncate mt-0.5">
                       {user.email}
                     </p>
                   </div>
@@ -1883,10 +2041,10 @@ export function AppShell() {
                 {/* Luxury Theme Studio Section */}
                 <div className="mb-4 rounded-2xl border border-[#ECEAF7] bg-[#FAF9FF] p-3 dark:border-[#27253B] dark:bg-[#1B1A2A]">
                   <div className="mb-2.5 flex items-center justify-between">
-                    <span className="text-[11px] font-bold uppercase tracking-[0.1em] text-[#4B4470] dark:text-[#CFC9EC]">
+                    <span className="text-[0.6875rem] font-bold uppercase tracking-[0.1em] text-[#4B4470] dark:text-[#CFC9EC]">
                       Luxury Theme Studio
                     </span>
-                    <span className="rounded-full bg-[#EFEAFF] px-2 py-0.5 text-[10px] font-semibold text-[#5E4FD4] dark:bg-[#2A2644] dark:text-[#D9F99D]">
+                    <span className="rounded-full bg-[#EFEAFF] px-2 py-0.5 text-[0.625rem] font-semibold text-[#5E4FD4] dark:bg-[#2A2644] dark:text-[#D9F99D]">
                       3 Modes
                     </span>
                   </div>
@@ -1928,7 +2086,7 @@ export function AppShell() {
                         <p className="font-semibold text-[#1D1B2B] dark:text-white truncate">
                           Read Receipts
                         </p>
-                        <p className="text-[10.5px] text-[#7E7999] dark:text-[#9D98B5] truncate">
+                        <p className="text-[0.65625rem] text-[#7E7999] dark:text-[#9D98B5] truncate">
                           {readReceiptsEnabled
                             ? 'Double-checkmark seen status enabled'
                             : 'Disabled • Only single checkmark shown'}
@@ -1975,7 +2133,7 @@ export function AppShell() {
                     </span>
                     <div className="flex items-center gap-2">
                       <span
-                        className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                        className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[0.625rem] font-semibold ${
                           ownStatus === 'online'
                             ? 'bg-[#FAF5FF] text-[#7E22CE] dark:bg-[#2A1B3D] dark:text-[#E9D5FF]'
                             : 'bg-[#EFEFF5] text-[#6B6780] dark:bg-[#262438] dark:text-[#A4A0BC]'
@@ -2040,11 +2198,11 @@ export function AppShell() {
                   {/* Custom Subtle Notification Chime Selector */}
                   <div className="rounded-2xl border border-[#ECEAF7] bg-[#FAF9FF] p-3 dark:border-[#27253B] dark:bg-[#1B1A2A]">
                     <div className="mb-2 flex items-center justify-between">
-                      <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#4B4470] dark:text-[#CFC9EC]">
+                      <span className="inline-flex items-center gap-1.5 text-[0.6875rem] font-semibold text-[#4B4470] dark:text-[#CFC9EC]">
                         <Music2 className="h-3.5 w-3.5 text-[#7A68F0]" />
                         <span>Notification Chime</span>
                       </span>
-                      <span className="text-[10px] text-[#8E89A6]">Tap to preview</span>
+                      <span className="text-[0.625rem] text-[#8E89A6]">Tap to preview</span>
                     </div>
                     <div className="grid grid-cols-1 gap-1">
                       {NOTIFICATION_SOUNDS.map((chime) => {
@@ -2068,7 +2226,7 @@ export function AppShell() {
                           >
                             <div className="min-w-0 pr-2">
                               <p className="text-xs font-semibold truncate">{chime.label}</p>
-                              <p className="text-[10.5px] text-[#8A85A3] dark:text-[#9893B5] truncate">
+                              <p className="text-[0.65625rem] text-[#8A85A3] dark:text-[#9893B5] truncate">
                                 {chime.description}
                               </p>
                             </div>
@@ -2147,12 +2305,12 @@ export function AppShell() {
                   {/* WebAuthn Biometric Passkey & Vault Security Card */}
                   <div className="mt-3 rounded-2xl border border-[#ECEAF7] bg-[#FAF9FF] p-3 dark:border-[#27253B] dark:bg-[#1B1A2A] space-y-2.5">
                     <div className="flex items-center justify-between">
-                      <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-[0.08em] text-[#4B4470] dark:text-[#CFC9EC]">
+                      <span className="inline-flex items-center gap-1.5 text-[0.6875rem] font-bold uppercase tracking-[0.08em] text-[#4B4470] dark:text-[#CFC9EC]">
                         <Fingerprint className="h-3.5 w-3.5 text-[#7A68F0] dark:text-[#D9F99D]" />
                         <span>Biometric Passkey Vault</span>
                       </span>
                       <span
-                        className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                        className={`rounded-full px-2 py-0.5 text-[0.625rem] font-semibold ${
                           requireBiometricStep
                             ? 'bg-[#EFEAFF] text-[#5E4FD4] dark:bg-[#2A2644] dark:text-[#D9F99D]'
                             : 'bg-[#EFEFF5] text-[#6B6780] dark:bg-[#262438] dark:text-[#A4A0BC]'
@@ -2162,7 +2320,7 @@ export function AppShell() {
                       </span>
                     </div>
 
-                    <p className="text-[11px] leading-relaxed text-[#7E7999] dark:text-[#9D98B5]">
+                    <p className="text-[0.6875rem] leading-relaxed text-[#7E7999] dark:text-[#9D98B5]">
                       Require WebAuthn biometrics (Fingerprint / Face ID) or Google Passkey before opening your encrypted message store.
                     </p>
 
@@ -2171,7 +2329,7 @@ export function AppShell() {
                         {userPasskeys.map((cred) => (
                           <div
                             key={cred.credentialId}
-                            className="flex items-center justify-between rounded-xl border border-[#E5E0FA] bg-white px-2.5 py-1.5 text-[11px] dark:border-[#2D2946] dark:bg-[#151422]"
+                            className="flex items-center justify-between rounded-xl border border-[#E5E0FA] bg-white px-2.5 py-1.5 text-[0.6875rem] dark:border-[#2D2946] dark:bg-[#151422]"
                           >
                             <div className="flex items-center gap-2 min-w-0">
                               <KeyRound className="h-3.5 w-3.5 shrink-0 text-[#6D5CE7] dark:text-[#D9F99D]" />
@@ -2213,7 +2371,7 @@ export function AppShell() {
                             toast.error(res.error);
                           }
                         }}
-                        className="h-8 rounded-xl text-[11px] gap-1.5 cursor-pointer"
+                        className="h-8 rounded-xl text-[0.6875rem] gap-1.5 cursor-pointer"
                       >
                         <Fingerprint className="h-3.5 w-3.5 text-[#7A68F0]" />
                         <span>Enroll Passkey</span>
@@ -2228,7 +2386,7 @@ export function AppShell() {
                           lockBiometricVaultSession(user.id);
                           toast.info('Encrypted message store locked.');
                         }}
-                        className="h-8 rounded-xl text-[11px] gap-1.5 cursor-pointer"
+                        className="h-8 rounded-xl text-[0.6875rem] gap-1.5 cursor-pointer"
                       >
                         <Lock className="h-3.5 w-3.5 text-[#7A68F0]" />
                         <span>Lock Vault Now</span>
@@ -2247,7 +2405,7 @@ export function AppShell() {
                       }}
                       role="button"
                       tabIndex={0}
-                      className="flex w-full items-center justify-between rounded-xl border border-[#ECEAF7] bg-white px-2.5 py-2 text-[11px] font-medium text-[#1D1B2B] hover:border-[#CFC8F4] dark:border-[#2C2944] dark:bg-[#151422] dark:text-white cursor-pointer"
+                      className="flex w-full items-center justify-between rounded-xl border border-[#ECEAF7] bg-white px-2.5 py-2 text-[0.6875rem] font-medium text-[#1D1B2B] hover:border-[#CFC8F4] dark:border-[#2C2944] dark:bg-[#151422] dark:text-white cursor-pointer"
                     >
                       <span>Require Biometric Step on Startup</span>
                       <PremiumSwitch
@@ -2271,7 +2429,7 @@ export function AppShell() {
                         View silica.crosx.in Landing Page
                       </span>
                     </span>
-                    <span className="inline-flex items-center gap-1 rounded-md bg-[#FF6B35]/15 px-2 py-0.5 font-mono text-[10px] font-bold text-[#FF6B35]">
+                    <span className="inline-flex items-center gap-1 rounded-md bg-[#FF6B35]/15 px-2 py-0.5 font-mono text-[0.625rem] font-bold text-[#FF6B35]">
                       Live
                     </span>
                   </Button>
@@ -2287,7 +2445,7 @@ export function AppShell() {
                       <LifeBuoy className="h-4 w-4 text-[#7A68F0] dark:text-[#D9F99D]" />
                       <span className="font-semibold">Contact Support (Email Only)</span>
                     </span>
-                    <span className="inline-flex items-center gap-1 rounded-full bg-[#EFEAFF] px-2 py-0.5 text-[10px] font-bold text-[#5E4FD4] dark:bg-[#2A2644] dark:text-[#D9F99D]">
+                    <span className="inline-flex items-center gap-1 rounded-full bg-[#EFEAFF] px-2 py-0.5 text-[0.625rem] font-bold text-[#5E4FD4] dark:bg-[#2A2644] dark:text-[#D9F99D]">
                       <Mail className="h-3 w-3" />
                       <span>Email</span>
                     </span>
@@ -2340,9 +2498,13 @@ export function AppShell() {
                   }
                   onUpdateDisappearingTimer={handleUpdateDisappearingTimer}
                   onUpdateGroup={handleUpdateGroup}
+                  onUpdateGroupPrivacy={handleUpdateGroupPrivacy}
                   onAddGroupMembers={handleAddGroupMembers}
                   onRemoveGroupMember={handleRemoveGroupMember}
                   onLeaveGroup={handleLeaveGroup}
+                  onDeleteGroup={handleDeleteGroup}
+                  onJoinGroupByInvite={handleJoinGroupByInvite}
+                  onPinMessage={(msg) => handlePinMessage(selectedConversation.id, msg)}
                   onBlockUser={handleBlockUser}
                   onUnblockUser={handleUnblockUser}
                 />
@@ -2359,8 +2521,10 @@ export function AppShell() {
                   <ConversationDetailsPanel
                     conversation={null}
                     currentUserProfile={profile}
+                    isSuperAdmin={Boolean(isAdmin || isImpersonating)}
                     messages={[]}
                     onStartNewChat={() => setIsSearchDialogOpen(true)}
+                    onJoinGroupByInvite={handleJoinGroupByInvite}
                   />
                 </div>
               </div>
@@ -2427,12 +2591,12 @@ export function AppShell() {
                   <div className="relative flex items-center justify-center">
                     <Icon className="h-4 w-4" strokeWidth={isActive ? 2.3 : 1.9} />
                     {item.badge !== undefined && (
-                      <span className="absolute -right-3 -top-1.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[#6D5CE7] px-1 font-mono text-[9.5px] font-bold tabular-nums text-white dark:bg-[#D9F99D] dark:text-[#1A2E05]">
+                      <span className="absolute -right-3 -top-1.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[#6D5CE7] px-1 font-mono text-[0.59375rem] font-bold tabular-nums text-white dark:bg-[#D9F99D] dark:text-[#1A2E05]">
                         {item.badge}
                       </span>
                     )}
                   </div>
-                  <span className="text-[10.5px] leading-none">{item.label}</span>
+                  <span className="text-[0.65625rem] leading-none">{item.label}</span>
                 </button>
               );
             })}

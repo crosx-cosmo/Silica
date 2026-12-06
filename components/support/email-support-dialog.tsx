@@ -215,11 +215,11 @@ function EmailSupportForm({ onClose }: { onClose: () => void }) {
               <span className="text-xs font-extrabold tracking-tight text-slate-900 dark:text-white truncate">
                 {SUPPORT_EMAIL_PRIMARY}
               </span>
-              <span className="font-mono text-[10px] font-semibold text-violet-600 dark:text-violet-300">
+              <span className="font-mono text-[0.625rem] font-semibold text-violet-600 dark:text-violet-300">
                 #{ticketId}
               </span>
             </div>
-            <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 truncate">
+            <p className="mt-0.5 text-[0.6875rem] text-slate-500 dark:text-slate-400 truncate">
               Replies sent to {user?.email || 'your verified email'}
             </p>
           </div>
@@ -230,7 +230,7 @@ function EmailSupportForm({ onClose }: { onClose: () => void }) {
           whileHover={{ scale: 1.04 }}
           whileTap={{ scale: 0.95 }}
           onClick={() => void handleCopyFullSupportEmail()}
-          className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl border border-violet-200 bg-white px-2.5 text-[11px] font-semibold text-violet-700 shadow-2xs hover:bg-violet-50 dark:border-slate-700 dark:bg-slate-800 dark:text-violet-200 cursor-pointer"
+          className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl border border-violet-200 bg-white px-2.5 text-[0.6875rem] font-semibold text-violet-700 shadow-2xs hover:bg-violet-50 dark:border-slate-700 dark:bg-slate-800 dark:text-violet-200 cursor-pointer"
           title="Copy email address & ticket payload"
         >
           {copiedEmail ? (
@@ -249,7 +249,7 @@ function EmailSupportForm({ onClose }: { onClose: () => void }) {
 
       {/* 1. Select Support Topic — Balanced 2-Column Grid of Pill Buttons */}
       <div className="space-y-2">
-        <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+        <label className="block text-[0.6875rem] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
           1. Select Support Topic
         </label>
         <div className="grid grid-cols-2 gap-2">
@@ -293,7 +293,7 @@ function EmailSupportForm({ onClose }: { onClose: () => void }) {
                 key={level}
                 type="button"
                 onClick={() => setPriority(level)}
-                className={`rounded-full px-3 py-1 text-[11px] font-semibold transition-all cursor-pointer ${
+                className={`rounded-full px-3 py-1 text-[0.6875rem] font-semibold transition-all cursor-pointer ${
                   active
                     ? level === 'Urgent'
                       ? 'bg-red-600 text-white shadow-2xs'
@@ -335,7 +335,7 @@ function EmailSupportForm({ onClose }: { onClose: () => void }) {
             >
               Message to Support Engineering Team
             </label>
-            <span className="font-mono text-[11px] font-medium text-slate-400 dark:text-slate-500">
+            <span className="font-mono text-[0.6875rem] font-medium text-slate-400 dark:text-slate-500">
               {message.length}/1500
             </span>
           </div>
@@ -378,7 +378,7 @@ function EmailSupportForm({ onClose }: { onClose: () => void }) {
                 <p className="font-bold">
                   Ticket #{ticketId} Prepared
                 </p>
-                <p className="text-[11px] opacity-90">
+                <p className="text-[0.6875rem] opacity-90">
                   If your mail client did not open automatically, tap <strong>Gmail Web</strong> or <strong>Copy</strong> above to email <span className="font-mono underline">{SUPPORT_EMAIL_PRIMARY}</span>.
                 </p>
               </div>
@@ -429,7 +429,7 @@ function EmailSupportForm({ onClose }: { onClose: () => void }) {
         </div>
       </form>
 
-      <div className="flex items-center gap-1.5 text-[10.5px] text-slate-500 dark:text-slate-400">
+      <div className="flex items-center gap-1.5 text-[0.65625rem] text-slate-500 dark:text-slate-400">
         <AlertCircle className="h-3.5 w-3.5 shrink-0 text-violet-600 dark:text-violet-400" />
         <span>
           Direct human engineering support via {SUPPORT_EMAIL_PRIMARY}.

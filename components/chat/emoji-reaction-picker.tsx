@@ -182,10 +182,10 @@ export function FullEmojiCatalog({
       animate={{ opacity: 1, scale: 1, y: 0 }}
       exit={{ opacity: 0, scale: 0.95, y: 6 }}
       transition={{ duration: 0.14, ease: 'easeOut' }}
-      className={`w-[286px] sm:w-[308px] rounded-2xl border shadow-2xl overflow-hidden ${
+      className={`w-[17.875rem] sm:w-[19.25rem] rounded-2xl border shadow-2xl overflow-hidden ${
         isDarkSurface
           ? 'border-white/12 bg-[#1F1D2E] text-white'
-          : 'border-[#E6E3F4] bg-white text-[#1D1B2B] dark:border-[#2F2C45] dark:bg-[#1D1B2D] dark:text-white'
+          : 'border-[#E6E3F4] bg-white text-[#1D1B2B] dark:border-[#2F2C45] dark:bg-[#1D1B2D] dark:text-white reading:border-[#DECBB0] reading:bg-[#FBF6EC] reading:text-[#3A2814]'
       } ${className}`}
       onClick={(e) => e.stopPropagation()}
     >
@@ -307,7 +307,7 @@ export function FullEmojiCatalog({
         </div>
       )}
 
-      <div className="h-[196px] overflow-y-auto p-2">
+      <div className="h-[12.25rem] overflow-y-auto p-2">
         {filteredEmojis.length > 0 ? (
           <div className="grid grid-cols-8 gap-0.5">
             {filteredEmojis.map((entry, idx) => {
@@ -318,7 +318,7 @@ export function FullEmojiCatalog({
                   type="button"
                   onClick={() => handlePick(entry.emoji)}
                   title={entry.keywords}
-                  className={`flex h-8 w-8 items-center justify-center rounded-lg text-[17px] transition-transform hover:scale-120 active:scale-95 ${
+                  className={`flex h-8 w-8 items-center justify-center rounded-lg text-[1.0625rem] transition-transform hover:scale-120 active:scale-95 ${
                     isReacted
                       ? 'bg-[#D9F99D]/30 ring-1 ring-[#8B78F5]'
                       : isDarkSurface
@@ -334,7 +334,7 @@ export function FullEmojiCatalog({
         ) : (
           <div className="flex h-full flex-col items-center justify-center text-center px-4 text-[#8D89A3]">
             <p className="text-xs font-medium">No matching emojis</p>
-            <p className="mt-1 text-[11px] opacity-80">
+            <p className="mt-1 text-[0.6875rem] opacity-80">
               Try &quot;heart&quot;, &quot;laugh&quot;, &quot;fire&quot;, or paste any emoji from your keyboard
             </p>
           </div>
@@ -418,7 +418,7 @@ export function QuickReactionPicker({
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.92, y: 4 }}
               transition={{ duration: 0.14, ease: 'easeOut' }}
-              className="flex items-center gap-0.5 rounded-2xl border border-[#E6E3F4] bg-white/95 backdrop-blur-md p-1 shadow-xl dark:border-[#2F2C45] dark:bg-[#1D1B2D]/95"
+              className="flex items-center gap-0.5 rounded-2xl border border-[#E6E3F4] bg-white/95 backdrop-blur-md p-1 shadow-xl dark:border-[#2F2C45] dark:bg-[#1D1B2D]/95 reading:border-[#DECBB0] reading:bg-[#FBF6EC]/95"
             >
               {QUICK_REACTION_EMOJIS.map((emoji) => {
                 const isSelected = activeEmojis.includes(emoji);
@@ -430,7 +430,7 @@ export function QuickReactionPicker({
                     whileTap={{ scale: 0.84 }}
                     transition={{ type: 'spring', stiffness: 520, damping: 20 }}
                     onClick={() => handleSelectEmoji(emoji)}
-                    className={`flex h-8 w-8 items-center justify-center rounded-xl text-[16px] transition-colors cursor-pointer ${
+                    className={`flex h-8 w-8 items-center justify-center rounded-xl text-[1rem] transition-colors cursor-pointer ${
                       isSelected
                         ? 'bg-[#F1EEFF] ring-1 ring-[#8B78F5] dark:bg-[#322B5C]'
                         : 'hover:bg-[#F3F0FF] dark:hover:bg-[#2C2845]'
