@@ -1,12 +1,13 @@
 import { auth } from '@/lib/firebase/client';
+import {
+  decryptFileFromR2Download,
+  encryptFileForR2Upload,
+} from '@/lib/crypto/e2ee-service';
 import type { MessageAttachment, NewAttachmentPayload } from '@/types/chat.types';
 
 export const MAX_IMAGE_SIZE = 15 * 1024 * 1024;
 export const MAX_VIDEO_SIZE = 100 * 1024 * 1024;
 export const MAX_FILE_SIZE = 25 * 1024 * 1024;
-
-// Vercel Serverless Function payload ceiling (~4.5 MB)
-const VERCEL_SERVERLESS_BODY_LIMIT = 4.4 * 1024 * 1024;
 
 const DANGEROUS_EXTENSIONS = new Set([
   'exe', 'bat', 'cmd', 'vbs', 'vbe', 'wsf', 'wsh',
@@ -93,6 +94,7 @@ export interface FileValidationResult {
 }
 
 const signedUrlCache = new Map<string, { url: string; expiresAt: number }>();
+const decryptedBlobUrlCache = new Map<string, string>();
 
 async function getAuthHeaders(): Promise<Record<string, string> | null> {
   const user = auth.currentUser;
@@ -126,10 +128,6 @@ function fileToDataUrl(file: Blob): Promise<string> {
   });
 }
 
-/**
- * Streams a binary File directly from the browser to a Cloudflare R2 Presigned PUT URL
- * with real byte-level progress tracking (completely bypassing Vercel's 4.5 MB limit).
- */
 function putFileDirectToPresignedUrl(
   uploadUrl: string,
   file: File,
@@ -232,6 +230,8 @@ export function validateAttachmentFile(file: File): FileValidationResult {
 
 export function getCachedSignedAttachmentUrl(storagePath: string): string | null {
   if (!storagePath) return null;
+  const decryptedBlob = decryptedBlobUrlCache.get(storagePath);
+  if (decryptedBlob) return decryptedBlob;
   const cached = signedUrlCache.get(storagePath);
   if (cached && cached.expiresAt > Date.now() + 30_000) {
     return cached.url;
@@ -240,11 +240,9 @@ export function getCachedSignedAttachmentUrl(storagePath: string): string | null
 }
 
 /**
- * Hybrid Direct-to-R2 + Local Server Fallback + Encrypted Firestore Inline Upload Engine:
- * 1. Compresses large photos client-side (5-15 MB -> ~150-320 KB WebP/JPEG) and generates an instant inline Data URL.
- * 2. Generates an inline Data URL for compact documents, voice notes, audio, and video clips (<= 600 KB) for 0ms Firestore delivery.
- * 3. Attempts presigned direct PUT to Cloudflare R2 if configured.
- * 4. Automatically falls back to `/api/attachments/upload` (which stores to R2 or server `/tmp/aurora-r2-fallback`) and/or client inlineData so attachments succeed 100% of the time with or without R2 credentials.
+ * Encrypts attachments, voice notes, and stories on the client with AES-256-GCM BEFORE uploading to R2.
+ * Returns the encrypted file key and IV inside the NewAttachmentPayload so they are stored inside
+ * the encrypted message metadata.
  */
 export async function uploadAttachmentToStorage(
   conversationId: string,
@@ -274,8 +272,6 @@ export async function uploadAttachmentToStorage(
 
     const normalizedMime = validation.mimeType;
 
-    // Ensure compact files (documents, PDFs, voice notes, audio clips, compact videos/images <= 600 KB)
-    // always have an inline Data URL ready for instant 0ms Firestore sync & fallback
     if (!inlinePreviewDataUrl && file.size <= 600 * 1024 && typeof window !== 'undefined') {
       try {
         const encoded = await fileToDataUrl(file);
@@ -287,10 +283,25 @@ export async function uploadAttachmentToStorage(
       }
     }
 
-    onProgress?.(14);
-    const headerHex = await readFileMagicBytesHex(file, 16);
+    onProgress?.(10);
 
-    // Step 1: Request lightweight S3 PutObject Presigned URL from Next.js API route
+    // Client-side AES-256-GCM encryption BEFORE uploading to R2
+    const encryptedBundle = await encryptFileForR2Upload(file, conversationId);
+    const fileToUpload = encryptedBundle ? encryptedBundle.encryptedFile : file;
+    const isClientEncrypted = Boolean(
+      encryptedBundle && encryptedBundle.encryptedFileKey && encryptedBundle.fileIvB64
+    );
+
+    // Read magic bytes from the original file (for executable verification) and upload file
+    const originalHeaderHex = await readFileMagicBytesHex(file, 16);
+    const uploadHeaderHex =
+      originalHeaderHex.length >= 8
+        ? originalHeaderHex
+        : await readFileMagicBytesHex(fileToUpload, 16);
+
+    onProgress?.(16);
+
+    // Step 1: Request S3 PutObject Presigned URL with signed ContentLength
     let presignRes: Response | null = null;
     let presignData: {
       uploadUrl?: string;
@@ -314,8 +325,8 @@ export async function uploadAttachmentToStorage(
           conversationId,
           fileName: file.name || validation.sanitizedName,
           mimeType: normalizedMime,
-          fileSize: file.size,
-          headerHex,
+          fileSize: fileToUpload.size,
+          headerHex: uploadHeaderHex,
         }),
       });
       presignData = (await presignRes.json().catch(() => ({}))) as typeof presignData;
@@ -327,42 +338,52 @@ export async function uploadAttachmentToStorage(
       onProgress?.(22);
       const directPutOk = await putFileDirectToPresignedUrl(
         presignData.uploadUrl,
-        file,
+        fileToUpload,
         presignData.mimeType || normalizedMime,
         onProgress
       );
 
       if (directPutOk) {
-        if (presignData.signedUrl) {
+        if (typeof window !== 'undefined') {
+          const localBlobUrl = URL.createObjectURL(file);
+          decryptedBlobUrlCache.set(presignData.storagePath, localBlobUrl);
+          signedUrlCache.set(presignData.storagePath, {
+            url: localBlobUrl,
+            expiresAt: Date.now() + 2 * 3600 * 1000,
+          });
+        } else if (presignData.signedUrl) {
           const ttlMs = (presignData.expiresIn || 900) * 1000;
           signedUrlCache.set(presignData.storagePath, {
             url: presignData.signedUrl,
             expiresAt: Date.now() + ttlMs,
           });
-        } else if (inlinePreviewDataUrl) {
-          signedUrlCache.set(presignData.storagePath, {
-            url: inlinePreviewDataUrl,
-            expiresAt: Date.now() + 24 * 3600 * 1000,
-          });
         }
+
         onProgress?.(100);
         return {
           payload: {
             storagePath: presignData.storagePath,
             fileName: presignData.fileName || file.name || validation.sanitizedName,
-            mimeType: presignData.mimeType || normalizedMime,
-            fileSize: presignData.fileSize || file.size,
+            mimeType: normalizedMime,
+            fileSize: file.size,
             ...(inlinePreviewDataUrl ? { inlineData: inlinePreviewDataUrl } : {}),
+            ...(isClientEncrypted && encryptedBundle
+              ? {
+                  encryptedFileKey: encryptedBundle.encryptedFileKey,
+                  fileIv: encryptedBundle.fileIvB64,
+                  isEncrypted: true,
+                }
+              : {}),
           },
         };
       }
     }
 
-    // Step 2: Upload via `/api/attachments/upload` (supports R2 or server local fallback `/tmp/aurora-r2-fallback`)
+    // Step 2: Upload encrypted file via `/api/attachments/upload` to R2
     onProgress?.(40);
     const formData = new FormData();
     formData.append('conversationId', conversationId);
-    formData.append('file', file);
+    formData.append('file', fileToUpload);
     onProgress?.(68);
 
     try {
@@ -382,22 +403,18 @@ export async function uploadAttachmentToStorage(
       };
 
       if (response.ok && data.storagePath) {
-        if (data.signedUrl) {
+        if (typeof window !== 'undefined') {
+          const localBlobUrl = URL.createObjectURL(file);
+          decryptedBlobUrlCache.set(data.storagePath, localBlobUrl);
+          signedUrlCache.set(data.storagePath, {
+            url: localBlobUrl,
+            expiresAt: Date.now() + 2 * 3600 * 1000,
+          });
+        } else if (data.signedUrl) {
           const ttlMs = (data.expiresIn || 900) * 1000;
           signedUrlCache.set(data.storagePath, {
             url: data.signedUrl,
             expiresAt: Date.now() + ttlMs,
-          });
-        } else if (inlinePreviewDataUrl) {
-          signedUrlCache.set(data.storagePath, {
-            url: inlinePreviewDataUrl,
-            expiresAt: Date.now() + 24 * 3600 * 1000,
-          });
-        } else if (typeof window !== 'undefined') {
-          // Cache a local blob URL for the sender's current session so large videos/files play in 0ms
-          signedUrlCache.set(data.storagePath, {
-            url: URL.createObjectURL(file),
-            expiresAt: Date.now() + 2 * 3600 * 1000,
           });
         }
 
@@ -406,14 +423,20 @@ export async function uploadAttachmentToStorage(
           payload: {
             storagePath: data.storagePath,
             fileName: data.fileName || file.name || validation.sanitizedName,
-            mimeType: data.mimeType || normalizedMime,
-            fileSize: data.fileSize || file.size,
+            mimeType: normalizedMime,
+            fileSize: file.size,
             ...(inlinePreviewDataUrl ? { inlineData: inlinePreviewDataUrl } : {}),
+            ...(isClientEncrypted && encryptedBundle
+              ? {
+                  encryptedFileKey: encryptedBundle.encryptedFileKey,
+                  fileIv: encryptedBundle.fileIvB64,
+                  isEncrypted: true,
+                }
+              : {}),
           },
         };
       }
 
-      // If server upload failed (e.g. body limit or offline) but we have an inline Data URL, succeed via Firestore inline fallback
       if (!inlinePreviewDataUrl) {
         return {
           payload: null,
@@ -426,7 +449,7 @@ export async function uploadAttachmentToStorage(
       }
     }
 
-    // Step 3: Pure Client-Side Encrypted Firestore Inline Fallback when server upload is unavailable
+    // Step 3: Client-side encrypted inline fallback for compact files when R2 is not configured in preview
     if (inlinePreviewDataUrl && auth.currentUser) {
       const cleanConvId = conversationId.trim().replace(/[^a-zA-Z0-9_-]/g, '');
       const uniqueSuffix = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -447,13 +470,20 @@ export async function uploadAttachmentToStorage(
           mimeType: normalizedMime,
           fileSize: file.size,
           inlineData: inlinePreviewDataUrl,
+          ...(isClientEncrypted && encryptedBundle
+            ? {
+                encryptedFileKey: encryptedBundle.encryptedFileKey,
+                fileIv: encryptedBundle.fileIvB64,
+                isEncrypted: true,
+              }
+            : {}),
         },
       };
     }
 
     return {
       payload: null,
-      error: 'Unable to upload attachment. Please try a smaller file.',
+      error: 'Unable to upload attachment. Please verify Cloudflare R2 configuration.',
     };
   } catch (err: unknown) {
     return {
@@ -478,13 +508,21 @@ export async function cleanupOrphanedStorageFile(storagePath: string): Promise<v
   }
 }
 
+function inferScopeIdFromStoragePath(storagePath: string): string {
+  const segments = storagePath.trim().split('/');
+  if (segments[0] === 'conversations' && segments.length >= 2) {
+    return segments[1];
+  }
+  return segments[0] || '';
+}
+
 export async function resolveAttachmentsSignedUrls(
-  attachments: MessageAttachment[]
+  attachments: MessageAttachment[],
+  conversationId?: string
 ): Promise<MessageAttachment[]> {
   if (!attachments || attachments.length === 0) return [];
   const now = Date.now();
 
-  // Seed signedUrlCache with any existing inline data: or blob: URLs on the attachments
   attachments.forEach((att) => {
     if (
       att.storage_path &&
@@ -501,6 +539,7 @@ export async function resolveAttachmentsSignedUrls(
   const pathsToSign = attachments
     .map((a) => a.storage_path)
     .filter((p) => {
+      if (decryptedBlobUrlCache.has(p)) return false;
       const cached = signedUrlCache.get(p);
       return Boolean(p) && (!cached || cached.expiresAt <= now + 60_000);
     });
@@ -530,36 +569,127 @@ export async function resolveAttachmentsSignedUrls(
     }
   }
 
-  return attachments.map((att) => ({
-    ...att,
-    signedUrl: signedUrlCache.get(att.storage_path)?.url || att.signedUrl || null,
-  }));
+  // Decrypt any AES-256-GCM encrypted R2 attachments client-side into local Blob URLs
+  const resolved = await Promise.all(
+    attachments.map(async (att) => {
+      if (decryptedBlobUrlCache.has(att.storage_path)) {
+        return {
+          ...att,
+          signedUrl: decryptedBlobUrlCache.get(att.storage_path) || att.signedUrl || null,
+        };
+      }
+
+      const candidateUrl =
+        signedUrlCache.get(att.storage_path)?.url || att.signedUrl || null;
+
+      if (
+        att.is_encrypted &&
+        att.encrypted_file_key &&
+        att.file_iv &&
+        candidateUrl &&
+        !candidateUrl.startsWith('data:') &&
+        !candidateUrl.startsWith('blob:') &&
+        typeof window !== 'undefined'
+      ) {
+        try {
+          const res = await fetch(candidateUrl);
+          if (res.ok) {
+            const encryptedBuf = await res.arrayBuffer();
+            const scopeId =
+              conversationId || inferScopeIdFromStoragePath(att.storage_path);
+            const decryptedBlob = await decryptFileFromR2Download(
+              encryptedBuf,
+              att.encrypted_file_key,
+              att.file_iv,
+              scopeId,
+              att.mime_type
+            );
+            if (decryptedBlob) {
+              const blobUrl = URL.createObjectURL(decryptedBlob);
+              decryptedBlobUrlCache.set(att.storage_path, blobUrl);
+              signedUrlCache.set(att.storage_path, {
+                url: blobUrl,
+                expiresAt: now + 2 * 3600 * 1000,
+              });
+              return {
+                ...att,
+                signedUrl: blobUrl,
+              };
+            }
+          }
+        } catch {
+          // Fall back to candidateUrl
+        }
+      }
+
+      return {
+        ...att,
+        signedUrl: candidateUrl,
+      };
+    })
+  );
+
+  return resolved;
 }
 
-export async function getSignedAttachmentUrl(storagePath: string): Promise<string | null> {
+export async function getSignedAttachmentUrl(
+  storagePath: string,
+  encryptionMeta?: {
+    encryptedFileKey?: string | null;
+    fileIv?: string | null;
+    isEncrypted?: boolean;
+    mimeType?: string;
+    scopeId?: string;
+  }
+): Promise<string | null> {
   if (!storagePath) return null;
-  const cached = signedUrlCache.get(storagePath);
-  if (cached && cached.expiresAt > Date.now() + 60_000) return cached.url;
+  const existingDecrypted = decryptedBlobUrlCache.get(storagePath);
+  if (existingDecrypted) return existingDecrypted;
 
-  const resolved = await resolveAttachmentsSignedUrls([
-    {
-      id: 'single',
-      message_id: '',
-      storage_path: storagePath,
-      file_name: '',
-      mime_type: '',
-      file_size: 1,
-      created_at: '',
-    },
-  ]);
+  const cached = signedUrlCache.get(storagePath);
+  if (
+    cached &&
+    cached.expiresAt > Date.now() + 60_000 &&
+    !encryptionMeta?.isEncrypted
+  ) {
+    return cached.url;
+  }
+
+  const resolved = await resolveAttachmentsSignedUrls(
+    [
+      {
+        id: 'single',
+        message_id: '',
+        storage_path: storagePath,
+        file_name: '',
+        mime_type: encryptionMeta?.mimeType || 'application/octet-stream',
+        file_size: 1,
+        created_at: '',
+        encrypted_file_key: encryptionMeta?.encryptedFileKey || null,
+        file_iv: encryptionMeta?.fileIv || null,
+        is_encrypted: Boolean(encryptionMeta?.isEncrypted),
+      },
+    ],
+    encryptionMeta?.scopeId
+  );
   return resolved[0]?.signedUrl || null;
 }
 
 export async function fetchAttachmentBlobUrl(
   storagePath: string,
-  fileName: string = 'image'
+  fileName: string = 'image',
+  encryptionMeta?: {
+    encryptedFileKey?: string | null;
+    fileIv?: string | null;
+    isEncrypted?: boolean;
+    mimeType?: string;
+    scopeId?: string;
+  }
 ): Promise<string | null> {
   if (!storagePath) return null;
+  if (decryptedBlobUrlCache.has(storagePath)) {
+    return decryptedBlobUrlCache.get(storagePath) || null;
+  }
   const cached = signedUrlCache.get(storagePath);
   if (cached && (cached.url.startsWith('data:') || cached.url.startsWith('blob:'))) {
     return cached.url;
@@ -573,6 +703,33 @@ export async function fetchAttachmentBlobUrl(
       headers,
     });
     if (!response.ok) return null;
+
+    if (
+      encryptionMeta?.isEncrypted &&
+      encryptionMeta.encryptedFileKey &&
+      encryptionMeta.fileIv
+    ) {
+      const encBuf = await response.arrayBuffer();
+      const scopeId =
+        encryptionMeta.scopeId || inferScopeIdFromStoragePath(storagePath);
+      const decryptedBlob = await decryptFileFromR2Download(
+        encBuf,
+        encryptionMeta.encryptedFileKey,
+        encryptionMeta.fileIv,
+        scopeId,
+        encryptionMeta.mimeType || 'application/octet-stream'
+      );
+      if (decryptedBlob) {
+        const blobUrl = URL.createObjectURL(decryptedBlob);
+        decryptedBlobUrlCache.set(storagePath, blobUrl);
+        signedUrlCache.set(storagePath, {
+          url: blobUrl,
+          expiresAt: Date.now() + 2 * 3600 * 1000,
+        });
+        return blobUrl;
+      }
+    }
+
     const blobUrl = URL.createObjectURL(await response.blob());
     signedUrlCache.set(storagePath, {
       url: blobUrl,
@@ -587,12 +744,20 @@ export async function fetchAttachmentBlobUrl(
 export async function downloadAttachmentFile(
   storagePath: string,
   fileName: string,
-  directDataOrSignedUrl?: string | null
+  directDataOrSignedUrl?: string | null,
+  encryptionMeta?: {
+    encryptedFileKey?: string | null;
+    fileIv?: string | null;
+    isEncrypted?: boolean;
+    mimeType?: string;
+    scopeId?: string;
+  }
 ): Promise<{ success: boolean; error?: string }> {
   const candidateUrl =
+    decryptedBlobUrlCache.get(storagePath) ||
     directDataOrSignedUrl ||
     signedUrlCache.get(storagePath)?.url ||
-    (await getSignedAttachmentUrl(storagePath));
+    (await getSignedAttachmentUrl(storagePath, encryptionMeta));
 
   if (candidateUrl) {
     if (candidateUrl.startsWith('data:') || candidateUrl.startsWith('blob:')) {
@@ -609,7 +774,6 @@ export async function downloadAttachmentFile(
         setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
         return { success: true };
       } catch {
-        // Fallback to direct anchor href if fetch on data URL fails
         const link = document.createElement('a');
         link.href = candidateUrl;
         link.download = fileName || 'download';
@@ -623,7 +787,27 @@ export async function downloadAttachmentFile(
     try {
       const directRes = await fetch(candidateUrl);
       if (directRes.ok) {
-        const blobUrl = URL.createObjectURL(await directRes.blob());
+        let blobToDownload: Blob | null = null;
+        if (
+          encryptionMeta?.isEncrypted &&
+          encryptionMeta.encryptedFileKey &&
+          encryptionMeta.fileIv
+        ) {
+          const encBuf = await directRes.arrayBuffer();
+          const scopeId =
+            encryptionMeta.scopeId || inferScopeIdFromStoragePath(storagePath);
+          blobToDownload = await decryptFileFromR2Download(
+            encBuf,
+            encryptionMeta.encryptedFileKey,
+            encryptionMeta.fileIv,
+            scopeId,
+            encryptionMeta.mimeType || 'application/octet-stream'
+          );
+        }
+        if (!blobToDownload) {
+          blobToDownload = await directRes.blob();
+        }
+        const blobUrl = URL.createObjectURL(blobToDownload);
         const link = document.createElement('a');
         link.href = blobUrl;
         link.download = fileName || 'download';
@@ -634,7 +818,7 @@ export async function downloadAttachmentFile(
         return { success: true };
       }
     } catch {
-      // Fall through to server proxy route if CORS prevents fetch() on signed GET URL
+      // Fall through to server proxy route
     }
   }
 
@@ -650,7 +834,27 @@ export async function downloadAttachmentFile(
       const data = await response.json().catch(() => ({}));
       return { success: false, error: data?.error || `Download failed (HTTP ${response.status}).` };
     }
-    const blobUrl = URL.createObjectURL(await response.blob());
+    let blobToDownload: Blob | null = null;
+    if (
+      encryptionMeta?.isEncrypted &&
+      encryptionMeta.encryptedFileKey &&
+      encryptionMeta.fileIv
+    ) {
+      const encBuf = await response.arrayBuffer();
+      const scopeId =
+        encryptionMeta.scopeId || inferScopeIdFromStoragePath(storagePath);
+      blobToDownload = await decryptFileFromR2Download(
+        encBuf,
+        encryptionMeta.encryptedFileKey,
+        encryptionMeta.fileIv,
+        scopeId,
+        encryptionMeta.mimeType || 'application/octet-stream'
+      );
+    }
+    if (!blobToDownload) {
+      blobToDownload = await response.blob();
+    }
+    const blobUrl = URL.createObjectURL(blobToDownload);
     const link = document.createElement('a');
     link.href = blobUrl;
     link.download = fileName || 'download';

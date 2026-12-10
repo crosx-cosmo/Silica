@@ -585,6 +585,10 @@ export function subscribeActiveStories(
             background_style: (data.backgroundStyle || 'lavender-dream') as StoryBackgroundStyle,
             storage_path: storagePath,
             inline_data: typeof data.inlineData === 'string' ? data.inlineData : null,
+            encrypted_file_key:
+              typeof data.encryptedFileKey === 'string' ? data.encryptedFileKey : null,
+            file_iv: typeof data.fileIv === 'string' ? data.fileIv : null,
+            is_encrypted: Boolean(data.isEncrypted && data.encryptedFileKey && data.fileIv),
             duration_seconds: durationSeconds,
             signed_url: null as string | null,
             created_at: createdAtIso,
@@ -671,6 +675,9 @@ export function subscribeActiveStories(
         background_style: item.background_style,
         storage_path: item.storage_path,
         inline_data: item.inline_data,
+        encrypted_file_key: item.encrypted_file_key,
+        file_iv: item.file_iv,
+        is_encrypted: item.is_encrypted,
         duration_seconds: item.duration_seconds,
         view_count: undefined,
         signed_url:
@@ -704,7 +711,13 @@ export function subscribeActiveStories(
             (item.media_type === 'image' || item.media_type === 'video') &&
             item.storage_path
           ) {
-            signedUrl = await getSignedAttachmentUrl(item.storage_path);
+            signedUrl = await getSignedAttachmentUrl(item.storage_path, {
+              encryptedFileKey: item.encrypted_file_key,
+              fileIv: item.file_iv,
+              isEncrypted: item.is_encrypted,
+              mimeType: item.media_type === 'video' ? 'video/mp4' : 'image/jpeg',
+              scopeId: `story_${item.author_id}`,
+            });
             if (signedUrl) anyHydratedChange = true;
           }
 

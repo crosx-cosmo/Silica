@@ -42,6 +42,7 @@ import {
   encryptTextForConversation,
   getCachedDecryptedText,
   isE2eePayload,
+  isE2eeV2Payload,
 } from '@/lib/crypto/e2ee-service';
 import { parseEphemeralStoryReactionContent } from '@/lib/services/story-service';
 
@@ -130,6 +131,14 @@ export function mapFirestoreMessageDoc(
         ? att.inlineData
         : null;
     const storagePath = String(att.storagePath || '');
+    const encryptedFileKey =
+      typeof att.encryptedFileKey === 'string' && att.encryptedFileKey
+        ? att.encryptedFileKey
+        : null;
+    const fileIv =
+      typeof att.fileIv === 'string' && att.fileIv ? att.fileIv : null;
+    const attIsEncrypted = Boolean(att.isEncrypted && encryptedFileKey && fileIv);
+
     return {
       id: String(att.id || `${id}_att_${idx}`),
       message_id: id,
@@ -139,6 +148,9 @@ export function mapFirestoreMessageDoc(
       file_size: Number(att.fileSize || 0),
       created_at: createdAt,
       signedUrl: inlineData || getCachedSignedAttachmentUrl(storagePath) || null,
+      encrypted_file_key: encryptedFileKey,
+      file_iv: fileIv,
+      is_encrypted: attIsEncrypted,
     };
   });
 
@@ -147,6 +159,11 @@ export function mapFirestoreMessageDoc(
     ? getCachedDecryptedText(rawContent, conversationId)
     : null;
   const contentIsEncrypted = Boolean(rawContent && isE2eePayload(rawContent));
+  const attachmentsAreEncrypted =
+    mappedAttachments.length > 0 &&
+    mappedAttachments.every((a) => Boolean(a.is_encrypted && a.encrypted_file_key && a.file_iv));
+  const messageActuallyEncrypted =
+    contentIsEncrypted || (!rawContent && attachmentsAreEncrypted);
 
   const replyId = String(data.replyToMessageId || '');
   const rawReplyExcerpt = String(data.replyExcerpt || '') || null;
@@ -202,8 +219,8 @@ export function mapFirestoreMessageDoc(
     reactions: reactionsMap.get(id) || [],
     sender_profile: getCachedUserProfile(senderId),
     status: 'sent',
-    is_encrypted: contentIsEncrypted || mappedAttachments.length > 0,
-    e2ee_verified: cachedContent ? cachedContent.verified : contentIsEncrypted,
+    is_encrypted: messageActuallyEncrypted,
+    e2ee_verified: cachedContent ? cachedContent.verified : messageActuallyEncrypted,
   };
 }
 
@@ -327,6 +344,9 @@ export async function sendMessage(
       fileSize: number;
       type: 'image' | 'video' | 'voice' | 'file';
       inlineData?: string;
+      encryptedFileKey?: string;
+      fileIv?: string;
+      isEncrypted?: boolean;
     } = {
       id: `att_${Date.now()}_${index}`,
       storagePath: att.storagePath,
@@ -335,6 +355,12 @@ export async function sendMessage(
       fileSize: Math.max(1, Math.min(Math.round(att.fileSize), 104857600)),
       type: attType,
     };
+
+    if (att.encryptedFileKey && att.fileIv && att.isEncrypted) {
+      baseAtt.encryptedFileKey = att.encryptedFileKey.slice(0, 512);
+      baseAtt.fileIv = att.fileIv.slice(0, 128);
+      baseAtt.isEncrypted = true;
+    }
 
     if (
       att.inlineData &&
@@ -353,12 +379,25 @@ export async function sendMessage(
   const newMsgRef = doc(msgColRef);
 
   try {
-    // Encrypt outgoing message content and quoted reply excerpt via SubtleCrypto AES-256-GCM
+    // Encrypt outgoing message content and quoted reply excerpt via SubtleCrypto AES-256-GCM (v2)
     const shouldEncrypt = resolvedType !== 'system';
     const persistedContent =
       shouldEncrypt && trimmed
         ? await encryptTextForConversation(trimmed, conversationId)
         : trimmed;
+
+    const wasContentActuallyEncrypted = Boolean(
+      persistedContent && isE2eeV2Payload(persistedContent)
+    );
+    const wereAttachmentsActuallyEncrypted =
+      normalizedAttachments.length > 0 &&
+      normalizedAttachments.every((a) => Boolean(a.isEncrypted && a.encryptedFileKey && a.fileIv));
+
+    const isActuallyEncrypted = Boolean(
+      shouldEncrypt &&
+        (trimmed ? wasContentActuallyEncrypted : wereAttachmentsActuallyEncrypted) &&
+        (normalizedAttachments.length > 0 ? wereAttachmentsActuallyEncrypted : true)
+    );
 
     const persistedReplyExcerpt =
       replyToMessageId && replyExcerpt
@@ -387,6 +426,7 @@ export async function sendMessage(
       replySenderName: replyToMessageId ? replySenderName.slice(0, 80) : '',
       replyExcerpt: persistedReplyExcerpt,
       attachments: normalizedAttachments,
+      isEncrypted: isActuallyEncrypted,
       isEdited: false,
       editedAt: null,
       isDeleted: false,
@@ -439,10 +479,16 @@ export async function sendMessage(
       file_size: a.fileSize,
       created_at: nowIso,
       signedUrl: a.inlineData || getCachedSignedAttachmentUrl(a.storagePath) || null,
+      encrypted_file_key: a.encryptedFileKey || null,
+      file_iv: a.fileIv || null,
+      is_encrypted: Boolean(a.isEncrypted),
     }));
 
     if (hydratedAttachments.some((a) => !a.signedUrl && Boolean(a.storage_path))) {
-      hydratedAttachments = await resolveAttachmentsSignedUrls(hydratedAttachments);
+      hydratedAttachments = await resolveAttachmentsSignedUrls(
+        hydratedAttachments,
+        conversationId
+      );
     }
 
     return {
@@ -476,8 +522,8 @@ export async function sendMessage(
         reactions: [],
         sender_profile: getCachedUserProfile(senderId),
         status: 'sent',
-        is_encrypted: shouldEncrypt,
-        e2ee_verified: shouldEncrypt,
+        is_encrypted: isActuallyEncrypted,
+        e2ee_verified: isActuallyEncrypted,
       },
     };
   } catch (err: unknown) {

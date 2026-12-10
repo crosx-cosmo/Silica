@@ -59,8 +59,8 @@ const CATEGORIES: Array<{
   },
   {
     id: 'e2ee_passkey',
-    label: 'E2EE & Passkeys',
-    defaultSubject: '[Silica Security] Biometric Vault / E2EE Inquiry',
+    label: 'High Security & Passkeys',
+    defaultSubject: '[Silica Security] Biometric Vault / Security Inquiry',
     icon: Lock,
   },
   {

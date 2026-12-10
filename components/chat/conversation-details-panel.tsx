@@ -62,6 +62,7 @@ import {
   setConversationPassphrase,
   type ConversationSafetyFingerprint,
 } from '@/lib/crypto/e2ee-service';
+import { SafetyNumberModal } from '@/components/chat/safety-number-modal';
 import { AdminBadge, isAdminUserProfile } from '@/components/ui/admin-badge';
 
 interface ConversationDetailsPanelProps {
@@ -95,6 +96,8 @@ interface ConversationDetailsPanelProps {
   onDeleteGroup?: (conversationId: string) => Promise<boolean>;
   onJoinGroupByInvite?: (inviteCodeOrLink: string) => Promise<boolean>;
   onClearChat?: () => Promise<boolean>;
+  onDeleteChat?: () => Promise<boolean>;
+  onRemoveFriend?: () => Promise<boolean>;
   onJumpToMessage?: (messageId: string) => void;
   onInspectProfile?: (profile: UserProfile) => void;
   onBlockUser?: () => void;
@@ -119,6 +122,8 @@ export function ConversationDetailsPanel({
   onDeleteGroup,
   onJoinGroupByInvite,
   onClearChat,
+  onDeleteChat,
+  onRemoveFriend,
   onJumpToMessage,
   onInspectProfile,
   onBlockUser,
@@ -127,6 +132,9 @@ export function ConversationDetailsPanel({
   className = '',
 }: ConversationDetailsPanelProps) {
   const [isBioExpanded, setIsBioExpanded] = React.useState(false);
+  const [isSafetyModalOpen, setIsSafetyModalOpen] = React.useState(false);
+  const [isRemovingFriend, setIsRemovingFriend] = React.useState(false);
+  const [isDeletingChat, setIsDeletingChat] = React.useState(false);
   const [copiedHandle, setCopiedHandle] = React.useState(false);
   const [copiedInviteLink, setCopiedInviteLink] = React.useState(false);
   const [inviteJoinInput, setInviteJoinInput] = React.useState('');
@@ -198,8 +206,8 @@ export function ConversationDetailsPanel({
     setIsPassphraseOpen(false);
     toast.success(
       clean
-        ? 'Custom SubtleCrypto AES-256-GCM shared key activated for this chat'
-        : 'Reverted to canonical SubtleCrypto conversation key'
+        ? 'Custom High Security shared key activated for this chat'
+        : 'Reverted to automatic conversation security key'
     );
   };
 
@@ -210,10 +218,10 @@ export function ConversationDetailsPanel({
         `${safetyFingerprint.formattedNumber} (${safetyFingerprint.hexFingerprint})`
       );
       setCopiedFingerprint(true);
-      toast.success('Copied E2EE Safety Fingerprint');
+      toast.success('Copied Security Safety Code');
       window.setTimeout(() => setCopiedFingerprint(false), 1800);
     } catch {
-      toast.error('Failed to copy safety fingerprint');
+      toast.error('Failed to copy safety code');
     }
   };
 
@@ -263,15 +271,15 @@ export function ConversationDetailsPanel({
 
   const bioText = isGroup
     ? conversation?.description?.trim() ||
-      'Private encrypted group conversation protected by Firebase Firestore Security Rules. Only invited group members can read, react, or share media.'
+      'Private group conversation protected by Strict Access Rules. Only invited group members can read, react, or share media.'
     : isBlockedByThem
     ? 'This contact has blocked you. Profile photo, stories, live online status, last seen activity, calls, and messaging are unavailable.'
     : isBlockedByMe
     ? 'You have blocked this contact. Messaging and calls are paused until you unblock them.'
     : otherUser?.bio?.trim() ||
       (conversation
-        ? 'Private direct conversation protected by Firebase Firestore Security Rules. Only verified participants in this thread can read, react, or share attachments.'
-        : 'Select any encrypted thread to inspect verified participant identity, handle links, and live shared media statistics.');
+        ? 'Private direct conversation protected by Strict Access Rules. Only verified participants in this thread can read, react, or share attachments.'
+        : 'Select any private thread to inspect verified participant identity, handle links, and live shared media statistics.');
 
   const mediaStats = React.useMemo(() => {
     const mediaList: MessageAttachment[] = [];
@@ -651,7 +659,7 @@ export function ConversationDetailsPanel({
                       } · ${mediaStats.totalMessages} ${
                         mediaStats.totalMessages === 1 ? 'message' : 'messages'
                       }`
-                  : 'Zero-Leakage Firestore Workspace'}
+                  : 'Zero-Leakage Protected Workspace'}
               </p>
             </>
           )}
@@ -725,6 +733,52 @@ export function ConversationDetailsPanel({
               >
                 <Unlock className="h-3.5 w-3.5" />
                 <span>Unblock {displayName}</span>
+              </button>
+            )}
+
+            {conversation && !isAnyBlocked && onRemoveFriend && (
+              <button
+                type="button"
+                disabled={isRemovingFriend}
+                onClick={async () => {
+                  setIsRemovingFriend(true);
+                  try {
+                    await onRemoveFriend();
+                  } finally {
+                    setIsRemovingFriend(false);
+                  }
+                }}
+                className="flex w-full items-center justify-center gap-2 rounded-xl border border-amber-500/25 bg-amber-500/10 px-3 py-1.5 text-[0.6875rem] font-semibold text-amber-200 transition-colors hover:bg-amber-500/20 cursor-pointer disabled:opacity-50"
+              >
+                {isRemovingFriend ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <UserMinus className="h-3.5 w-3.5" />
+                )}
+                <span>Remove From Friends</span>
+              </button>
+            )}
+
+            {conversation && onDeleteChat && (
+              <button
+                type="button"
+                disabled={isDeletingChat}
+                onClick={async () => {
+                  setIsDeletingChat(true);
+                  try {
+                    await onDeleteChat();
+                  } finally {
+                    setIsDeletingChat(false);
+                  }
+                }}
+                className="flex w-full items-center justify-center gap-2 rounded-xl border border-rose-500/25 bg-rose-500/10 px-3 py-1.5 text-[0.6875rem] font-semibold text-rose-200 transition-colors hover:bg-rose-500/20 cursor-pointer disabled:opacity-50"
+              >
+                {isDeletingChat ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Trash2 className="h-3.5 w-3.5" />
+                )}
+                <span>Delete Friend&apos;s Chat</span>
               </button>
             )}
 
@@ -1087,17 +1141,16 @@ export function ConversationDetailsPanel({
                   <ShieldCheck className="h-3.5 w-3.5" />
                 </span>
                 <span className="text-[0.72rem] font-semibold text-white truncate">
-                  End-to-End Encrypted
+                  High Security Protection
                 </span>
               </div>
               <span className="shrink-0 rounded-full border border-[#D9F99D]/30 bg-[#D9F99D]/10 px-2 py-0.5 font-mono text-[0.58rem] font-semibold text-[#D9F99D]">
-                AES-256-GCM
+                Protected
               </span>
             </div>
 
             <p className="mt-1 text-[0.66rem] leading-relaxed text-[#A7A3BE]">
-              Messages are encrypted client-side via WebCrypto{' '}
-              <span className="font-mono text-[#DDD9F0]">crypto.subtle</span> before reaching Firestore.
+              Messages are locked directly on your device with High Security protection before being sent.
             </p>
 
             {/* 6-Block Safety Number Grid */}
@@ -1169,7 +1222,7 @@ export function ConversationDetailsPanel({
                   type="password"
                   value={passphraseDraft}
                   onChange={(e) => setPassphraseDraft(e.target.value)}
-                  placeholder="Leave blank for automatic E2EE key..."
+                  placeholder="Leave blank for automatic security key..."
                   className="h-7 w-full rounded-lg border border-white/15 bg-white/8 px-2 text-[0.68rem] text-white placeholder:text-white/40 focus:border-[#D9F99D] focus:outline-none"
                 />
                 <div className="flex items-center justify-end gap-1.5">
@@ -1484,6 +1537,22 @@ export function ConversationDetailsPanel({
           ) : null}
         </div>
       </div>
+
+      {conversation && (
+        <SafetyNumberModal
+          isOpen={isSafetyModalOpen}
+          onClose={() => setIsSafetyModalOpen(false)}
+          conversationId={conversation.id}
+          conversationTitle={displayName}
+          participants={conversation.participants || []}
+          participantProfiles={
+            isGroup
+              ? groupMembers
+              : [currentUserProfile, otherUser].filter((p): p is UserProfile => Boolean(p))
+          }
+          currentUserId={currentUserId}
+        />
+      )}
     </aside>
   );
 }

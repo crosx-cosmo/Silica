@@ -38,6 +38,7 @@ import {
 } from '@/lib/services/video-face-filter-engine';
 import {
   RTC_ICE_SERVERS,
+  fetchAuthenticatedTurnIceServers,
   acknowledgeIncomingCallAccepted,
   addCallIceCandidate,
   answerIncomingCallSession,
@@ -140,6 +141,8 @@ export function OnlineCallModal({
   const [isCallRecording, setIsCallRecording] = React.useState(false);
   const [recordingActorId, setRecordingActorId] = React.useState<string>('');
   const [recordingActorLabel, setRecordingActorLabel] = React.useState<string>('');
+  const [connectionFailed, setConnectionFailed] = React.useState(false);
+  const [retryNonce, setRetryNonce] = React.useState(0);
   const prevRecordingStateRef = React.useRef<boolean>(false);
 
   const callStageContainerRef = React.useRef<HTMLDivElement | null>(null);
@@ -722,6 +725,7 @@ export function OnlineCallModal({
       setIsCallRecording(false);
       setRecordingActorId('');
       setRecordingActorLabel('');
+      setConnectionFailed(false);
       prevRecordingStateRef.current = false;
 
       // 0. ZERO-DELAY PRE-RING OR INSTANT RECEIVER ACK:
@@ -870,9 +874,11 @@ export function OnlineCallModal({
         setStreamRevision((n) => n + 1);
       }
 
-      // 2. Initialize RTCPeerConnection with fast UDP STUN servers
+      // 2. Fetch short-lived TURN credentials from /api/turn-credentials and initialize RTCPeerConnection
+      const iceServers = await fetchAuthenticatedTurnIceServers().catch(() => RTC_ICE_SERVERS);
+      if (cancelled) return;
       const pc = new RTCPeerConnection({
-        iceServers: RTC_ICE_SERVERS,
+        iceServers,
         iceCandidatePoolSize: 4,
       });
       peerConnectionRef.current = pc;
@@ -1025,31 +1031,30 @@ export function OnlineCallModal({
         }
 
         if (state === 'connected' || state === 'completed') {
+          setConnectionFailed(false);
           setCallState('connected');
           syncRemoteTracksToDom();
         } else if (state === 'failed') {
-          // Immediately fall back to live Hybrid Relay canvas so video never holds 1 frozen frame!
           webrtcInboundVideoActiveRef.current = false;
           setHasRemoteVideo(false);
-          setIsRelayActive(true);
+          setConnectionFailed(true);
           if (role === 'caller') {
             void triggerProperCallerIceRestart();
           }
         } else if (state === 'disconnected') {
-          // Switch to live Hybrid Relay during 4G handover; if still disconnected after 3.8s, renegotiate ICE
           webrtcInboundVideoActiveRef.current = false;
           setHasRemoteVideo(false);
-          setIsRelayActive(true);
-          if (role === 'caller') {
-            iceRestartTimerRef.current = window.setTimeout(() => {
-              if (
-                !cancelled &&
-                (pc.iceConnectionState === 'disconnected' || pc.iceConnectionState === 'failed')
-              ) {
+          iceRestartTimerRef.current = window.setTimeout(() => {
+            if (
+              !cancelled &&
+              (pc.iceConnectionState === 'disconnected' || pc.iceConnectionState === 'failed')
+            ) {
+              setConnectionFailed(true);
+              if (role === 'caller') {
                 void triggerProperCallerIceRestart();
               }
-            }, 3800);
-          }
+            }
+          }, 5000);
         }
       };
 
@@ -1348,6 +1353,7 @@ export function OnlineCallModal({
     role,
     conversationId,
     currentUserId,
+    retryNonce,
     stopAllStreams,
     attachVoiceActivityMeter,
     bindAndPlayMedia,
@@ -2396,7 +2402,7 @@ export function OnlineCallModal({
             <div className="flex items-center gap-1.5 sm:gap-2 rounded-full border border-white/12 bg-black/45 px-2.5 sm:px-3.5 py-1.5 backdrop-blur-md shrink-0">
               <Lock className="h-3.5 w-3.5 shrink-0 text-[#D9F99D]" />
               <span className="text-[0.6875rem] font-semibold tracking-wide text-[#E5E0FF] whitespace-nowrap">
-                <span className="hidden sm:inline">SubtleCrypto </span>E2EE Call
+                <span className="hidden sm:inline">High Security </span>Protected Call
               </span>
               <span className="hidden md:inline text-white/30">|</span>
               <span
@@ -2471,8 +2477,8 @@ export function OnlineCallModal({
                     ? 'border-[#D9F99D]/60 bg-[#D9F99D]/20 text-[#D9F99D]'
                     : 'border-white/15 bg-black/40 text-white/80 hover:bg-white/15 hover:text-white'
                 }`}
-                title="Toggle WebRTC Connection & Track Diagnostics"
-                aria-label="Toggle WebRTC Diagnostics"
+                title="Toggle Call Connection & Audio/Video Diagnostics"
+                aria-label="Toggle Call Diagnostics"
               >
                 <Activity className="h-3.5 w-3.5" />
               </button>
@@ -2524,6 +2530,26 @@ export function OnlineCallModal({
               </motion.div>
             )}
           </AnimatePresence>
+
+          {/* WebRTC Connection Failed State with Retry Action */}
+          {connectionFailed && (
+            <div className="mx-auto flex flex-wrap items-center justify-center gap-3 rounded-2xl border border-rose-400/60 bg-rose-950/90 px-4 py-2 text-xs font-semibold text-rose-100 shadow-xl backdrop-blur-md">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="h-4 w-4 shrink-0 text-rose-300" />
+                <span>Connection failed, retry</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setConnectionFailed(false);
+                  setRetryNonce((n) => n + 1);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-full bg-white px-3 py-1 text-[0.6875rem] font-bold text-rose-950 shadow-xs transition-transform hover:scale-105 active:scale-95 cursor-pointer"
+              >
+                <span>Retry Connection</span>
+              </button>
+            </div>
+          )}
 
           {/* Low Network Adaptive Optimization Alert Banner */}
           {networkQuality === 'low' && callState === 'connected' && (

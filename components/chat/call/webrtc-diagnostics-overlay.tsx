@@ -379,7 +379,7 @@ export function WebRtcDiagnosticsOverlay({
     };
     try {
       await navigator.clipboard.writeText(JSON.stringify(report, null, 2));
-      toast.success('WebRTC diagnostic report copied to clipboard');
+      toast.success('Call diagnostic report copied to clipboard');
     } catch {
       toast.error('Could not copy diagnostic report');
     }
@@ -417,7 +417,7 @@ export function WebRtcDiagnosticsOverlay({
           <Activity className="h-4 w-4 text-[#D9F99D] shrink-0" />
           <div className="min-w-0">
             <h3 className="text-xs font-bold tracking-wide text-white truncate">
-              WebRTC PeerConnection & Media Track Inspector
+              Live Call Connection &amp; Media Quality Inspector
             </h3>
             <p className="font-mono text-[0.625rem] text-white/55 truncate">
               Role: {role.toUpperCase()} • ID: {callId}
@@ -454,7 +454,7 @@ export function WebRtcDiagnosticsOverlay({
             type="button"
             onClick={onClose}
             className="flex h-6 w-6 items-center justify-center rounded-lg border border-white/15 bg-white/10 text-white/75 hover:bg-white/20 hover:text-white transition-colors cursor-pointer"
-            aria-label="Close WebRTC Diagnostics"
+            aria-label="Close Call Diagnostics"
           >
             <X className="h-3.5 w-3.5" />
           </button>
@@ -671,7 +671,7 @@ export function WebRtcDiagnosticsOverlay({
           <div className="flex items-center justify-between mb-1.5">
             <span className="inline-flex items-center gap-1.5 text-[0.625rem] font-bold uppercase tracking-wider text-white/70">
               <Terminal className="h-3 w-3 text-[#A855F7]" />
-              <span>Real-Time WebRTC Signaling & ICE Event Log</span>
+              <span>Real-Time Call Connection &amp; Network Event Log</span>
             </span>
             <span className="inline-flex items-center gap-1 text-[0.625rem] text-emerald-300">
               <CheckCircle2 className="h-3 w-3" />

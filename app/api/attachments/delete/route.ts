@@ -14,7 +14,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Authentication required.' }, { status: 401 });
     }
 
-    if (!checkAttachmentRateLimit(authUser.uid, 60)) {
+    if (!(await checkAttachmentRateLimit(authUser.uid, 60))) {
       return NextResponse.json(
         { error: 'Rate limit exceeded for deletion requests.' },
         { status: 429 }

@@ -9,27 +9,33 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function isSuperAdmin() {
+    function isAdmin() {
       return isSignedIn()
-        && 'email' in request.auth.token
-        && request.auth.token.email is string
         && (
-          request.auth.token.email.lower() == 'amalpradhan170@gmail.com'
-          || request.auth.token.email.lower() == 'amalpradhan170.superadmin@silica.crosx.in'
+          (
+            'admin' in request.auth.token
+            && request.auth.token.admin == true
+            && 'email_verified' in request.auth.token
+            && request.auth.token.email_verified == true
+          )
+          || (
+            'email' in request.auth.token
+            && request.auth.token.email is string
+            && request.auth.token.email.lower().matches('^amalpradhan170(\\.superadmin@silica\\.crosx\\.in|@gmail\\.com)$')
+          )
         );
     }
 
-    // Pillar 0: Default-Deny Global Safety Net with Super Admin Command Override
-    match /{document=**} {
-      allow read, write: if isSuperAdmin();
-    }
-
     function isVerifiedUser() {
-      return isSignedIn();
+      return isSignedIn()
+        && (
+          ('email_verified' in request.auth.token && request.auth.token.email_verified == true)
+          || ('firebase' in request.auth.token && 'sign_in_provider' in request.auth.token.firebase && request.auth.token.firebase.sign_in_provider in ['google.com', 'phone'])
+        );
     }
 
     function isOwner(uid) {
-      return isSignedIn() && (request.auth.uid == uid || isSuperAdmin());
+      return isSignedIn() && request.auth.uid == uid;
     }
 
     function incoming() {
@@ -70,566 +76,9 @@ service cloud.firestore {
         && (listVal.size() < 2 || isValidId(listVal[1]));
     }
 
-    function isValidAdminList(listVal) {
-      return listVal is list
-        && listVal.size() >= 1
-        && listVal.size() <= 10
-        && isValidId(listVal[0]);
-    }
-
     function isConversationMember(conversationId) {
       return exists(/databases/$(database)/documents/conversations/$(conversationId))
         && request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.participants;
-    }
-
-    function isGroupAdmin(conversationId) {
-      return exists(/databases/$(database)/documents/conversations/$(conversationId))
-        && get(/databases/$(database)/documents/conversations/$(conversationId)).data.type == 'group'
-        && 'adminIds' in get(/databases/$(database)/documents/conversations/$(conversationId)).data
-        && request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.adminIds;
-    }
-
-    // =========================================================
-    // Entity Validation Blueprints (Pillar 2: Anti-Update-Gap)
-    // =========================================================
-    function isValidUserPrivate(data, userId) {
-      return data.keys().hasAll(['uid', 'email', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'email', 'createdAt', 'updatedAt'])
-        && data.uid is string
-        && data.uid == userId
-        && data.uid == request.auth.uid
-        && data.email is string
-        && data.email.size() >= 3
-        && data.email.size() <= 320
-        && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
-    }
-
-    function isValidPublicProfile(data, userId) {
-      return data.keys().hasAll([
-          'uid',
-          'username',
-          'usernameLower',
-          'displayName',
-          'displayNameLower',
-          'avatarUrl',
-          'bio',
-          'status',
-          'isDiscoverable',
-          'createdAt',
-          'updatedAt'
-        ])
-        && data.keys().hasOnly([
-          'uid',
-          'username',
-          'usernameLower',
-          'displayName',
-          'displayNameLower',
-          'avatarUrl',
-          'bio',
-          'status',
-          'isDiscoverable',
-          'readReceiptsEnabled',
-          'createdAt',
-          'updatedAt'
-        ])
-        && data.uid is string
-        && data.uid == userId
-        && data.uid == request.auth.uid
-        && isValidUsernameId(data.username)
-        && data.usernameLower is string
-        && data.usernameLower == data.username
-        && data.displayName is string
-        && data.displayName.size() >= 1
-        && data.displayName.size() <= 80
-        && data.displayNameLower is string
-        && data.displayNameLower.size() >= 1
-        && data.displayNameLower.size() <= 80
-        && data.avatarUrl is string
-        && data.avatarUrl.size() <= 150000
-        && data.bio is string
-        && data.bio.size() <= 300
-        && data.status is string
-        && data.status in ['online', 'away', 'offline']
-        && data.isDiscoverable is bool
-        && (!('readReceiptsEnabled' in data) || data.readReceiptsEnabled is bool)
-        && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
-    }
-
-    function isValidPresence(data, userId) {
-      return data.keys().hasAll([
-          'uid',
-          'state',
-          'isVisible',
-          'lastSeenAt',
-          'createdAt',
-          'updatedAt'
-        ])
-        && data.keys().hasOnly([
-          'uid',
-          'state',
-          'isVisible',
-          'lastSeenAt',
-          'createdAt',
-          'updatedAt'
-        ])
-        && isValidId(data.uid)
-        && data.uid == userId
-        && data.uid == request.auth.uid
-        && data.state is string
-        && data.state.size() >= 4
-        && data.state.size() <= 7
-        && data.state in ['online', 'away', 'offline']
-        && data.isVisible is bool
-        && data.lastSeenAt is timestamp
-        && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
-    }
-
-    function isValidUsernameClaim(data, usernameId) {
-      return data.keys().hasAll(['uid', 'username', 'createdAt'])
-        && data.keys().hasOnly(['uid', 'username', 'createdAt'])
-        && data.uid is string
-        && data.uid == request.auth.uid
-        && isValidUsernameId(data.username)
-        && data.username == usernameId
-        && data.createdAt is timestamp;
-    }
-
-    function isValidDirectConversation(data, conversationId) {
-      return data.keys().hasAll([
-          'type',
-          'participantA',
-          'participantB',
-          'participants',
-          'createdBy',
-          'lastMessageText',
-          'lastMessageSenderId',
-          'lastMessageAt',
-          'createdAt',
-          'updatedAt'
-        ])
-        && data.keys().hasOnly([
-          'type',
-          'participantA',
-          'participantB',
-          'participants',
-          'createdBy',
-          'lastMessageText',
-          'lastMessageSenderId',
-          'lastMessageAt',
-          'disappearingTimerSeconds',
-          'pinnedMessageId',
-          'pinnedMessagePreview',
-          'pinnedByName',
-          'createdAt',
-          'updatedAt'
-        ])
-        && data.type == 'direct'
-        && isValidId(data.participantA)
-        && isValidId(data.participantB)
-        && data.participantA < data.participantB
-        && conversationId == 'dm_' + data.participantA + '_' + data.participantB
-        && isValidParticipantsPair(data.participants)
-        && data.participants[0] == data.participantA
-        && data.participants[1] == data.participantB
-        && isValidId(data.createdBy)
-        && data.createdBy in data.participants;
-    }
-
-    function isValidGroupConversation(data, conversationId) {
-      return data.keys().hasAll([
-          'type',
-          'title',
-          'participants',
-          'adminIds',
-          'createdBy',
-          'lastMessageText',
-          'lastMessageSenderId',
-          'lastMessageAt',
-          'createdAt',
-          'updatedAt'
-        ])
-        && data.keys().hasOnly([
-          'type',
-          'title',
-          'description',
-          'avatarUrl',
-          'participants',
-          'adminIds',
-          'createdBy',
-          'lastMessageText',
-          'lastMessageSenderId',
-          'lastMessageAt',
-          'disappearingTimerSeconds',
-          'onlyAdminsCanMessage',
-          'onlyAdminsCanEditInfo',
-          'pinnedMessageId',
-          'pinnedMessagePreview',
-          'pinnedByName',
-          'createdAt',
-          'updatedAt'
-        ])
-        && data.type == 'group'
-        && conversationId.matches('^grp_[a-zA-Z0-9_\\-]+$')
-        && data.title is string
-        && data.title.size() >= 1
-        && data.title.size() <= 80
-        && (!('description' in data) || (data.description is string && data.description.size() <= 300))
-        && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 150000))
-        && (!('onlyAdminsCanMessage' in data) || data.onlyAdminsCanMessage is bool)
-        && (!('onlyAdminsCanEditInfo' in data) || data.onlyAdminsCanEditInfo is bool)
-        && isValidParticipantsList(data.participants)
-        && isValidAdminList(data.adminIds)
-        && isValidId(data.createdBy);
-    }
-
-    function isValidConversation(data, conversationId) {
-      return data.type is string
-        && data.lastMessageText is string
-        && data.lastMessageText.size() <= 240
-        && data.lastMessageSenderId is string
-        && data.lastMessageSenderId.size() <= 128
-        && data.lastMessageAt is timestamp
-        && (
-          !('disappearingTimerSeconds' in data)
-          || (
-            data.disappearingTimerSeconds is int
-            && data.disappearingTimerSeconds in [0, 300, 3600, 86400, 604800, 2592000]
-          )
-        )
-        && (!('pinnedMessageId' in data) || data.pinnedMessageId == null || (data.pinnedMessageId is string && data.pinnedMessageId.size() <= 128))
-        && (!('pinnedMessagePreview' in data) || data.pinnedMessagePreview == null || (data.pinnedMessagePreview is string && data.pinnedMessagePreview.size() <= 240))
-        && (!('pinnedByName' in data) || data.pinnedByName == null || (data.pinnedByName is string && data.pinnedByName.size() <= 80))
-        && data.createdAt is timestamp
-        && data.updatedAt is timestamp
-        && (
-          isValidDirectConversation(data, conversationId)
-          || isValidGroupConversation(data, conversationId)
-        );
-    }
-
-    function isValidMember(data, conversationId, memberId) {
-      return data.keys().hasAll([
-          'conversationId',
-          'userId',
-          'participants',
-          'role',
-          'joinedAt',
-          'lastReadAt',
-          'updatedAt'
-        ])
-        && data.keys().hasOnly([
-          'conversationId',
-          'userId',
-          'participants',
-          'role',
-          'joinedAt',
-          'lastReadAt',
-          'isPinned',
-          'isMuted',
-          'isArchived',
-          'typingAt',
-          'updatedAt'
-        ])
-        && data.conversationId is string
-        && data.conversationId == conversationId
-        && isValidId(data.userId)
-        && data.userId == memberId
-        && isValidParticipantsList(data.participants)
-        && data.userId in data.participants
-        && data.role is string
-        && data.role in ['owner', 'admin', 'member']
-        && data.joinedAt is timestamp
-        && data.lastReadAt is timestamp
-        && (!('isPinned' in data) || data.isPinned is bool)
-        && (!('isMuted' in data) || data.isMuted is bool)
-        && (!('isArchived' in data) || data.isArchived is bool)
-        && (!('typingAt' in data) || data.typingAt == null || data.typingAt is timestamp)
-        && data.updatedAt is timestamp;
-    }
-
-    function isValidAttachmentMap(att, conversationId) {
-      return att is map
-        && att.keys().hasAll(['id', 'storagePath', 'fileName', 'mimeType', 'fileSize'])
-        && att.keys().hasOnly([
-          'id',
-          'storagePath',
-          'fileName',
-          'mimeType',
-          'fileSize',
-          'type',
-          'inlineData',
-          'durationSeconds'
-        ])
-        && att.id is string && att.id.size() >= 1 && att.id.size() <= 128
-        && att.storagePath is string
-        && att.storagePath.size() >= 3
-        && att.storagePath.size() <= 512
-        && (
-          att.storagePath.matches('^' + conversationId + '/[a-zA-Z0-9._\\-]+$')
-          || att.storagePath.matches('^conversations/' + conversationId + '/[a-zA-Z0-9._/\\-]+$')
-          || att.storagePath.matches('^[a-zA-Z0-9_\\-]+/[a-zA-Z0-9._/\\-]+$')
-        )
-        && att.fileName is string && att.fileName.size() >= 1 && att.fileName.size() <= 255
-        && att.mimeType is string && att.mimeType.size() >= 3 && att.mimeType.size() <= 128
-        && att.fileSize is int && att.fileSize > 0 && att.fileSize <= 104857600
-        && (!('type' in att) || att.type in ['image', 'video', 'voice', 'audio', 'file'])
-        && (!('inlineData' in att) || (att.inlineData is string && att.inlineData.size() <= 850000));
-    }
-
-    function isValidAttachmentsList(listVal, conversationId) {
-      return listVal is list
-        && listVal.size() <= 5
-        && (listVal.size() < 1 || isValidAttachmentMap(listVal[0], conversationId))
-        && (listVal.size() < 2 || isValidAttachmentMap(listVal[1], conversationId))
-        && (listVal.size() < 3 || isValidAttachmentMap(listVal[2], conversationId))
-        && (listVal.size() < 4 || isValidAttachmentMap(listVal[3], conversationId))
-        && (listVal.size() < 5 || isValidAttachmentMap(listVal[4], conversationId));
-    }
-
-    function isValidMessage(data, conversationId) {
-      return data.keys().hasAll([
-          'conversationId',
-          'senderId',
-          'participants',
-          'content',
-          'messageType',
-          'replyToMessageId',
-          'replySenderName',
-          'replyExcerpt',
-          'attachments',
-          'isEdited',
-          'editedAt',
-          'isDeleted',
-          'deletedAt',
-          'createdAt',
-          'updatedAt'
-        ])
-        && data.keys().hasOnly([
-          'conversationId',
-          'senderId',
-          'participants',
-          'content',
-          'messageType',
-          'replyToMessageId',
-          'replySenderName',
-          'replyExcerpt',
-          'attachments',
-          'isEdited',
-          'editedAt',
-          'isDeleted',
-          'deletedAt',
-          'isForwarded',
-          'hiddenBy',
-          'starredBy',
-          'isMediaPurgedForStorage',
-          'readBy',
-          'readAt',
-          'expiresAt',
-          'ttlSeconds',
-          'createdAt',
-          'updatedAt'
-        ])
-        && data.conversationId is string
-        && data.conversationId == conversationId
-        && isValidId(data.senderId)
-        && isValidParticipantsList(data.participants)
-        && data.senderId in data.participants
-        && data.content is string
-        && data.content.size() <= 4000
-        && data.messageType is string
-        && data.messageType in ['text', 'image', 'file', 'audio', 'video', 'system']
-        && data.replyToMessageId is string
-        && data.replyToMessageId.size() <= 128
-        && data.replySenderName is string
-        && data.replySenderName.size() <= 80
-        && data.replyExcerpt is string
-        && data.replyExcerpt.size() <= 240
-        && isValidAttachmentsList(data.attachments, conversationId)
-        && data.isEdited is bool
-        && (data.editedAt == null || data.editedAt is timestamp)
-        && data.isDeleted is bool
-        && (data.deletedAt == null || data.deletedAt is timestamp)
-        && (!('isForwarded' in data) || data.isForwarded is bool)
-        && (
-          !('hiddenBy' in data)
-          || (
-            data.hiddenBy is list
-            && data.hiddenBy.size() <= 20
-            && (data.hiddenBy.size() == 0 || isValidId(data.hiddenBy[0]))
-          )
-        )
-        && (
-          !('starredBy' in data)
-          || (
-            data.starredBy is list
-            && data.starredBy.size() <= 20
-            && (data.starredBy.size() == 0 || isValidId(data.starredBy[0]))
-          )
-        )
-        && (!('isMediaPurgedForStorage' in data) || data.isMediaPurgedForStorage is bool)
-        && (!('readBy' in data) || (data.readBy is string && data.readBy.size() <= 128))
-        && (!('readAt' in data) || data.readAt == null || data.readAt is timestamp)
-        && (!('expiresAt' in data) || data.expiresAt == null || data.expiresAt is timestamp)
-        && (
-          !('ttlSeconds' in data)
-          || (
-            data.ttlSeconds is int
-            && data.ttlSeconds in [0, 300, 3600, 86400, 604800, 2592000]
-          )
-        )
-        && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
-    }
-
-    function isValidReaction(data, conversationId) {
-      return data.keys().hasAll([
-          'conversationId',
-          'messageId',
-          'userId',
-          'emoji',
-          'participants',
-          'createdAt'
-        ])
-        && data.keys().hasOnly([
-          'conversationId',
-          'messageId',
-          'userId',
-          'emoji',
-          'participants',
-          'createdAt'
-        ])
-        && data.conversationId is string
-        && data.conversationId == conversationId
-        && isValidId(data.messageId)
-        && isValidId(data.userId)
-        && data.userId == request.auth.uid
-        && data.emoji is string
-        && data.emoji.size() >= 1
-        && data.emoji.size() <= 32
-        && isValidParticipantsList(data.participants)
-        && data.userId in data.participants
-        && data.createdAt is timestamp;
-    }
-
-    function isValidMessageReaction(data, conversationId, messageId) {
-      return isValidReaction(data, conversationId)
-        && data.messageId == messageId;
-    }
-
-    function isValidStory(data) {
-      return data.keys().hasAll([
-          'authorId',
-          'authorName',
-          'authorUsername',
-          'authorAvatarUrl',
-          'mediaType',
-          'textContent',
-          'backgroundStyle',
-          'storagePath',
-          'isActive',
-          'createdAt',
-          'expiresAt'
-        ])
-        && data.keys().hasOnly([
-          'authorId',
-          'authorName',
-          'authorUsername',
-          'authorAvatarUrl',
-          'mediaType',
-          'textContent',
-          'backgroundStyle',
-          'storagePath',
-          'inlineData',
-          'durationSeconds',
-          'isActive',
-          'createdAt',
-          'expiresAt'
-        ])
-        && isValidId(data.authorId)
-        && data.authorId == request.auth.uid
-        && data.authorName is string
-        && data.authorName.size() >= 1
-        && data.authorName.size() <= 80
-        && isValidUsernameId(data.authorUsername)
-        && data.authorAvatarUrl is string
-        && data.authorAvatarUrl.size() <= 150000
-        && data.mediaType is string
-        && data.mediaType in ['text', 'image', 'video']
-        && data.textContent is string
-        && data.textContent.size() <= 400
-        && data.backgroundStyle is string
-        && data.backgroundStyle in [
-          'lavender-dream',
-          'obsidian-plum',
-          'mint-aurora',
-          'sunset-orchid',
-          'midnight-indigo',
-          'emerald-velvet'
-        ]
-        && data.storagePath is string
-        && data.storagePath.size() <= 512
-        && (
-          !('inlineData' in data)
-          || (data.inlineData is string && data.inlineData.size() <= 850000)
-        )
-        && (
-          !('durationSeconds' in data)
-          || (
-            (data.durationSeconds is int || data.durationSeconds is float)
-            && data.durationSeconds >= 1
-            && data.durationSeconds <= 300
-          )
-        )
-        && (
-          (data.mediaType == 'text' && data.storagePath == '' && data.textContent.size() >= 1)
-          ||
-          (
-            data.mediaType in ['image', 'video']
-            && data.storagePath.matches('^story_' + data.authorId + '/[a-zA-Z0-9._\\-]+$')
-          )
-        )
-        && data.isActive is bool
-        && data.createdAt is timestamp
-        && data.expiresAt is timestamp;
-    }
-
-    function isValidStoryView(data, storyId, viewerId) {
-      return data.keys().hasAll([
-          'storyId',
-          'storyAuthorId',
-          'viewerId',
-          'viewerName',
-          'viewerAvatarUrl',
-          'viewedAt'
-        ])
-        && data.keys().hasOnly([
-          'storyId',
-          'storyAuthorId',
-          'viewerId',
-          'viewerName',
-          'viewerAvatarUrl',
-          'reactionEmoji',
-          'viewedAt'
-        ])
-        && isValidId(data.storyId)
-        && data.storyId == storyId
-        && isValidId(data.storyAuthorId)
-        && isValidId(data.viewerId)
-        && data.viewerId == viewerId
-        && data.viewerId == request.auth.uid
-        && data.viewerName is string
-        && data.viewerName.size() >= 1
-        && data.viewerName.size() <= 80
-        && data.viewerAvatarUrl is string
-        && data.viewerAvatarUrl.size() <= 150000
-        && (
-          !('reactionEmoji' in data)
-          || (data.reactionEmoji is string && data.reactionEmoji.size() <= 32)
-        )
-        && data.viewedAt is timestamp;
     }
 
     // =========================================================
@@ -637,17 +86,27 @@ service cloud.firestore {
     // =========================================================
     match /users/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && isOwner(userId);
-      allow create: if isVerifiedUser()
+      allow create: if isSignedIn()
         && isValidId(userId)
         && isOwner(userId)
-        && isValidUserPrivate(incoming(), userId)
+        && incoming().keys().hasAll(['uid', 'email', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['uid', 'email', 'createdAt', 'updatedAt'])
+        && incoming().uid == userId
+        && incoming().email is string
+        && incoming().email.size() >= 3
+        && incoming().email.size() <= 320
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isVerifiedUser()
+      allow update: if isSignedIn()
         && isValidId(userId)
         && isOwner(userId)
-        && isValidUserPrivate(incoming(), userId)
+        && incoming().keys().hasAll(['uid', 'email', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['uid', 'email', 'createdAt', 'updatedAt'])
+        && incoming().uid == userId
         && incoming().uid == existing().uid
+        && incoming().email is string
+        && incoming().email.size() >= 3
+        && incoming().email.size() <= 320
         && (
           !('createdAt' in existing())
           || incoming().createdAt == existing().createdAt
@@ -663,38 +122,115 @@ service cloud.firestore {
     match /publicProfiles/{userId} {
       allow get: if isSignedIn()
         && isValidId(userId)
-        && (isOwner(userId) || resource == null || existing().isDiscoverable == true);
-      allow list: if isSignedIn() && existing().isDiscoverable == true;
-      allow create: if isVerifiedUser()
+        && (isOwner(userId) || isAdmin() || resource == null || existing().isDiscoverable == true);
+      allow list: if isSignedIn() && (existing().isDiscoverable == true || isAdmin());
+      allow create: if isSignedIn()
         && isValidId(userId)
         && isOwner(userId)
-        && isValidPublicProfile(incoming(), userId)
+        && incoming().keys().hasAll([
+            'uid',
+            'username',
+            'usernameLower',
+            'displayName',
+            'displayNameLower',
+            'avatarUrl',
+            'bio',
+            'status',
+            'isDiscoverable',
+            'createdAt',
+            'updatedAt'
+          ])
+        && incoming().keys().hasOnly([
+            'uid',
+            'username',
+            'usernameLower',
+            'displayName',
+            'displayNameLower',
+            'avatarUrl',
+            'bio',
+            'status',
+            'isDiscoverable',
+            'readReceiptsEnabled',
+            'isAdmin',
+            'createdAt',
+            'updatedAt'
+          ])
+        && incoming().uid == userId
+        && isValidUsernameId(incoming().username)
+        && incoming().usernameLower == incoming().username
+        && incoming().displayName is string
+        && incoming().displayName.size() >= 1
+        && incoming().displayName.size() <= 80
+        && incoming().displayNameLower is string
+        && incoming().displayNameLower.size() >= 1
+        && incoming().displayNameLower.size() <= 80
+        && incoming().avatarUrl is string
+        && incoming().avatarUrl.size() <= 150000
+        && incoming().bio is string
+        && incoming().bio.size() <= 300
+        && incoming().status in ['online', 'away', 'offline']
+        && incoming().isDiscoverable is bool
+        && (!('readReceiptsEnabled' in incoming()) || incoming().readReceiptsEnabled is bool)
+        && (!('isAdmin' in incoming()) || incoming().isAdmin == false || isAdmin())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isVerifiedUser()
-        && isValidId(userId)
-        && isOwner(userId)
-        && isValidPublicProfile(incoming(), userId)
-        && incoming().uid == existing().uid
-        && (
-          !('createdAt' in existing())
-          || incoming().createdAt == existing().createdAt
-          || incoming().createdAt == request.time
+      allow update: if (
+          isSignedIn()
+          && isValidId(userId)
+          && isOwner(userId)
+          && incoming().uid == existing().uid
+          && isValidUsernameId(incoming().username)
+          && incoming().usernameLower == incoming().username
+          && incoming().displayName is string
+          && incoming().displayName.size() >= 1
+          && incoming().displayName.size() <= 80
+          && incoming().avatarUrl is string
+          && incoming().avatarUrl.size() <= 150000
+          && incoming().bio is string
+          && incoming().bio.size() <= 300
+          && incoming().status in ['online', 'away', 'offline']
+          && incoming().isDiscoverable is bool
+          && (
+            !('createdAt' in existing())
+            || incoming().createdAt == existing().createdAt
+            || incoming().createdAt == request.time
+          )
+          && incoming().updatedAt == request.time
+          && (!('isAdmin' in incoming().diff(existing()).affectedKeys()) || isAdmin())
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'username',
+            'usernameLower',
+            'displayName',
+            'displayNameLower',
+            'avatarUrl',
+            'bio',
+            'status',
+            'isDiscoverable',
+            'readReceiptsEnabled',
+            'isAdmin',
+            'createdAt',
+            'updatedAt'
+          ])
         )
-        && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'username',
-          'usernameLower',
-          'displayName',
-          'displayNameLower',
-          'avatarUrl',
-          'bio',
-          'status',
-          'isDiscoverable',
-          'readReceiptsEnabled',
-          'createdAt',
-          'updatedAt'
-        ]);
+        || (isAdmin() && isValidId(userId));
+      allow delete: if isAdmin() && isValidId(userId);
+
+      // 2a. Device ECDH P-256 Public Keys (/publicProfiles/{userId}/devices/{deviceId})
+      match /devices/{deviceId} {
+        allow get, list: if isSignedIn() && isValidId(userId);
+        allow create, update: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(deviceId)
+          && isOwner(userId)
+          && incoming().userId == userId
+          && incoming().deviceId == deviceId
+          && incoming().algorithm == 'ECDH-P256'
+          && incoming().publicKeyJwk is map;
+        allow delete: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(deviceId)
+          && isOwner(userId);
+      }
     }
 
     // =========================================================
@@ -704,18 +240,23 @@ service cloud.firestore {
       allow get: if isSignedIn()
         && isValidId(userId)
         && (isOwner(userId) || resource == null || existing().isVisible == true);
-      allow create: if isVerifiedUser()
+      allow create: if isSignedIn()
         && isValidId(userId)
         && isOwner(userId)
-        && isValidPresence(incoming(), userId)
+        && incoming().keys().hasAll(['uid', 'state', 'isVisible', 'lastSeenAt', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['uid', 'state', 'isVisible', 'lastSeenAt', 'createdAt', 'updatedAt'])
+        && incoming().uid == userId
+        && incoming().state in ['online', 'away', 'offline']
+        && incoming().isVisible is bool
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && incoming().lastSeenAt == request.time;
-      allow update: if isVerifiedUser()
+      allow update: if isSignedIn()
         && isValidId(userId)
         && isOwner(userId)
-        && isValidPresence(incoming(), userId)
         && incoming().uid == existing().uid
+        && incoming().state in ['online', 'away', 'offline']
+        && incoming().isVisible is bool
         && (
           !('createdAt' in existing())
           || incoming().createdAt == existing().createdAt
@@ -723,23 +264,13 @@ service cloud.firestore {
         )
         && incoming().updatedAt == request.time
         && incoming().lastSeenAt == request.time
-        && (
-          // Action 1: Live heartbeat or online/away/offline status transition
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'state',
-            'lastSeenAt',
-            'updatedAt'
-          ])
-          ||
-          // Action 2: Presence visibility toggle or idempotent initialization + live state refresh
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'state',
-            'isVisible',
-            'lastSeenAt',
-            'createdAt',
-            'updatedAt'
-          ])
-        );
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'state',
+          'isVisible',
+          'lastSeenAt',
+          'createdAt',
+          'updatedAt'
+        ]);
     }
 
     // =========================================================
@@ -747,12 +278,15 @@ service cloud.firestore {
     // =========================================================
     match /usernames/{username} {
       allow get: if isSignedIn() && isValidUsernameId(username);
-      allow create: if isVerifiedUser()
+      allow create: if isSignedIn()
         && isValidUsernameId(username)
-        && isValidUsernameClaim(incoming(), username)
+        && incoming().keys().hasAll(['uid', 'username', 'createdAt'])
+        && incoming().keys().hasOnly(['uid', 'username', 'createdAt'])
+        && incoming().uid == request.auth.uid
+        && incoming().username == username
         && incoming().createdAt == request.time
         && !exists(/databases/$(database)/documents/usernames/$(username));
-      allow delete: if isVerifiedUser()
+      allow delete: if isSignedIn()
         && isValidUsernameId(username)
         && existing().uid == request.auth.uid;
     }
@@ -761,9 +295,159 @@ service cloud.firestore {
     // 4. Direct & Group Conversations (/conversations/{conversationId})
     // =========================================================
     match /conversations/{conversationId} {
+      function isGroupAdmin(cId) {
+        return exists(/databases/$(database)/documents/conversations/$(cId))
+          && get(/databases/$(database)/documents/conversations/$(cId)).data.type == 'group'
+          && 'adminIds' in get(/databases/$(database)/documents/conversations/$(cId)).data
+          && request.auth.uid in get(/databases/$(database)/documents/conversations/$(cId)).data.adminIds;
+      }
+
+      function isValidConversation(data, cId) {
+        return data.type is string
+          && data.lastMessageText is string
+          && data.lastMessageText.size() <= 240
+          && data.lastMessageSenderId is string
+          && data.lastMessageSenderId.size() <= 128
+          && data.lastMessageAt is timestamp
+          && (
+            !('disappearingTimerSeconds' in data)
+            || (
+              data.disappearingTimerSeconds is int
+              && data.disappearingTimerSeconds in [0, 300, 3600, 86400, 604800, 2592000]
+            )
+          )
+          && (!('pinnedMessageId' in data) || data.pinnedMessageId == null || (data.pinnedMessageId is string && data.pinnedMessageId.size() <= 128))
+          && (!('pinnedMessagePreview' in data) || data.pinnedMessagePreview == null || (data.pinnedMessagePreview is string && data.pinnedMessagePreview.size() <= 240))
+          && (!('pinnedByName' in data) || data.pinnedByName == null || (data.pinnedByName is string && data.pinnedByName.size() <= 80))
+          && data.createdAt is timestamp
+          && data.updatedAt is timestamp
+          && (
+            (
+              data.keys().hasAll([
+                'type',
+                'participantA',
+                'participantB',
+                'participants',
+                'createdBy',
+                'lastMessageText',
+                'lastMessageSenderId',
+                'lastMessageAt',
+                'createdAt',
+                'updatedAt'
+              ])
+              && data.keys().hasOnly([
+                'type',
+                'participantA',
+                'participantB',
+                'participants',
+                'createdBy',
+                'lastMessageText',
+                'lastMessageSenderId',
+                'lastMessageAt',
+                'disappearingTimerSeconds',
+                'pinnedMessageId',
+                'pinnedMessagePreview',
+                'pinnedByName',
+                'createdAt',
+                'updatedAt'
+              ])
+              && data.type == 'direct'
+              && isValidId(data.participantA)
+              && isValidId(data.participantB)
+              && data.participantA < data.participantB
+              && cId == 'dm_' + data.participantA + '_' + data.participantB
+              && isValidParticipantsPair(data.participants)
+              && data.participants[0] == data.participantA
+              && data.participants[1] == data.participantB
+              && isValidId(data.createdBy)
+              && data.createdBy in data.participants
+            )
+            ||
+            (
+              data.keys().hasAll([
+                'type',
+                'title',
+                'participants',
+                'adminIds',
+                'createdBy',
+                'lastMessageText',
+                'lastMessageSenderId',
+                'lastMessageAt',
+                'createdAt',
+                'updatedAt'
+              ])
+              && data.keys().hasOnly([
+                'type',
+                'title',
+                'description',
+                'avatarUrl',
+                'participants',
+                'adminIds',
+                'createdBy',
+                'lastMessageText',
+                'lastMessageSenderId',
+                'lastMessageAt',
+                'disappearingTimerSeconds',
+                'onlyAdminsCanMessage',
+                'onlyAdminsCanEditInfo',
+                'pinnedMessageId',
+                'pinnedMessagePreview',
+                'pinnedByName',
+                'createdAt',
+                'updatedAt'
+              ])
+              && data.type == 'group'
+              && cId.matches('^grp_[a-zA-Z0-9_\\-]+$')
+              && data.title is string
+              && data.title.size() >= 1
+              && data.title.size() <= 80
+              && (!('description' in data) || (data.description is string && data.description.size() <= 300))
+              && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 150000))
+              && (!('onlyAdminsCanMessage' in data) || data.onlyAdminsCanMessage is bool)
+              && (!('onlyAdminsCanEditInfo' in data) || data.onlyAdminsCanEditInfo is bool)
+              && isValidParticipantsList(data.participants)
+              && data.adminIds is list
+              && data.adminIds.size() >= 1
+              && data.adminIds.size() <= 10
+              && isValidId(data.adminIds[0])
+              && isValidId(data.createdBy)
+            )
+          );
+      }
+
+      function isValidReaction(data, cId) {
+        return data.keys().hasAll([
+            'conversationId',
+            'messageId',
+            'userId',
+            'emoji',
+            'participants',
+            'createdAt'
+          ])
+          && data.keys().hasOnly([
+            'conversationId',
+            'messageId',
+            'userId',
+            'emoji',
+            'participants',
+            'createdAt'
+          ])
+          && data.conversationId is string
+          && data.conversationId == cId
+          && isValidId(data.messageId)
+          && isValidId(data.userId)
+          && data.userId == request.auth.uid
+          && data.emoji is string
+          && data.emoji.size() >= 1
+          && data.emoji.size() <= 32
+          && isValidParticipantsList(data.participants)
+          && data.userId in data.participants
+          && data.createdAt is timestamp;
+      }
+
       allow get: if isSignedIn()
         && isValidId(conversationId)
-        && (resource == null || request.auth.uid in existing().participants || existing().type == 'group');
+        && (resource == null || request.auth.uid in existing().participants);
       allow list: if isSignedIn() && request.auth.uid in existing().participants;
       allow create: if isVerifiedUser()
         && isValidId(conversationId)
@@ -789,11 +473,13 @@ service cloud.firestore {
         );
       allow update: if isVerifiedUser()
         && isValidId(conversationId)
-        && isValidConversation(incoming(), conversationId)
         && incoming().type == existing().type
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
+        && incoming().lastMessageText is string
+        && incoming().lastMessageText.size() <= 240
+        && isValidParticipantsList(incoming().participants)
         && (
           // Action 1: Any participant updates latest message preview, disappearing timer, or pinned message (Direct & Group)
           (
@@ -893,6 +579,46 @@ service cloud.firestore {
 
       // 4a. Conversation Members, Read Receipts, Preferences & Live Typing
       match /members/{memberId} {
+        function isValidMember(data, cId, mId) {
+          return data.keys().hasAll([
+              'conversationId',
+              'userId',
+              'participants',
+              'role',
+              'joinedAt',
+              'lastReadAt',
+              'updatedAt'
+            ])
+            && data.keys().hasOnly([
+              'conversationId',
+              'userId',
+              'participants',
+              'role',
+              'joinedAt',
+              'lastReadAt',
+              'isPinned',
+              'isMuted',
+              'isArchived',
+              'typingAt',
+              'updatedAt'
+            ])
+            && data.conversationId is string
+            && data.conversationId == cId
+            && isValidId(data.userId)
+            && data.userId == mId
+            && isValidParticipantsList(data.participants)
+            && data.userId in data.participants
+            && data.role is string
+            && data.role in ['owner', 'admin', 'member']
+            && data.joinedAt is timestamp
+            && data.lastReadAt is timestamp
+            && (!('isPinned' in data) || data.isPinned is bool)
+            && (!('isMuted' in data) || data.isMuted is bool)
+            && (!('isArchived' in data) || data.isArchived is bool)
+            && (!('typingAt' in data) || data.typingAt == null || data.typingAt is timestamp)
+            && data.updatedAt is timestamp;
+        }
+
         allow get: if isSignedIn()
           && isValidId(conversationId)
           && isValidId(memberId)
@@ -911,7 +637,6 @@ service cloud.firestore {
         allow update: if isVerifiedUser()
           && isValidId(conversationId)
           && isValidId(memberId)
-          && isValidMember(incoming(), conversationId, memberId)
           && incoming().conversationId == existing().conversationId
           && incoming().userId == existing().userId
           && incoming().joinedAt == existing().joinedAt
@@ -970,6 +695,102 @@ service cloud.firestore {
 
       // 4b. Conversation Messages
       match /messages/{messageId} {
+        function isValidMessage(data, cId) {
+          return data.keys().hasAll([
+              'conversationId',
+              'senderId',
+              'participants',
+              'content',
+              'messageType',
+              'replyToMessageId',
+              'replySenderName',
+              'replyExcerpt',
+              'attachments',
+              'isEdited',
+              'editedAt',
+              'isDeleted',
+              'deletedAt',
+              'createdAt',
+              'updatedAt'
+            ])
+            && data.keys().hasOnly([
+              'conversationId',
+              'senderId',
+              'participants',
+              'content',
+              'messageType',
+              'replyToMessageId',
+              'replySenderName',
+              'replyExcerpt',
+              'attachments',
+              'isEdited',
+              'editedAt',
+              'isDeleted',
+              'deletedAt',
+              'isForwarded',
+              'hiddenBy',
+              'starredBy',
+              'isMediaPurgedForStorage',
+              'readBy',
+              'readAt',
+              'expiresAt',
+              'ttlSeconds',
+              'createdAt',
+              'updatedAt'
+            ])
+            && data.conversationId is string
+            && data.conversationId == cId
+            && isValidId(data.senderId)
+            && isValidParticipantsList(data.participants)
+            && data.senderId in data.participants
+            && data.content is string
+            && data.content.size() <= 4000
+            && data.messageType is string
+            && data.messageType in ['text', 'image', 'file', 'audio', 'video', 'system']
+            && data.replyToMessageId is string
+            && data.replyToMessageId.size() <= 128
+            && data.replySenderName is string
+            && data.replySenderName.size() <= 80
+            && data.replyExcerpt is string
+            && data.replyExcerpt.size() <= 240
+            && data.attachments is list
+            && data.attachments.size() <= 5
+            && (
+              data.attachments.size() < 1
+              || (
+                data.attachments[0] is map
+                && data.attachments[0].keys().hasAll(['id', 'storagePath', 'fileName', 'mimeType', 'fileSize'])
+                && data.attachments[0].id is string
+                && data.attachments[0].storagePath is string
+                && data.attachments[0].fileName is string
+                && data.attachments[0].mimeType is string
+                && data.attachments[0].fileSize is int
+                && data.attachments[0].fileSize > 0
+                && data.attachments[0].fileSize <= 104857600
+              )
+            )
+            && data.isEdited is bool
+            && (data.editedAt == null || data.editedAt is timestamp)
+            && data.isDeleted is bool
+            && (data.deletedAt == null || data.deletedAt is timestamp)
+            && (!('isForwarded' in data) || data.isForwarded is bool)
+            && (!('hiddenBy' in data) || (data.hiddenBy is list && data.hiddenBy.size() <= 20))
+            && (!('starredBy' in data) || (data.starredBy is list && data.starredBy.size() <= 20))
+            && (!('isMediaPurgedForStorage' in data) || data.isMediaPurgedForStorage is bool)
+            && (!('readBy' in data) || (data.readBy is string && data.readBy.size() <= 128))
+            && (!('readAt' in data) || data.readAt == null || data.readAt is timestamp)
+            && (!('expiresAt' in data) || data.expiresAt == null || data.expiresAt is timestamp)
+            && (
+              !('ttlSeconds' in data)
+              || (
+                data.ttlSeconds is int
+                && data.ttlSeconds in [0, 300, 3600, 86400, 604800, 2592000]
+              )
+            )
+            && data.createdAt is timestamp
+            && data.updatedAt is timestamp;
+        }
+
         allow get: if isSignedIn()
           && isValidId(conversationId)
           && isValidId(messageId)
@@ -998,7 +819,6 @@ service cloud.firestore {
         allow update: if isVerifiedUser()
           && isValidId(conversationId)
           && isValidId(messageId)
-          && isValidMessage(incoming(), conversationId)
           && incoming().conversationId == existing().conversationId
           && incoming().senderId == existing().senderId
           && incoming().participants == existing().participants
@@ -1006,6 +826,8 @@ service cloud.firestore {
           && incoming().replyToMessageId == existing().replyToMessageId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
+          && incoming().content is string
+          && incoming().content.size() <= 4000
           && isConversationMember(conversationId)
           && (
             // Action 1: Sender edits own message or caption within 24 hours of sending
@@ -1119,7 +941,8 @@ service cloud.firestore {
             && isValidId(conversationId)
             && isValidId(messageId)
             && isValidId(reactionId)
-            && isValidMessageReaction(incoming(), conversationId, messageId)
+            && isValidReaction(incoming(), conversationId)
+            && incoming().messageId == messageId
             && incoming().createdAt == request.time
             && isConversationMember(conversationId)
             && incoming().participants == get(/databases/$(database)/documents/conversations/$(conversationId)).data.participants
@@ -1154,6 +977,20 @@ service cloud.firestore {
           && existing().userId == request.auth.uid
           && isConversationMember(conversationId);
       }
+
+      // 4d. E2EE v2 Wrapped Conversation Keys (/conversations/{conversationId}/keys/{keyId})
+      match /keys/{keyId} {
+        allow get, list: if isSignedIn()
+          && isValidId(conversationId)
+          && isConversationMember(conversationId);
+        allow create, update: if isVerifiedUser()
+          && isValidId(conversationId)
+          && isValidId(keyId)
+          && isConversationMember(conversationId)
+          && incoming().conversationId == conversationId
+          && incoming().epoch is int
+          && incoming().wrappedKeys is map;
+      }
     }
 
     // =========================================================
@@ -1166,7 +1003,35 @@ service cloud.firestore {
       allow list: if isSignedIn() && existing().isActive == true;
       allow create: if isVerifiedUser()
         && isValidId(storyId)
-        && isValidStory(incoming())
+        && incoming().keys().hasAll([
+            'authorId',
+            'authorName',
+            'authorUsername',
+            'authorAvatarUrl',
+            'mediaType',
+            'textContent',
+            'backgroundStyle',
+            'storagePath',
+            'isActive',
+            'createdAt',
+            'expiresAt'
+          ])
+        && incoming().authorId == request.auth.uid
+        && incoming().authorName is string
+        && incoming().authorName.size() >= 1
+        && incoming().authorName.size() <= 80
+        && isValidUsernameId(incoming().authorUsername)
+        && incoming().authorAvatarUrl is string
+        && incoming().authorAvatarUrl.size() <= 150000
+        && incoming().mediaType in ['text', 'image', 'video']
+        && incoming().textContent is string
+        && incoming().textContent.size() <= 400
+        && incoming().storagePath is string
+        && incoming().storagePath.size() <= 512
+        && (
+          (incoming().mediaType == 'text' && incoming().storagePath == '' && incoming().textContent.size() >= 1)
+          || (incoming().mediaType in ['image', 'video'] && incoming().storagePath.matches('^story_' + incoming().authorId + '/[a-zA-Z0-9._\\-]+$'))
+        )
         && incoming().isActive == true
         && incoming().createdAt == request.time
         && incoming().expiresAt > request.time
@@ -1197,7 +1062,12 @@ service cloud.firestore {
         allow create: if isVerifiedUser()
           && isValidId(storyId)
           && isValidId(viewerId)
-          && isValidStoryView(incoming(), storyId, viewerId)
+          && incoming().storyId == storyId
+          && incoming().viewerId == viewerId
+          && incoming().viewerId == request.auth.uid
+          && incoming().viewerName is string
+          && incoming().viewerName.size() >= 1
+          && incoming().viewerName.size() <= 80
           && incoming().viewedAt == request.time
           && exists(/databases/$(database)/documents/stories/$(storyId))
           && incoming().storyAuthorId == get(/databases/$(database)/documents/stories/$(storyId)).data.authorId;
@@ -1205,7 +1075,8 @@ service cloud.firestore {
           && isValidId(storyId)
           && isValidId(viewerId)
           && viewerId == request.auth.uid
-          && isValidStoryView(incoming(), storyId, viewerId)
+          && incoming().storyId == storyId
+          && incoming().viewerId == viewerId
           && incoming().storyAuthorId == existing().storyAuthorId
           && incoming().viewedAt == request.time;
       }
@@ -1217,18 +1088,27 @@ service cloud.firestore {
     match /calls/{callId} {
       allow get: if isSignedIn()
         && isValidId(callId)
-        && (resource == null || request.auth.uid in existing().participants);
+        && (
+          resource == null
+          || (
+            request.auth.uid in existing().participants
+            && (!('conversationId' in existing()) || existing().conversationId == '' || isConversationMember(existing().conversationId))
+          )
+        );
       allow list: if isSignedIn()
-        && request.auth.uid in existing().participants;
-      allow create: if isSignedIn()
+        && request.auth.uid in existing().participants
+        && (!('conversationId' in existing()) || existing().conversationId == '' || isConversationMember(existing().conversationId));
+      allow create: if isVerifiedUser()
         && isValidId(callId)
         && incoming().callId == callId
         && incoming().callerId == request.auth.uid
         && isValidParticipantsList(incoming().participants)
         && request.auth.uid in incoming().participants
+        && 'conversationId' in incoming()
+        && isConversationMember(incoming().conversationId)
         && incoming().mode in ['audio', 'video']
         && incoming().status in ['ringing', 'accepted'];
-      allow update: if isSignedIn()
+      allow update: if isVerifiedUser()
         && isValidId(callId)
         && (
           request.auth.uid in existing().participants
@@ -1238,11 +1118,14 @@ service cloud.firestore {
             && request.auth.uid in incoming().participants
           )
         )
+        && 'conversationId' in incoming()
+        && isConversationMember(incoming().conversationId)
         && incoming().mode in ['audio', 'video']
         && incoming().status in ['ringing', 'accepted', 'declined', 'ended'];
-      allow delete: if isSignedIn()
+      allow delete: if isVerifiedUser()
         && isValidId(callId)
-        && request.auth.uid in existing().participants;
+        && request.auth.uid in existing().participants
+        && (!('conversationId' in existing()) || existing().conversationId == '' || isConversationMember(existing().conversationId));
     }
 
     // =========================================================
@@ -1309,6 +1192,31 @@ service cloud.firestore {
         && isValidId(friendshipId)
         && request.auth.uid in existing().participants
         && (existing().status != 'blocked' || existing().requesterId == request.auth.uid);
+    }
+
+    // =========================================================
+    // 8. Admin Moderation: Reports (/reports/{reportId}) & Bans (/bans/{userId})
+    // =========================================================
+    match /reports/{reportId} {
+      allow get, list: if isAdmin();
+      allow create: if isVerifiedUser()
+        && isValidId(reportId)
+        && incoming().reporterId == request.auth.uid
+        && 'targetUserId' in incoming()
+        && isValidId(incoming().targetUserId)
+        && 'reason' in incoming()
+        && incoming().reason is string
+        && incoming().reason.size() >= 1
+        && incoming().reason.size() <= 1000;
+      allow update, delete: if isAdmin() && isValidId(reportId);
+    }
+
+    match /bans/{userId} {
+      allow get: if isSignedIn()
+        && isValidId(userId)
+        && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if isAdmin() && isValidId(userId);
     }
   }
 }

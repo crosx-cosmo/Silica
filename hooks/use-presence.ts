@@ -2,9 +2,9 @@
 
 import * as React from 'react';
 import {
-  PRESENCE_HEARTBEAT_MS,
   getOwnPresence,
   markUserOffline,
+  registerRtdbPresenceConnection,
   resolvePresence,
   subscribeToUsersPresence,
   writeUserPresence,
@@ -14,9 +14,9 @@ import {
 import type { UserStatus } from '@/types/database.types';
 
 /**
- * Publishes the authenticated user's live presence heartbeat to Firestore (/presence/{uid}),
- * handles browser online/offline/focus/pagehide lifecycle events, and supports an
- * optional "Appear Offline" privacy toggle synced across sessions.
+ * Publishes the authenticated user's live presence to Firebase Realtime Database
+ * using `.info/connected` and `onDisconnect()`, with `lastSeenAt` in Firestore
+ * updated ONLY on disconnect or offline toggle (zero 25s Firestore heartbeat writes).
  */
 export function useOwnPresence(userId: string | null, emailVerified: boolean) {
   const [appearOffline, setAppearOfflineState] = React.useState(false);
@@ -47,57 +47,40 @@ export function useOwnPresence(userId: string | null, emailVerified: boolean) {
 
     let isCancelled = false;
 
-    const publishHeartbeat = (syncProfileStatus = false) => {
-      if (isCancelled) return;
-      if (typeof navigator !== 'undefined' && !navigator.onLine) {
-        setIsBrowserOnline(false);
-        return;
-      }
-      setIsBrowserOnline(true);
-
-      const hidden = appearOfflineRef.current;
-      void writeUserPresence(userId, hidden ? 'offline' : 'online', {
-        isVisible: !hidden,
-        syncProfileStatus,
-      });
-    };
-
-    // Restore user's saved visibility preference before starting heartbeat
+    // Restore user's saved visibility preference from Firestore once on startup
     void getOwnPresence(userId).then((existing) => {
       if (isCancelled) return;
       const shouldHide = existing ? !existing.isVisible : false;
       appearOfflineRef.current = shouldHide;
       setAppearOfflineState(shouldHide);
-      publishHeartbeat(true);
+      void writeUserPresence(userId, shouldHide ? 'offline' : 'online', {
+        isVisible: !shouldHide,
+      });
     });
 
-    const heartbeatTimer = window.setInterval(() => {
-      if (!appearOfflineRef.current && navigator.onLine) {
-        publishHeartbeat(false);
+    // Subscribe to Firebase Realtime Database `.info/connected` with `onDisconnect()`
+    const unsubscribeRtdb = registerRtdbPresenceConnection(
+      userId,
+      () => !appearOfflineRef.current,
+      (connected) => {
+        if (!isCancelled) {
+          setIsBrowserOnline(connected);
+        }
       }
-    }, PRESENCE_HEARTBEAT_MS);
+    );
 
     const handleOnline = () => {
       setIsBrowserOnline(true);
-      publishHeartbeat(true);
+      const hidden = appearOfflineRef.current;
+      void writeUserPresence(userId, hidden ? 'offline' : 'online', {
+        isVisible: !hidden,
+      });
     };
 
     const handleOffline = () => {
       setIsBrowserOnline(false);
       if (!appearOfflineRef.current) {
         void markUserOffline(userId);
-      }
-    };
-
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible' && !appearOfflineRef.current) {
-        publishHeartbeat(true);
-      }
-    };
-
-    const handleFocus = () => {
-      if (!appearOfflineRef.current && navigator.onLine) {
-        publishHeartbeat(false);
       }
     };
 
@@ -109,20 +92,16 @@ export function useOwnPresence(userId: string | null, emailVerified: boolean) {
 
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
-    window.addEventListener('focus', handleFocus);
     window.addEventListener('pagehide', handlePageHide);
     window.addEventListener('beforeunload', handlePageHide);
-    document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
       isCancelled = true;
-      window.clearInterval(heartbeatTimer);
+      unsubscribeRtdb();
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
-      window.removeEventListener('focus', handleFocus);
       window.removeEventListener('pagehide', handlePageHide);
       window.removeEventListener('beforeunload', handlePageHide);
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, [userId, emailVerified]);
 
@@ -138,9 +117,8 @@ export function useOwnPresence(userId: string | null, emailVerified: boolean) {
 }
 
 /**
- * Subscribes in real time to Firestore presence documents for a list of partner user IDs
- * and periodically re-evaluates heartbeat freshness so disconnected users flip offline cleanly
- * without triggering unnecessary re-renders when no user's online/offline status changed.
+ * Subscribes in real time to Firebase Realtime Database (`status/{uid}`) and Firestore (`presence/{uid}`)
+ * for a list of partner user IDs.
  */
 export function useUsersPresence(partnerIds: string[]) {
   const idsKey = React.useMemo(() => {
@@ -198,13 +176,8 @@ export function useUsersPresence(partnerIds: string[]) {
       recomputePresence(records, Date.now());
     });
 
-    const interval = window.setInterval(() => {
-      recomputePresence(latestRecordsRef.current, Date.now());
-    }, 20_000);
-
     return () => {
       unsubscribe();
-      window.clearInterval(interval);
     };
   }, [idsKey]);
 
@@ -222,4 +195,3 @@ export function useUsersPresence(partnerIds: string[]) {
     onlineCount,
   };
 }
-

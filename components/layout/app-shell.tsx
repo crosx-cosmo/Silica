@@ -73,6 +73,7 @@ import {
   pinConversationMessage,
   joinGroupViaInviteLink,
   deleteGroupConversation,
+  deleteConversationForUser,
   addGroupMembers,
   removeGroupMember,
   leaveGroupConversation,
@@ -1036,12 +1037,56 @@ export function AppShell() {
       if (!user) return;
       const res = await removeOrCancelFriendship(user.id, otherUserId);
       if (!res.success) {
-        toast.error(res.error || 'Could not remove friend request.');
+        toast.error(res.error || 'Could not remove friend.');
         return;
       }
-      toast.info('Friend request removed.');
+      toast.info('Removed from friends.');
     },
     [user]
+  );
+
+  const handleDeleteConversationFromList = React.useCallback(
+    async (conversationId: string) => {
+      if (!user || !conversationId) return;
+      const uid = user.id;
+      const res = await deleteConversationForUser(conversationId, uid);
+      if (!res.success) {
+        toast.error(res.error || 'Could not delete chat from list.');
+        return;
+      }
+      if (selectedConversationId === conversationId) {
+        setSelectedConversationId(null);
+      }
+      setConversationsState((prev) => ({
+        ...prev,
+        items: prev.items.filter((c) => c.id !== conversationId),
+      }));
+      toast.success('Chat deleted from your chat list.');
+    },
+    [user, selectedConversationId]
+  );
+
+  const handleRemoveFriendFromChat = React.useCallback(
+    async (targetUserId: string, conversationId?: string) => {
+      if (!user || !targetUserId) return;
+      const res = await removeOrCancelFriendship(user.id, targetUserId);
+      if (!res.success) {
+        toast.error(res.error || 'Could not remove friend.');
+        return;
+      }
+      if (conversationId) {
+        await deleteConversationForUser(conversationId, user.id);
+        if (selectedConversationId === conversationId) {
+          setSelectedConversationId(null);
+        }
+        setConversationsState((prev) => ({
+          ...prev,
+          items: prev.items.filter((c) => c.id !== conversationId),
+        }));
+      }
+      toast.success('Removed from friends and cleared from chat list.');
+    },
+    [user, selectedConversationId]
   );
 
   // Bi-directional Contact Block & Unblock handlers
@@ -1956,6 +2001,12 @@ export function AppShell() {
                 onToggleArchive={(id, next) =>
                   void handleToggleConversationPref(id, 'isArchived', next)
                 }
+                onDeleteConversation={(conv) => void handleDeleteConversationFromList(conv.id)}
+                onRemoveFriend={(conv) => {
+                  if (conv.other_participant?.id) {
+                    void handleRemoveFriendFromChat(conv.other_participant.id, conv.id);
+                  }
+                }}
                 onInspectProfile={(p) => setInspectedListProfile(p)}
                 isLoading={isLoadingConversations}
                 error={conversationsError}
@@ -1994,6 +2045,12 @@ export function AppShell() {
                 onToggleArchive={(id, next) =>
                   void handleToggleConversationPref(id, 'isArchived', next)
                 }
+                onDeleteConversation={(conv) => void handleDeleteConversationFromList(conv.id)}
+                onRemoveFriend={(conv) => {
+                  if (conv.other_participant?.id) {
+                    void handleRemoveFriendFromChat(conv.other_participant.id, conv.id);
+                  }
+                }}
                 onInspectProfile={(p) => setInspectedListProfile(p)}
                 isLoading={isLoadingConversations}
                 error={conversationsError}
@@ -2507,6 +2564,10 @@ export function AppShell() {
                   onPinMessage={(msg) => handlePinMessage(selectedConversation.id, msg)}
                   onBlockUser={handleBlockUser}
                   onUnblockUser={handleUnblockUser}
+                  onRemoveFriend={(targetUserId) =>
+                    handleRemoveFriendFromChat(targetUserId, selectedConversation.id)
+                  }
+                  onDeleteConversation={(convId) => handleDeleteConversationFromList(convId)}
                 />
               </div>
             ) : (
@@ -2610,7 +2671,7 @@ export function AppShell() {
             <span className="font-bold text-[#1D1B2B] dark:text-white">Silica</span>
             <span aria-hidden="true" className="opacity-45">·</span>
             <span className="truncate hidden sm:inline">
-              SubtleCrypto AES-256-GCM Encrypted Workspace
+              High Security Protected Workspace
             </span>
           </div>
 

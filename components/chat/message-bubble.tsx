@@ -39,6 +39,7 @@ import {
   Star,
   Pin,
   HardDrive,
+  Eye,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { toast } from 'sonner';
@@ -208,6 +209,14 @@ function InlineMessageEditor({
   );
 }
 
+export interface SeenByUserEntry {
+  id: string;
+  displayName: string;
+  username?: string;
+  avatarUrl?: string | null;
+  seenAt?: string | null;
+}
+
 export interface MessageBubbleProps {
   message: ExtendedMessage;
   isCurrentUser: boolean;
@@ -215,6 +224,7 @@ export interface MessageBubbleProps {
   otherParticipantName?: string;
   senderProfile?: UserProfile | null;
   otherParticipantLastReadAt?: string | null;
+  seenByUsers?: SeenByUserEntry[];
   isLatestReadMessage?: boolean;
   readReceiptsEnabled?: boolean;
   isEditing?: boolean;
@@ -400,6 +410,12 @@ export function areMessageBubblePropsEqual(
     return false;
   }
 
+  const prevSeenCount = prev.seenByUsers?.length || 0;
+  const nextSeenCount = next.seenByUsers?.length || 0;
+  if (prevSeenCount !== nextSeenCount) {
+    return false;
+  }
+
   // Compare quoted reply preview
   const rA = mA.reply_to;
   const rB = mB.reply_to;
@@ -465,6 +481,7 @@ function MessageBubbleComponent({
   otherParticipantName,
   senderProfile,
   otherParticipantLastReadAt,
+  seenByUsers = [],
   isLatestReadMessage = false,
   readReceiptsEnabled = true,
   isEditing = false,
@@ -490,6 +507,7 @@ function MessageBubbleComponent({
   const [copied, setCopied] = React.useState(false);
   const [showReactionPicker, setShowReactionPicker] = React.useState(false);
   const [showHoldMenu, setShowHoldMenu] = React.useState(false);
+  const [showSeenByList, setShowSeenByList] = React.useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = React.useState(false);
   const [isDeleting, setIsDeleting] = React.useState(false);
   const [isDeletingForMe, setIsDeletingForMe] = React.useState(false);
@@ -1013,12 +1031,12 @@ function MessageBubbleComponent({
               }`}
               title={
                 message.e2ee_verified !== false
-                  ? 'End-to-End Encrypted • SubtleCrypto AES-256-GCM Verified'
-                  : 'Encrypted payload • Key mismatch or unverified'
+                  ? 'Private Message Lock • High Security Verified'
+                  : 'Protected message • Unverified device'
               }
             >
               <Lock className="h-2.5 w-2.5 shrink-0" />
-              <span className="hidden sm:inline">E2EE</span>
+              <span className="hidden sm:inline">Protected</span>
             </span>
           )}
 
@@ -1100,6 +1118,64 @@ function MessageBubbleComponent({
               )}
 
               <div className="space-y-0.5 text-xs">
+                {/* Who Seen My Message Section inside Click & Hold Menu */}
+                {!isDeleted && (
+                  <div className="mb-1 rounded-xl border border-[#ECE8FB] bg-[#FAF9FF] p-1.5 dark:border-[#2F2B46] dark:bg-[#221F36]">
+                    <button
+                      type="button"
+                      onClick={() => setShowSeenByList((prev) => !prev)}
+                      className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 font-semibold text-[#1D1B2B] hover:bg-[#EFEAFF] dark:text-[#F4F3FA] dark:hover:bg-[#2C2847] cursor-pointer"
+                    >
+                      <span className="flex items-center gap-2">
+                        <Eye className="h-3.5 w-3.5 text-[#3B82F6] dark:text-[#38BDF8]" />
+                        <span>Who Seen Message</span>
+                      </span>
+                      <span className="inline-flex items-center gap-1 rounded-full bg-[#3B82F6]/15 px-2 py-0.5 font-mono text-[0.625rem] font-bold text-[#2563EB] dark:bg-[#38BDF8]/20 dark:text-[#38BDF8]">
+                        <CheckCheck className="h-3 w-3" />
+                        <span>{seenByUsers.length}</span>
+                      </span>
+                    </button>
+
+                    {showSeenByList && (
+                      <div className="mt-1.5 max-h-36 space-y-1 overflow-y-auto border-t border-[#E6E1F8] pt-1.5 px-1 dark:border-[#342F50]">
+                        {seenByUsers.length === 0 ? (
+                          <p className="py-1.5 text-center text-[0.6875rem] text-[#8E89A6] dark:text-[#9D98B5]">
+                            No one has seen this message yet
+                          </p>
+                        ) : (
+                          seenByUsers.map((viewer) => (
+                            <div
+                              key={viewer.id}
+                              className="flex items-center justify-between gap-2 rounded-lg bg-white px-2 py-1.5 dark:bg-[#191729]"
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <Avatar
+                                  src={viewer.avatarUrl}
+                                  fallbackText={viewer.displayName}
+                                  size="xs"
+                                />
+                                <div className="min-w-0">
+                                  <p className="truncate text-[0.71875rem] font-semibold text-[#1D1B2B] dark:text-white">
+                                    {viewer.displayName}
+                                  </p>
+                                  {viewer.username && (
+                                    <p className="truncate text-[0.59375rem] text-[#7D7896] dark:text-[#A49FC0]">
+                                      @{viewer.username}
+                                    </p>
+                                  )}
+                                </div>
+                              </div>
+                              <span className="shrink-0 font-mono text-[0.59375rem] font-medium text-[#3B82F6] dark:text-[#38BDF8]">
+                                {viewer.seenAt ? formatTimestamp(viewer.seenAt) : 'Seen'}
+                              </span>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {!isDeleted && onReply && (
                   <button
                     type="button"

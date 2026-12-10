@@ -1,5 +1,11 @@
 import { S3Client } from '@aws-sdk/client-s3';
+import { createHash } from 'crypto';
 import { resolveFirebaseConfig } from '@/lib/firebase/client';
+import {
+  checkRateLimitRedis,
+  getRedisCache,
+  setRedisCache,
+} from '@/lib/redis/upstash';
 
 export interface R2StorageConfig {
   client: S3Client;
@@ -17,47 +23,18 @@ export interface R2EnvConfigSummary {
 
 let cachedR2Config: R2StorageConfig | null = null;
 
-/**
- * In-memory 60s TTL cache for verified Firebase ID tokens so batch media requests
- * do not make redundant external calls to identitytoolkit.googleapis.com.
- */
-const verifiedTokenCache = new Map<
-  string,
-  { uid: string; email?: string; expiresAt: number }
->();
 const TOKEN_CACHE_TTL_MS = 60_000;
-
-/**
- * In-memory 30s TTL cache for Firestore conversation membership verification
- * so batch signing / downloading multiple attachments doesn't trigger redundant REST calls.
- */
-const conversationMembershipCache = new Map<string, { allowed: boolean; expiresAt: number }>();
 const MEMBERSHIP_CACHE_TTL_MS = 30_000;
-const MAX_CACHE_ENTRIES = 500;
-
-/**
- * Per-UID sliding-window rate limiter for attachment API endpoints.
- */
-const rateLimitBuckets = new Map<string, { count: number; resetAt: number }>();
 const RATE_WINDOW_MS = 60_000;
 
-export function checkAttachmentRateLimit(uid: string, maxRequestsPerMinute = 120): boolean {
-  const now = Date.now();
-  if (rateLimitBuckets.size > 1000) {
-    for (const [k, v] of rateLimitBuckets.entries()) {
-      if (v.resetAt <= now) rateLimitBuckets.delete(k);
-    }
-  }
-  const existing = rateLimitBuckets.get(uid);
-  if (!existing || existing.resetAt <= now) {
-    rateLimitBuckets.set(uid, { count: 1, resetAt: now + RATE_WINDOW_MS });
-    return true;
-  }
-  if (existing.count >= maxRequestsPerMinute) {
-    return false;
-  }
-  existing.count += 1;
-  return true;
+/**
+ * Per-UID sliding-window rate limiter backed by Upstash Redis REST API.
+ */
+export async function checkAttachmentRateLimit(
+  uid: string,
+  maxRequestsPerMinute = 120
+): Promise<boolean> {
+  return checkRateLimitRedis(`attach:${uid}`, maxRequestsPerMinute, RATE_WINDOW_MS);
 }
 
 export function getR2Config(): R2EnvConfigSummary {
@@ -111,13 +88,17 @@ export function getR2Client(): R2StorageConfig | null {
   return cachedR2Config;
 }
 
+function hashTokenKey(idToken: string): string {
+  return createHash('sha256').update(idToken).digest('hex');
+}
+
 /**
  * Verifies a Firebase ID token from the Authorization Bearer header using
- * Google Identity Toolkit accounts:lookup endpoint with a 60s bounded in-memory cache.
+ * Google Identity Toolkit accounts:lookup endpoint with a 60s Upstash Redis cache.
  */
 export async function verifyBearerToken(
   authHeader: string | null
-): Promise<{ uid: string; email?: string; token: string } | null> {
+): Promise<{ uid: string; email?: string; emailVerified?: boolean; token: string } | null> {
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
     return null;
   }
@@ -125,10 +106,17 @@ export async function verifyBearerToken(
   const idToken = authHeader.slice('Bearer '.length).trim();
   if (!idToken) return null;
 
-  const now = Date.now();
-  const cached = verifiedTokenCache.get(idToken);
-  if (cached && cached.expiresAt > now) {
-    return { uid: cached.uid, email: cached.email, token: idToken };
+  const tokenCacheKey = `tok:${hashTokenKey(idToken)}`;
+  const cached = await getRedisCache<{ uid: string; email?: string; emailVerified?: boolean }>(
+    tokenCacheKey
+  );
+  if (cached && cached.uid) {
+    return {
+      uid: cached.uid,
+      email: cached.email,
+      emailVerified: cached.emailVerified,
+      token: idToken,
+    };
   }
 
   const { apiKey } = resolveFirebaseConfig();
@@ -147,22 +135,27 @@ export async function verifyBearerToken(
 
     if (!res.ok) return null;
     const data = (await res.json()) as {
-      users?: Array<{ localId?: string; email?: string }>;
+      users?: Array<{ localId?: string; email?: string; emailVerified?: boolean }>;
     };
     const user = data?.users?.[0];
     if (!user?.localId) return null;
 
-    if (verifiedTokenCache.size >= MAX_CACHE_ENTRIES) {
-      const oldestKey = verifiedTokenCache.keys().next().value;
-      if (oldestKey) verifiedTokenCache.delete(oldestKey);
-    }
-    verifiedTokenCache.set(idToken, {
+    await setRedisCache(
+      tokenCacheKey,
+      {
+        uid: user.localId,
+        email: user.email,
+        emailVerified: Boolean(user.emailVerified),
+      },
+      TOKEN_CACHE_TTL_MS
+    );
+
+    return {
       uid: user.localId,
       email: user.email,
-      expiresAt: now + TOKEN_CACHE_TTL_MS,
-    });
-
-    return { uid: user.localId, email: user.email, token: idToken };
+      emailVerified: Boolean(user.emailVerified),
+      token: idToken,
+    };
   } catch {
     return null;
   }
@@ -170,17 +163,16 @@ export async function verifyBearerToken(
 
 /**
  * Verifies whether a user is a participant of a conversation (group or direct) via Firestore REST API
- * using the caller's verified Firebase ID token, with a 30s in-memory cache.
+ * using the caller's verified Firebase ID token, with a 30s Upstash Redis cache.
  */
-async function verifyConversationMembershipWithToken(
+export async function verifyConversationMembershipWithToken(
   uid: string,
   idToken: string,
   conversationId: string
 ): Promise<boolean> {
-  const cacheKey = `${uid}:${conversationId}`;
-  const now = Date.now();
-  const cached = conversationMembershipCache.get(cacheKey);
-  if (cached && cached.expiresAt > now) {
+  const cacheKey = `mem:${uid}:${conversationId}`;
+  const cached = await getRedisCache<{ allowed: boolean }>(cacheKey);
+  if (cached !== null && typeof cached.allowed === 'boolean') {
     return cached.allowed;
   }
 
@@ -223,14 +215,7 @@ async function verifyConversationMembershipWithToken(
       ) || [];
     const allowed = participants.includes(uid);
 
-    if (conversationMembershipCache.size >= MAX_CACHE_ENTRIES) {
-      const oldestKey = conversationMembershipCache.keys().next().value;
-      if (oldestKey) conversationMembershipCache.delete(oldestKey);
-    }
-    conversationMembershipCache.set(cacheKey, {
-      allowed,
-      expiresAt: now + MEMBERSHIP_CACHE_TTL_MS,
-    });
+    await setRedisCache(cacheKey, { allowed }, MEMBERSHIP_CACHE_TTL_MS);
 
     return allowed;
   } catch {
@@ -253,18 +238,9 @@ function isDirectConversationParticipant(conversationId: string, uid: string): b
   return false;
 }
 
-export const SUPER_ADMIN_EMAIL = 'amalpradhan170@gmail.com';
-export const SUPER_ADMIN_BRIDGE_EMAIL = 'amalpradhan170.superadmin@silica.crosx.in';
-
-export function isSuperAdminEmail(email?: string | null): boolean {
-  if (!email) return false;
-  const clean = email.trim().toLowerCase();
-  return clean === SUPER_ADMIN_EMAIL || clean === SUPER_ADMIN_BRIDGE_EMAIL;
-}
-
 /**
  * Validates and authorizes an R2 storage path asynchronously (supports both direct chats,
- * group chats, stories, and avatars).
+ * group chats, stories, and avatars). No super-admin bypass is permitted for private media.
  */
 export async function parseAndAuthorizeStoragePathAsync(
   uid: string,
@@ -282,30 +258,14 @@ export async function parseAndAuthorizeStoragePathAsync(
     return { valid: false, reason: 'Invalid storage path.' };
   }
 
-  // Super Admin bypass for universal account impersonation, forwarding, and media moderation
-  const cachedToken = verifiedTokenCache.get(idToken);
-  if (cachedToken && isSuperAdminEmail(cachedToken.email)) {
-    return { valid: true };
-  }
-
   const syncResult = parseAndAuthorizeStoragePath(uid, storagePath, mode);
   if (syncResult.valid) {
     return syncResult;
   }
 
   const normalized = storagePath.trim();
-  if (
-    !normalized ||
-    normalized.includes('..') ||
-    normalized.startsWith('/') ||
-    normalized.includes('\\')
-  ) {
-    return { valid: false, reason: 'Invalid storage path.' };
-  }
-
   const segments = normalized.split('/');
 
-  // Support "conversations/{convId}/{senderId}/{file}", "{convId}/{senderId}/{file}", and 2-segment "{convId}/{senderId}_{file}"
   let conversationId = '';
   let senderId = '';
   let fileName = '';
@@ -386,6 +346,9 @@ export function parseAndAuthorizeStoragePath(
     if (!ownerId || !segments[2]) {
       return { valid: false, reason: 'Invalid story path.' };
     }
+    if (mode === 'write' && ownerId !== uid) {
+      return { valid: false, reason: 'Cannot upload story under another user ID.' };
+    }
     return { valid: true };
   }
 
@@ -394,6 +357,9 @@ export function parseAndAuthorizeStoragePath(
     const ownerId = segments[0].slice('story_'.length);
     if (!ownerId) {
       return { valid: false, reason: 'Invalid story scope.' };
+    }
+    if (mode === 'write' && ownerId !== uid) {
+      return { valid: false, reason: 'Cannot upload story under another user ID.' };
     }
     return { valid: true };
   }
@@ -407,6 +373,9 @@ export function parseAndAuthorizeStoragePath(
     if (!fileName || !isDirectConversationParticipant(conversationId, uid)) {
       return { valid: false, reason: 'Caller is not a participant in this conversation.' };
     }
+    if (mode === 'write' && !fileName.startsWith(`${uid}_`)) {
+      return { valid: false, reason: 'Sender ID mismatch on upload.' };
+    }
     return { valid: true };
   }
 
@@ -418,6 +387,10 @@ export function parseAndAuthorizeStoragePath(
     }
 
     if (conversationId.startsWith('story_')) {
+      const ownerId = conversationId.slice('story_'.length);
+      if (mode === 'write' && (ownerId !== uid || senderId !== uid)) {
+        return { valid: false, reason: 'Sender ID mismatch on story upload.' };
+      }
       return { valid: true };
     }
 
@@ -533,6 +506,7 @@ const EXTENSION_TO_MIME_MAP: Record<string, string> = {
   ppt: 'application/vnd.ms-powerpoint',
   pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
   rtf: 'application/rtf',
+  enc: 'application/octet-stream',
 };
 
 export function inferServerMimeType(fileName?: string, rawMimeType?: string): string {
@@ -612,11 +586,11 @@ export const ALLOWED_SERVER_MIME_TYPES = new Set([
   'application/octet-stream',
 ]);
 
-export const MAX_SERVER_FILE_SIZE = 100 * 1024 * 1024; // 100 MB (supports up to 5-minute video stories via R2 presigned PUT)
+export const MAX_SERVER_FILE_SIZE = 100 * 1024 * 1024; // 100 MB
 
 /**
- * Inspects file magic bytes for images and audio/video containers to prevent MIME spoofing
- * while allowing safe document, archive, audio, video, and media files.
+ * Inspects file magic bytes to prevent executable binaries while allowing
+ * client-side encrypted AES-GCM ciphertexts and media containers.
  */
 export function validateServerUploadFile(
   mimeType: string,
@@ -630,6 +604,10 @@ export function validateServerUploadFile(
 
   if (byteLength > MAX_SERVER_FILE_SIZE) {
     return { valid: false, error: 'File exceeds the 100MB maximum size limit.' };
+  }
+
+  if (headerBytes.length < 4) {
+    return { valid: false, error: 'File header magic bytes (headerHex) are required.' };
   }
 
   if (isBlockedExecutableFileName(fileName)) {
@@ -673,77 +651,3 @@ export function validateServerUploadFile(
 export function sanitizeHeaderFileName(name: string): string {
   return name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 120) || 'attachment';
 }
-
-const LOCAL_FALLBACK_ROOT = '/tmp/aurora-r2-fallback';
-
-/**
- * Resolves a safe local filesystem path under /tmp/aurora-r2-fallback for zero-config
- * local attachment persistence when Cloudflare R2 credentials are not configured.
- */
-async function resolveSafeLocalPath(storagePath: string): Promise<{
-  dataPath: string;
-  metaPath: string;
-} | null> {
-  const pathMod = await import('path');
-  const fsMod = await import('fs/promises');
-  const normalized = storagePath.trim().replace(/^\/+/, '');
-  if (!normalized || normalized.includes('..') || normalized.includes('\\')) {
-    return null;
-  }
-  const rootResolved = pathMod.resolve(LOCAL_FALLBACK_ROOT);
-  const targetResolved = pathMod.resolve(rootResolved, normalized);
-  if (!targetResolved.startsWith(rootResolved + pathMod.sep)) {
-    return null;
-  }
-  await fsMod.mkdir(pathMod.dirname(targetResolved), { recursive: true });
-  return {
-    dataPath: targetResolved,
-    metaPath: `${targetResolved}.meta.json`,
-  };
-}
-
-export async function saveLocalFallbackAttachment(
-  storagePath: string,
-  buffer: Buffer,
-  contentType: string
-): Promise<boolean> {
-  try {
-    const resolved = await resolveSafeLocalPath(storagePath);
-    if (!resolved) return false;
-    const fsMod = await import('fs/promises');
-    await fsMod.writeFile(resolved.dataPath, buffer);
-    await fsMod.writeFile(
-      resolved.metaPath,
-      JSON.stringify({ contentType, size: buffer.byteLength, savedAt: Date.now() }),
-      'utf8'
-    );
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-export async function readLocalFallbackAttachment(
-  storagePath: string
-): Promise<{ buffer: Buffer; contentType: string } | null> {
-  try {
-    const resolved = await resolveSafeLocalPath(storagePath);
-    if (!resolved) return null;
-    const fsMod = await import('fs/promises');
-    const buffer = await fsMod.readFile(resolved.dataPath);
-    let contentType = inferServerMimeType(storagePath);
-    try {
-      const rawMeta = await fsMod.readFile(resolved.metaPath, 'utf8');
-      const parsed = JSON.parse(rawMeta) as { contentType?: string };
-      if (parsed?.contentType) {
-        contentType = parsed.contentType;
-      }
-    } catch {
-      // Ignore missing meta file
-    }
-    return { buffer, contentType };
-  } catch {
-    return null;
-  }
-}
-

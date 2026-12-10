@@ -18,6 +18,8 @@ import {
   Check,
   CheckCheck,
   X,
+  Trash2,
+  UserMinus,
 } from 'lucide-react';
 import { Avatar } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
@@ -72,6 +74,8 @@ interface ConversationListProps {
   onTogglePin?: (conversationId: string, nextPinned: boolean) => void;
   onToggleMute?: (conversationId: string, nextMuted: boolean) => void;
   onToggleArchive?: (conversationId: string, nextArchived: boolean) => void;
+  onDeleteConversation?: (conversation: ConversationSummary) => void;
+  onRemoveFriend?: (conversation: ConversationSummary) => void;
   onInspectProfile?: (profile: UserProfile) => void;
   isLoading?: boolean;
   error?: string | null;
@@ -97,6 +101,8 @@ export const ConversationList = React.memo(function ConversationList({
   onTogglePin,
   onToggleMute,
   onToggleArchive,
+  onDeleteConversation,
+  onRemoveFriend,
   onInspectProfile,
   isLoading = false,
   error = null,
@@ -705,8 +711,12 @@ export const ConversationList = React.memo(function ConversationList({
                   </div>
                 </div>
 
-                {/* Hover Quick Actions Strip (Pin / Mute / Archive) */}
-                {(onTogglePin || onToggleMute || onToggleArchive) && (
+                {/* Hover Quick Actions Strip (Pin / Mute / Archive / Remove Friend / Delete Chat) */}
+                {(onTogglePin ||
+                  onToggleMute ||
+                  onToggleArchive ||
+                  onDeleteConversation ||
+                  onRemoveFriend) && (
                   <div
                     className={cn(
                       'absolute right-2 top-1/2 -translate-y-1/2 hidden group-hover:flex group-focus-within:flex items-center gap-0.5 rounded-xl border px-1 py-0.5 shadow-sm backdrop-blur-xs',
@@ -721,7 +731,7 @@ export const ConversationList = React.memo(function ConversationList({
                         type="button"
                         onClick={() => onTogglePin(chat.id, !chat.is_pinned)}
                         className={cn(
-                          'flex h-6 w-6 items-center justify-center rounded-lg transition-colors',
+                          'flex h-6 w-6 items-center justify-center rounded-lg transition-colors cursor-pointer',
                           chat.is_pinned
                             ? 'bg-[#EFEAFF] text-[#5E4CD9] dark:bg-[#312B54] dark:text-[#D5CEFF]'
                             : 'text-[#7C7794] hover:bg-[#F3F0FF] hover:text-[#1D1B2B] dark:hover:bg-[#2A2742] dark:hover:text-white'
@@ -738,7 +748,7 @@ export const ConversationList = React.memo(function ConversationList({
                         type="button"
                         onClick={() => onToggleMute(chat.id, !chat.is_muted)}
                         className={cn(
-                          'flex h-6 w-6 items-center justify-center rounded-lg transition-colors',
+                          'flex h-6 w-6 items-center justify-center rounded-lg transition-colors cursor-pointer',
                           chat.is_muted
                             ? 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
                             : 'text-[#7C7794] hover:bg-[#F3F0FF] hover:text-[#1D1B2B] dark:hover:bg-[#2A2742] dark:hover:text-white'
@@ -758,7 +768,7 @@ export const ConversationList = React.memo(function ConversationList({
                       <button
                         type="button"
                         onClick={() => onToggleArchive(chat.id, !chat.is_archived)}
-                        className="flex h-6 w-6 items-center justify-center rounded-lg text-[#7C7794] hover:bg-[#F3F0FF] hover:text-[#1D1B2B] dark:hover:bg-[#2A2742] dark:hover:text-white transition-colors"
+                        className="flex h-6 w-6 items-center justify-center rounded-lg text-[#7C7794] hover:bg-[#F3F0FF] hover:text-[#1D1B2B] dark:hover:bg-[#2A2742] dark:hover:text-white transition-colors cursor-pointer"
                         title={chat.is_archived ? 'Unarchive chat' : 'Archive chat'}
                         aria-label={chat.is_archived ? 'Unarchive chat' : 'Archive chat'}
                       >
@@ -767,6 +777,30 @@ export const ConversationList = React.memo(function ConversationList({
                         ) : (
                           <Archive className="h-3 w-3" />
                         )}
+                      </button>
+                    )}
+
+                    {onRemoveFriend && !isGroup && chat.other_participant && (
+                      <button
+                        type="button"
+                        onClick={() => onRemoveFriend(chat)}
+                        className="flex h-6 w-6 items-center justify-center rounded-lg text-[#7C7794] hover:bg-amber-50 hover:text-amber-700 dark:hover:bg-amber-950/50 dark:hover:text-amber-300 transition-colors cursor-pointer"
+                        title={`Remove ${displayName} from friends`}
+                        aria-label={`Remove ${displayName} from friends`}
+                      >
+                        <UserMinus className="h-3 w-3" />
+                      </button>
+                    )}
+
+                    {onDeleteConversation && (
+                      <button
+                        type="button"
+                        onClick={() => onDeleteConversation(chat)}
+                        className="flex h-6 w-6 items-center justify-center rounded-lg text-[#7C7794] hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/50 dark:hover:text-rose-300 transition-colors cursor-pointer"
+                        title="Delete chat from chat list"
+                        aria-label="Delete chat from chat list"
+                      >
+                        <Trash2 className="h-3 w-3" />
                       </button>
                     )}
                   </div>

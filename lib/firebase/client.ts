@@ -8,6 +8,7 @@ import {
   doc,
   getDocFromServer,
 } from 'firebase/firestore';
+import { getDatabase, type Database } from 'firebase/database';
 import firebaseAppletConfig from '@/firebase-applet-config.json';
 
 export enum OperationType {
@@ -54,14 +55,20 @@ export function resolveFirebaseConfig() {
     rawEnvProject !== firebaseAppletConfig.projectId;
 
   if (!isCustomExternalProject && firebaseAppletConfig.apiKey && firebaseAppletConfig.projectId) {
+    const projectId = firebaseAppletConfig.projectId.trim();
+    const envRtdbUrl = (process.env.NEXT_PUBLIC_FIREBASE_DATABASE_URL || '').trim();
     return {
       apiKey: firebaseAppletConfig.apiKey.trim(),
       authDomain: firebaseAppletConfig.authDomain.trim(),
-      projectId: firebaseAppletConfig.projectId.trim(),
+      projectId,
       storageBucket: firebaseAppletConfig.storageBucket.trim(),
       messagingSenderId: firebaseAppletConfig.messagingSenderId.trim(),
       appId: firebaseAppletConfig.appId.trim(),
       firestoreDatabaseId: firebaseAppletConfig.firestoreDatabaseId.trim(),
+      databaseURL:
+        envRtdbUrl && /^https:\/\/[a-z0-9.-]+\.(firebaseio\.com|firebasedatabase\.app)\/?$/i.test(envRtdbUrl)
+          ? envRtdbUrl
+          : `https://${projectId}-default-rtdb.firebaseio.com`,
     };
   }
 
@@ -105,6 +112,11 @@ export function resolveFirebaseConfig() {
       /^(\(default\)|ai-studio-[a-z0-9-]+)$/i,
       firebaseAppletConfig.firestoreDatabaseId
     ),
+    databaseURL: pickValid(
+      process.env.NEXT_PUBLIC_FIREBASE_DATABASE_URL,
+      /^https:\/\/[a-z0-9.-]+\.(firebaseio\.com|firebasedatabase\.app)\/?$/i,
+      `https://${firebaseAppletConfig.projectId}-default-rtdb.firebaseio.com`
+    ),
   };
 }
 
@@ -120,6 +132,7 @@ function createFirebaseApp(): FirebaseApp {
     storageBucket: cfg.storageBucket,
     messagingSenderId: cfg.messagingSenderId,
     appId: cfg.appId,
+    databaseURL: cfg.databaseURL,
   });
 }
 
@@ -148,6 +161,19 @@ function createFirestoreInstance(firebaseApp: FirebaseApp): Firestore {
 export const app: FirebaseApp = createFirebaseApp();
 export const auth: Auth = getAuth(app);
 export const db: Firestore = createFirestoreInstance(app);
+
+let cachedRtdb: Database | null = null;
+export function getRtdb(): Database | null {
+  if (cachedRtdb) return cachedRtdb;
+  try {
+    const cfg = resolveFirebaseConfig();
+    cachedRtdb = getDatabase(app, cfg.databaseURL);
+    return cachedRtdb;
+  } catch {
+    return null;
+  }
+}
+
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 

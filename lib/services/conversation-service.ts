@@ -6,6 +6,7 @@
  */
 
 import {
+  arrayUnion,
   collection,
   deleteDoc,
   doc,
@@ -32,7 +33,11 @@ import {
   getUserProfileById,
   toIsoString as tsToIso,
 } from '@/lib/services/user-service';
-import { decryptTextForConversation } from '@/lib/crypto/e2ee-service';
+import {
+  decryptTextForConversation,
+  rotateConversationKey,
+} from '@/lib/crypto/e2ee-service';
+import { addLocallyHiddenMessageId } from '@/lib/services/message-service';
 import type { ConversationSummary } from '@/types/chat.types';
 import type { DisappearingTimerSeconds, UserProfile } from '@/types/database.types';
 
@@ -144,6 +149,92 @@ if (typeof window !== 'undefined') {
   });
 }
 
+const LOCAL_DELETED_CHATS_KEY = 'silica_deleted_chats_v1';
+
+export function getLocallyDeletedConversationsMap(userId: string): Record<string, number> {
+  if (typeof window === 'undefined' || !userId) return {};
+  try {
+    const raw = window.localStorage.getItem(`${LOCAL_DELETED_CHATS_KEY}_${userId}`);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, number>) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function setLocallyDeletedConversation(
+  userId: string,
+  conversationId: string,
+  deletedAtMs: number | null
+): void {
+  if (typeof window === 'undefined' || !userId || !conversationId) return;
+  try {
+    const map = getLocallyDeletedConversationsMap(userId);
+    if (deletedAtMs === null) {
+      delete map[conversationId];
+    } else {
+      map[conversationId] = deletedAtMs;
+    }
+    window.localStorage.setItem(`${LOCAL_DELETED_CHATS_KEY}_${userId}`, JSON.stringify(map));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+/**
+ * Deletes a friend's chat (or group chat) from the current user's Chat List,
+ * hiding all existing messages for the user and removing the thread from their active list.
+ */
+export async function deleteConversationForUser(
+  conversationId: string,
+  userId: string
+): Promise<{ success: boolean; error?: string }> {
+  if (!conversationId || !userId) {
+    return { success: false, error: 'Missing conversation or user ID.' };
+  }
+
+  const deletedAtMs = Date.now();
+  setLocallyDeletedConversation(userId, conversationId, deletedAtMs);
+
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent('silica:conversation-deleted', {
+        detail: { conversationId, userId, deletedAtMs },
+      })
+    );
+  }
+
+  try {
+    const messagesSnap = await getDocs(
+      collection(db, 'conversations', conversationId, 'messages')
+    ).catch(() => null);
+
+    if (messagesSnap && !messagesSnap.empty) {
+      messagesSnap.docs.forEach((d) => addLocallyHiddenMessageId(userId, d.id));
+      await Promise.allSettled(
+        messagesSnap.docs.map((d) =>
+          updateDoc(d.ref, {
+            hiddenBy: arrayUnion(userId),
+            updatedAt: serverTimestamp(),
+          })
+        )
+      );
+    }
+
+    await updateDoc(doc(db, 'conversations', conversationId, 'members', userId), {
+      isPinned: false,
+      isArchived: false,
+      lastReadAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    }).catch(() => {});
+
+    return { success: true };
+  } catch {
+    return { success: true };
+  }
+}
+
 /**
  * Atomically creates or retrieves the deterministic 1:1 direct conversation between two users.
  */
@@ -161,6 +252,7 @@ export async function createOrGetDirectConversation(
 
   const [participantA, participantB] = getSortedParticipants(currentUserId, targetUserId);
   const conversationId = buildDirectConversationId(currentUserId, targetUserId);
+  setLocallyDeletedConversation(currentUserId, conversationId, null);
   const convRef = doc(db, 'conversations', conversationId);
   const participantsPair = [participantA, participantB];
 
@@ -209,6 +301,7 @@ export async function createOrGetDirectConversation(
           )
         )
       );
+      void rotateConversationKey(conversationId, participantsPair);
     } else {
       // Conversation already exists: ONLY update currentUserId's member doc so we NEVER overwrite the recipient's lastReadAt!
       await setDoc(
@@ -1183,7 +1276,9 @@ async function buildConversationSummaries(
     })
   );
 
-  return sortConversationSummaries(summaries);
+  return sortConversationSummaries(
+    summaries.filter((s): s is ConversationSummary => Boolean(s))
+  );
 }
 
 /**
@@ -1375,9 +1470,19 @@ export function subscribeUserConversations(
     }
   );
 
+  const handleLocalDeleted = () => {
+    scheduleRebuild();
+  };
+  if (typeof window !== 'undefined') {
+    window.addEventListener('silica:conversation-deleted', handleLocalDeleted);
+  }
+
   return () => {
     isActive = false;
     if (rebuildTimer) clearTimeout(rebuildTimer);
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('silica:conversation-deleted', handleLocalDeleted);
+    }
     unsubConversations();
     for (const unsub of memberUnsubsByConv.values()) {
       unsub();

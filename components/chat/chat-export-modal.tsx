@@ -123,7 +123,7 @@ function ChatExportModalContent({
         });
         toast.success(
           res.isEncrypted
-            ? `Exported AES-256-GCM encrypted JSON archive (${res.fileName})`
+            ? `Exported High Security protected JSON archive (${res.fileName})`
             : `Exported signed JSON archive (${res.fileName})`
         );
       } else {
@@ -175,9 +175,9 @@ function ChatExportModalContent({
         error: result.error,
       });
       if (result.verified && result.payload) {
-        toast.success('Archive decrypted and SHA-256 integrity verified!');
+        toast.success('Archive unlocked and security seal verified!');
       } else {
-        toast.error(result.error || 'Could not decrypt archive.');
+        toast.error(result.error || 'Could not unlock archive.');
       }
     } catch {
       toast.error('Failed to read selected archive file.');
@@ -193,10 +193,10 @@ function ChatExportModalContent({
     try {
       await navigator.clipboard.writeText(digest);
       setCopiedHash(true);
-      toast.success('Copied SHA-256 integrity hash');
+      toast.success('Copied security verification seal');
       window.setTimeout(() => setCopiedHash(false), 1800);
     } catch {
-      toast.error('Failed to copy digest');
+      toast.error('Failed to copy security seal');
     }
   };
 
@@ -217,10 +217,10 @@ function ChatExportModalContent({
             </div>
             <div>
               <h3 className="text-[clamp(0.875rem,1.4vw,0.95rem)] font-bold text-[#1D1B2B] dark:text-[#F4F3FA]">
-                Encrypted Chat History Archival
+                Protected Chat History Backup
               </h3>
               <p className="text-[0.6875rem] text-[#8E89A8] dark:text-[#8E88AC]">
-                Export or verify local AES-256-GCM JSON &amp; PDF transcripts for {displayName}
+                Export or verify local High Security JSON &amp; PDF transcripts for {displayName}
               </p>
             </div>
           </div>
@@ -291,10 +291,10 @@ function ChatExportModalContent({
                   </div>
                   <div className="min-w-0 flex-1">
                     <p className="text-[0.78rem] font-bold text-[#1D1B2B] dark:text-white">
-                      Encrypted JSON Vault
+                      Protected JSON Vault
                     </p>
                     <p className="mt-[0.15rem] text-[0.6875rem] leading-snug text-[#7D7896] dark:text-[#9D98B5]">
-                      AES-256-GCM ciphertext + PBKDF2-SHA256 key derivation &amp; SHA-256 digest
+                      High Security locked backup with password protection &amp; tamper-proof seal
                     </p>
                   </div>
                 </button>
@@ -313,17 +313,17 @@ function ChatExportModalContent({
                   </div>
                   <div className="min-w-0 flex-1">
                     <p className="text-[0.78rem] font-bold text-[#1D1B2B] dark:text-white">
-                      Cryptographic PDF
+                      Verified PDF Transcript
                     </p>
                     <p className="mt-[0.15rem] text-[0.6875rem] leading-snug text-[#7D7896] dark:text-[#9D98B5]">
-                      Paginated `.pdf` transcript with E2EE Safety Number &amp; SHA-256 seal
+                      Paginated `.pdf` transcript with Security Safety Code &amp; verification seal
                     </p>
                   </div>
                 </button>
               </div>
             </div>
 
-            {/* SubtleCrypto Archive Passphrase Input */}
+            {/* Archive Passphrase Input */}
             <div className="rounded-[1rem] border-[1px] border-[#EAE6F7] bg-[#FBFAFF] p-[0.875rem] dark:border-[#252339] dark:bg-[#1A1829] space-y-[0.625rem]">
               <div className="flex items-center justify-between">
                 <label
@@ -331,10 +331,10 @@ function ChatExportModalContent({
                   className="inline-flex items-center gap-[0.375rem] text-[0.75rem] font-semibold text-[#1D1B2B] dark:text-[#E9E6F7]"
                 >
                   <KeyRound className="h-[0.875rem] w-[0.875rem] text-[#A855F7]" />
-                  <span>2. Archive Encryption Passphrase (Optional)</span>
+                  <span>2. Backup Protection Passphrase (Optional)</span>
                 </label>
                 <span className="rounded-full bg-[#A855F7]/15 px-[0.5rem] py-[0.125rem] font-mono text-[0.625rem] font-semibold text-[#7E22CE] dark:text-[#D8B4FE]">
-                  PBKDF2 120k
+                  High Security Lock
                 </span>
               </div>
 
@@ -344,7 +344,7 @@ function ChatExportModalContent({
                   type={showPassphrase ? 'text' : 'password'}
                   value={archivePassphrase}
                   onChange={(e) => setArchivePassphrase(e.target.value)}
-                  placeholder="Enter custom passphrase (or leave blank to use conversation E2EE key)"
+                  placeholder="Enter custom passphrase (or leave blank to use automatic chat key)"
                   className="h-[2.25rem] w-[100%] rounded-[0.625rem] border-[1px] border-[#DFDBF2] bg-white pl-[0.75rem] pr-[2.25rem] text-[0.75rem] text-[#1D1B2B] placeholder:text-[#9D99B2] focus:border-[#A855F7] focus:outline-none dark:border-[#2F2C48] dark:bg-[#13121E] dark:text-white"
                 />
                 <button
@@ -363,8 +363,8 @@ function ChatExportModalContent({
 
               <p className="text-[0.6875rem] text-[#7D7896] dark:text-[#9D98B5] leading-relaxed">
                 {exportFormat === 'json'
-                  ? 'Derives a 256-bit AES-GCM key locally via Web SubtleCrypto. Your passphrase never leaves your browser.'
-                  : 'Embeds a keyed SHA-256 cryptographic authentication seal into the PDF header.'}
+                  ? 'Creates a High Security protection key directly on your device. Your passphrase never leaves your browser.'
+                  : 'Embeds a tamper-proof security verification seal into the PDF header.'}
               </p>
             </div>
 
@@ -377,7 +377,7 @@ function ChatExportModalContent({
               {exportFormat === 'json' && (
                 <label className="flex items-center justify-between py-[0.25rem] cursor-pointer select-none">
                   <span className="text-[0.75rem] text-[#4E4A68] dark:text-[#C5C0DE]">
-                    Encrypt JSON message payload with AES-256-GCM (`.enc.json`)
+                    Lock JSON message backup with High Security protection (`.enc.json`)
                   </span>
                   <input
                     type="checkbox"
@@ -431,11 +431,11 @@ function ChatExportModalContent({
                     ) : (
                       <Copy className="h-[0.75rem] w-[0.75rem]" />
                     )}
-                    <span>Copy SHA-256</span>
+                    <span>Copy Security Seal</span>
                   </button>
                 </div>
                 <p className="break-all font-mono text-[0.65rem] text-emerald-900/80 dark:text-[#D9F99D]/80">
-                  SHA-256: {lastExportResult.sha256Digest}
+                  Security Seal: {lastExportResult.sha256Digest}
                 </p>
               </div>
             )}
@@ -489,7 +489,7 @@ function ChatExportModalContent({
                 type="password"
                 value={verifyPassphrase}
                 onChange={(e) => setVerifyPassphrase(e.target.value)}
-                placeholder="Enter archive passphrase (or leave blank for conversation E2EE key)"
+                placeholder="Enter archive passphrase (or leave blank for automatic chat key)"
                 className="h-[2.25rem] w-[100%] rounded-[0.625rem] border-[1px] border-[#DFDBF2] bg-white px-[0.75rem] text-[0.75rem] text-[#1D1B2B] placeholder:text-[#9D99B2] focus:border-[#A855F7] focus:outline-none dark:border-[#2F2C48] dark:bg-[#13121E] dark:text-white"
               />
 
@@ -541,7 +541,7 @@ function ChatExportModalContent({
                 {verifiedArchive.payload && (
                   <>
                     <p className="break-all font-mono text-[0.65rem] text-[#4E4A68] dark:text-[#C5C0DE]">
-                      SHA-256 Digest: {verifiedArchive.sha256Digest}
+                      Security Seal: {verifiedArchive.sha256Digest}
                     </p>
                     <p className="text-[0.7rem] text-[#5B5675] dark:text-[#B8B3D1]">
                       Messages: {verifiedArchive.payload.statistics.totalMessages} • Safety

@@ -75,8 +75,8 @@ export interface CallSessionDoc {
 }
 
 /**
- * Global low-latency STUN + multi-port TURN (UDP 80/443, TCP 443, TLS 443) servers
- * so WebRTC media punches through 4G LTE Carrier-Grade Symmetric NAT (CGNAT) and strict firewalls.
+ * Default STUN servers; short-lived TURN credentials are fetched on-demand from
+ * the authenticated `/api/turn-credentials` API route using server-only environment keys.
  */
 export const RTC_ICE_SERVERS: RTCIceServer[] = [
   {
@@ -87,17 +87,44 @@ export const RTC_ICE_SERVERS: RTCIceServer[] = [
       'stun:stun.cloudflare.com:3478',
     ],
   },
-  {
-    urls: [
-      'turn:openrelay.metered.ca:80',
-      'turn:openrelay.metered.ca:443',
-      'turn:openrelay.metered.ca:443?transport=tcp',
-      'turns:openrelay.metered.ca:443?transport=tcp',
-    ],
-    username: 'openrelayproject',
-    credential: 'openrelayproject',
-  },
 ];
+
+let cachedTurnServers: RTCIceServer[] | null = null;
+let cachedTurnExpiresAtMs = 0;
+
+/**
+ * Fetches short-lived TURN credentials from `/api/turn-credentials` authenticated
+ * with the current user's Firebase ID token.
+ */
+export async function fetchAuthenticatedTurnIceServers(): Promise<RTCIceServer[]> {
+  if (typeof window === 'undefined') return RTC_ICE_SERVERS;
+  const now = Date.now();
+  if (cachedTurnServers && cachedTurnExpiresAtMs > now) {
+    return cachedTurnServers;
+  }
+  try {
+    const headers = await getCallRelayAuthHeaders(false);
+    const res = await fetch('/api/turn-credentials', {
+      method: 'GET',
+      headers,
+      cache: 'no-store',
+    });
+    if (!res.ok) return RTC_ICE_SERVERS;
+    const data = (await res.json()) as {
+      iceServers?: RTCIceServer[];
+      ttl?: number;
+    };
+    if (Array.isArray(data.iceServers) && data.iceServers.length > 0) {
+      cachedTurnServers = data.iceServers;
+      const ttlMs = Math.max(60_000, ((data.ttl || 3600) - 60) * 1000);
+      cachedTurnExpiresAtMs = now + ttlMs;
+      return data.iceServers;
+    }
+  } catch {
+    // Fallback to STUN servers if offline
+  }
+  return RTC_ICE_SERVERS;
+}
 
 export function buildCallDocId(conversationId: string): string {
   return `call_${conversationId.replace(/[^a-zA-Z0-9_-]/g, '_')}`.slice(0, 100);
@@ -487,17 +514,6 @@ export async function preRingOutgoingCallSession(params: {
       ? ''
       : rawAvatar.slice(0, 1800);
 
-  // Reset in-memory relay channel on new outgoing call
-  if (typeof window !== 'undefined') {
-    void getCallRelayAuthHeaders(true).then((headers) =>
-      fetch('/api/call-relay', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ callId, clear: true }),
-      }).catch(() => {})
-    );
-  }
-
   try {
     await setDoc(callRef, {
       callId,
@@ -718,6 +734,7 @@ const initializedShardDocs = new Set<string>();
 
 async function writeIsolatedMediaShardDoc(params: {
   shardDocId: string;
+  conversationId: string;
   senderId: string;
   participants: string[];
   mode: OnlineCallMode;
@@ -728,6 +745,7 @@ async function writeIsolatedMediaShardDoc(params: {
     try {
       await updateDoc(shardRef, {
         ...params.fields,
+        conversationId: params.conversationId,
         status: 'accepted',
         mode: params.mode,
         updatedAt: serverTimestamp(),
@@ -741,6 +759,7 @@ async function writeIsolatedMediaShardDoc(params: {
   try {
     await setDoc(shardRef, {
       callId: params.shardDocId,
+      conversationId: params.conversationId,
       callerId: params.senderId,
       participants: Array.from(new Set(params.participants)).slice(0, 20),
       mode: params.mode,
@@ -755,6 +774,7 @@ async function writeIsolatedMediaShardDoc(params: {
     try {
       await updateDoc(shardRef, {
         ...params.fields,
+        conversationId: params.conversationId,
         status: 'accepted',
         mode: params.mode,
         updatedAt: serverTimestamp(),
@@ -766,14 +786,17 @@ async function writeIsolatedMediaShardDoc(params: {
   }
 }
 
+function extractConversationIdFromCallId(callId: string): string {
+  return callId.startsWith('call_') ? callId.slice(5) : callId;
+}
+
 /**
- * Dual-Engine Low-Latency Voice Audio Chunk Relay Push:
- * 1. Non-blockingly dispatches to `/api/call-relay` (in-memory ~25ms fast path when co-located).
- * 2. Writes to a dedicated single-writer Firestore shard (`/calls/${callId}_a_${role}`) over the persistent
- *    Firestore WebSocket so it NEVER collides with video frames or WebRTC SDP signaling on `/calls/{callId}`!
+ * Writes voice audio chunks to a dedicated single-writer Firestore shard (`/calls/${callId}_a_${role}`)
+ * verified against real conversation membership.
  */
 export async function pushCallAudioRelayChunk(params: {
   callId: string;
+  conversationId?: string;
   role: 'caller' | 'receiver';
   audioChunk: string;
   audioSeq: number;
@@ -782,21 +805,6 @@ export async function pushCallAudioRelayChunk(params: {
   mode?: OnlineCallMode;
 }): Promise<void> {
   if (!params.callId || !params.audioChunk) return;
-
-  if (typeof window !== 'undefined') {
-    void getCallRelayAuthHeaders(true).then((headers) =>
-      fetch('/api/call-relay', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          callId: params.callId,
-          role: params.role,
-          audioChunk: params.audioChunk,
-          audioSeq: params.audioSeq,
-        }),
-      }).catch(() => {})
-    );
-  }
 
   const shardDocId = `${params.callId}_a_${params.role}`;
   const shardFields =
@@ -814,6 +822,8 @@ export async function pushCallAudioRelayChunk(params: {
     params.senderId && params.participants && params.participants.length >= 1
       ? writeIsolatedMediaShardDoc({
           shardDocId,
+          conversationId:
+            params.conversationId || extractConversationIdFromCallId(params.callId),
           senderId: params.senderId,
           participants: params.participants,
           mode: params.mode || 'audio',
@@ -828,13 +838,12 @@ export async function pushCallAudioRelayChunk(params: {
 }
 
 /**
- * Dual-Engine Backpressure-Controlled Video Frame Relay Push:
- * 1. Non-blockingly dispatches to `/api/call-relay` (in-memory ~25ms fast path when co-located).
- * 2. Writes to a dedicated single-writer Firestore shard (`/calls/${callId}_v_${role}`) over the persistent
- *    Firestore WebSocket so video frames NEVER contend with audio chunks or WebRTC signaling on 4G!
+ * Writes video frames to a dedicated single-writer Firestore shard (`/calls/${callId}_v_${role}`)
+ * verified against real conversation membership.
  */
 export async function pushCallVideoRelayFrame(params: {
   callId: string;
+  conversationId?: string;
   role: 'caller' | 'receiver';
   videoFrame: string;
   videoSeq: number;
@@ -843,21 +852,6 @@ export async function pushCallVideoRelayFrame(params: {
   mode?: OnlineCallMode;
 }): Promise<void> {
   if (!params.callId || !params.videoFrame) return;
-
-  if (typeof window !== 'undefined') {
-    void getCallRelayAuthHeaders(true).then((headers) =>
-      fetch('/api/call-relay', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          callId: params.callId,
-          role: params.role,
-          videoFrame: params.videoFrame,
-          videoSeq: params.videoSeq,
-        }),
-      }).catch(() => {})
-    );
-  }
 
   const shardDocId = `${params.callId}_v_${params.role}`;
   const shardFields =
@@ -875,6 +869,8 @@ export async function pushCallVideoRelayFrame(params: {
     params.senderId && params.participants && params.participants.length >= 1
       ? writeIsolatedMediaShardDoc({
           shardDocId,
+          conversationId:
+            params.conversationId || extractConversationIdFromCallId(params.callId),
           senderId: params.senderId,
           participants: params.participants,
           mode: params.mode || 'video',
@@ -974,74 +970,21 @@ export function subscribeToRemoteRelayMedia(params: {
     () => {}
   );
 
-  // Adaptive memory relay poll loop: skips HTTP polling when Firestore WebSocket shards pushed within last 550ms
-  let pollInFlight = false;
-  const pollInterval =
-    typeof window !== 'undefined'
-      ? window.setInterval(async () => {
-          if (!active || pollInFlight) return;
-          if (Date.now() - lastFirestorePushAtMs < 550) return;
-          pollInFlight = true;
-          try {
-            const url = `/api/call-relay?callId=${encodeURIComponent(
-              params.callId
-            )}&role=${encodeURIComponent(
-              params.role
-            )}&vSeq=${latestVideoSeq}&aSeq=${latestAudioSeq}`;
-            const headers = await getCallRelayAuthHeaders(false);
-            const res = await fetch(url, { cache: 'no-store', headers });
-            if (res.ok) {
-              const json = (await res.json()) as {
-                ok?: boolean;
-                videoSeq?: number;
-                videoFrame?: string;
-                audioSeq?: number;
-                audioChunk?: string;
-              };
-              if (json.ok) {
-                if (json.videoFrame && typeof json.videoSeq === 'number') {
-                  deliverVideo(json.videoFrame, json.videoSeq, false);
-                }
-                if (json.audioChunk && typeof json.audioSeq === 'number') {
-                  deliverAudio(json.audioChunk, json.audioSeq, false);
-                }
-              }
-            }
-          } catch {
-            // Non-fatal memory relay poll error
-          } finally {
-            pollInFlight = false;
-          }
-        }, 280)
-      : null;
-
   return () => {
     active = false;
     unsubVideoShard();
     unsubAudioShard();
-    if (pollInterval !== null && typeof window !== 'undefined') {
-      window.clearInterval(pollInterval);
-    }
   };
 }
 
 /**
- * Updates call status to 'declined' or 'ended' and clears in-memory relay buffers.
+ * Updates call status to 'declined' or 'ended'.
  */
 export async function updateCallSessionStatus(
   callId: string,
   status: 'declined' | 'ended'
 ): Promise<void> {
   if (!callId) return;
-  if (typeof window !== 'undefined') {
-    void getCallRelayAuthHeaders(true).then((headers) =>
-      fetch('/api/call-relay', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ callId, clear: true }),
-      }).catch(() => {})
-    );
-  }
   const callRef = doc(db, 'calls', callId);
   try {
     await updateDoc(callRef, {

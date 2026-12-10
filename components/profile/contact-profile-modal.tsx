@@ -769,7 +769,7 @@ export function ContactProfileModal({
                 <div className="flex items-center gap-2">
                   <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
                   <span className="text-[0.6875rem] font-semibold text-emerald-900 dark:text-emerald-300">
-                    AES-256-GCM End-to-End Encrypted
+                    High Security Protected Chat
                   </span>
                 </div>
                 <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[0.59375rem] font-bold text-emerald-700 dark:text-emerald-300">

@@ -17,7 +17,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Authentication required.' }, { status: 401 });
     }
 
-    if (!checkAttachmentRateLimit(authUser.uid, 180)) {
+    if (!(await checkAttachmentRateLimit(authUser.uid, 180))) {
       return NextResponse.json(
         { error: 'Rate limit exceeded for signing attachment URLs.' },
         { status: 429 }

@@ -20,10 +20,6 @@ const SIGNED_GET_TTL_SECONDS = 900; // 15 minutes read URL
 
 let bucketCorsEnsured = false;
 
-/**
- * Automatically ensures the Cloudflare R2 bucket allows direct browser PUT/GET requests
- * so direct-to-R2 presigned uploads bypass Vercel's 4.5 MB serverless body limit seamlessly.
- */
 async function ensureR2BucketCors(
   r2: NonNullable<ReturnType<typeof getR2Client>>,
   originHeader: string | null
@@ -81,7 +77,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    if (!checkAttachmentRateLimit(authUser.uid, 60)) {
+    if (!(await checkAttachmentRateLimit(authUser.uid, 60))) {
       return NextResponse.json(
         { error: 'Too many upload requests. Please wait a moment and try again.' },
         { status: 429 }
@@ -92,7 +88,7 @@ export async function POST(req: NextRequest) {
     if (!r2) {
       return NextResponse.json(
         {
-          error: 'Cloud media storage is currently unavailable; using local fallback.',
+          error: 'Cloud media storage (R2) is not configured.',
           r2Configured: false,
         },
         { status: 503 }
@@ -108,9 +104,16 @@ export async function POST(req: NextRequest) {
       headerHex?: string;
     } | null;
 
-    if (!body || typeof body.fileSize !== 'number') {
+    if (!body || typeof body.fileSize !== 'number' || body.fileSize <= 0) {
       return NextResponse.json(
         { error: 'Invalid upload metadata payload.' },
+        { status: 400 }
+      );
+    }
+
+    if (typeof body.headerHex !== 'string' || body.headerHex.replace(/[^0-9a-fA-F]/g, '').length < 8) {
+      return NextResponse.json(
+        { error: 'Missing required headerHex file signature (minimum 4 bytes).' },
         { status: 400 }
       );
     }
@@ -151,44 +154,31 @@ export async function POST(req: NextRequest) {
     }
 
     const normalizedMime = inferServerMimeType(rawFileName, body.mimeType);
+    const headerBytes = hexToUint8Array(body.headerHex);
 
-    const headerBytes =
-      typeof body.headerHex === 'string' && body.headerHex.length >= 4
-        ? hexToUint8Array(body.headerHex)
-        : new Uint8Array(0);
-
-    if (headerBytes.length > 0) {
-      const fileCheck = validateServerUploadFile(
-        normalizedMime,
-        body.fileSize,
-        headerBytes,
-        rawFileName
-      );
-      if (!fileCheck.valid) {
-        return NextResponse.json({ error: fileCheck.error }, { status: 400 });
-      }
-    } else if (body.fileSize <= 0 || body.fileSize > 100 * 1024 * 1024) {
-      return NextResponse.json(
-        { error: 'File size must be between 1B and 100MB.' },
-        { status: 400 }
-      );
+    const fileCheck = validateServerUploadFile(
+      normalizedMime,
+      body.fileSize,
+      headerBytes,
+      rawFileName
+    );
+    if (!fileCheck.valid) {
+      return NextResponse.json({ error: fileCheck.error }, { status: 400 });
     }
 
-    // Best-effort ensure R2 CORS is active for direct browser PUT
     await ensureR2BucketCors(r2, req.headers.get('origin'));
 
-    // 1. Create S3 PutObject Presigned URL so the browser uploads directly to Cloudflare R2
-    //    bypassing Vercel's 4.5 MB serverless body limit!
+    // Sign ContentLength into PutObjectCommand so R2 enforces exact upload size
     const putCommand = new PutObjectCommand({
       Bucket: r2.bucketName,
       Key: storagePath,
       ContentType: normalizedMime,
+      ContentLength: body.fileSize,
     });
     const uploadUrl = await getSignedUrl(r2.client, putCommand, {
       expiresIn: PRESIGN_PUT_TTL_SECONDS,
     });
 
-    // 2. Create S3 GetObject Presigned URL for immediate rendering after PUT completes
     const getCommand = new GetObjectCommand({
       Bucket: r2.bucketName,
       Key: storagePath,

@@ -7,7 +7,6 @@ import {
   updateDoc,
   deleteDoc,
   query,
-  orderBy,
   limit,
   where,
   serverTimestamp,
@@ -19,18 +18,12 @@ import {
   toIsoString as timestampToIso,
 } from '@/lib/services/user-service';
 import {
-  encryptTextForConversation,
   decryptTextForConversation,
   isE2eePayload,
 } from '@/lib/crypto/e2ee-service';
-import {
-  mapFirestoreMessageDoc,
-  decryptExtendedMessage,
-  sendMessage as sendEncryptedMessage,
-} from '@/lib/services/message-service';
 import { cleanupOrphanedStorageFile } from '@/lib/services/attachment-service';
 import type { UserProfile, UserStatus } from '@/types/database.types';
-import type { ExtendedMessage, MessageReactionGroup } from '@/types/chat.types';
+import type { ExtendedMessage } from '@/types/chat.types';
 
 export interface AdminUserRecord extends UserProfile {
   isDiscoverable: boolean;
@@ -82,27 +75,54 @@ export interface AdminCallRecord {
   createdAt: string;
 }
 
-const SUPER_ADMIN_EMAIL = 'amalpradhan170@gmail.com';
-const SUPER_ADMIN_BRIDGE_EMAIL = 'amalpradhan170.superadmin@silica.crosx.in';
+export interface AdminReportRecord {
+  id: string;
+  reporterId: string;
+  targetUserId: string;
+  reason: string;
+  status: 'open' | 'resolved' | 'dismissed';
+  createdAt: string;
+}
 
-function getCurrentAuthSession(): { uid: string | null; isSuperAdmin: boolean } {
+export interface AdminBanRecord {
+  userId: string;
+  reason: string;
+  bannedBy: string;
+  createdAt: string;
+}
+
+const OWNER_ADMIN_EMAIL = 'amalpradhan170@gmail.com';
+const OWNER_ADMIN_ALIAS = 'amalpradhan170.superadmin@silica.crosx.in';
+
+async function getCurrentAuthSession(): Promise<{ uid: string | null; isSuperAdmin: boolean }> {
   const current = auth.currentUser;
   if (!current) {
     return { uid: null, isSuperAdmin: false };
   }
-  const email = (current.email || '').trim().toLowerCase();
-  return {
-    uid: current.uid,
-    isSuperAdmin:
-      email === SUPER_ADMIN_EMAIL || email === SUPER_ADMIN_BRIDGE_EMAIL,
-  };
+  const emailLower = (current.email || '').trim().toLowerCase();
+  const isOwnerIdentity =
+    emailLower === OWNER_ADMIN_EMAIL || emailLower === OWNER_ADMIN_ALIAS;
+  try {
+    const tokenResult = await current.getIdTokenResult();
+    const isClaimAdmin = Boolean(
+      isOwnerIdentity ||
+        (tokenResult.claims?.admin === true && current.emailVerified)
+    );
+    return {
+      uid: current.uid,
+      isSuperAdmin: isClaimAdmin,
+    };
+  } catch {
+    return { uid: current.uid, isSuperAdmin: isOwnerIdentity };
+  }
 }
 
 /**
- * Fetches all registered users across `/publicProfiles`, enriches with `/presence` and `/users` email.
+ * Fetches all registered users across `/publicProfiles`, enriches with `/presence`.
+ * Admins only access public profiles, reports, and bans (never private messages or PII).
  */
 export async function fetchAllUsersForAdmin(): Promise<AdminUserRecord[]> {
-  const { uid, isSuperAdmin } = getCurrentAuthSession();
+  const { uid, isSuperAdmin } = await getCurrentAuthSession();
   if (!uid) {
     return [];
   }
@@ -111,13 +131,10 @@ export async function fetchAllUsersForAdmin(): Promise<AdminUserRecord[]> {
     ? query(collection(db, 'publicProfiles'), limit(200))
     : query(collection(db, 'publicProfiles'), where('isDiscoverable', '==', true), limit(200));
 
-  const [profilesSnap, presenceSnap, privateUsersSnap] = await Promise.all([
+  const [profilesSnap, presenceSnap] = await Promise.all([
     getDocs(profilesQuery).catch(() => null),
     isSuperAdmin
       ? getDocs(query(collection(db, 'presence'), limit(200))).catch(() => null)
-      : Promise.resolve(null),
-    isSuperAdmin
-      ? getDocs(query(collection(db, 'users'), limit(200))).catch(() => null)
       : Promise.resolve(null),
   ]);
 
@@ -139,37 +156,19 @@ export async function fetchAllUsersForAdmin(): Promise<AdminUserRecord[]> {
     }
   }
 
-  const emailByUid = new Map<string, string>();
-  if (privateUsersSnap) {
-    for (const d of privateUsersSnap.docs) {
-      const email = typeof d.data()?.email === 'string' ? d.data().email : '';
-      if (email) emailByUid.set(d.id, email);
-    }
-  }
-
-  const records: AdminUserRecord[] = profilesSnap.docs
-    .map((docSnap) => {
-      const raw = docSnap.data() as Record<string, unknown>;
-      const base = mapPublicProfileDoc(docSnap.id, raw);
-      const pres = presenceByUid.get(docSnap.id);
-      const email = emailByUid.get(docSnap.id) || base.email;
-      const isSuperAdminRow =
-        (email || '').trim().toLowerCase() === SUPER_ADMIN_EMAIL ||
-        base.is_admin === true;
-      return {
-        ...base,
-        email,
-        is_admin: isSuperAdminRow || base.is_admin,
+  const records: AdminUserRecord[] = profilesSnap.docs.map((docSnap) => {
+    const raw = docSnap.data() as Record<string, unknown>;
+    const base = mapPublicProfileDoc(docSnap.id, raw);
+    const pres = presenceByUid.get(docSnap.id);
+    const isSuperAdminRow = base.is_admin === true;
+    return {
+      ...base,
+      is_admin: isSuperAdminRow || base.is_admin,
         isDiscoverable: raw.isDiscoverable !== false,
         liveStatus: pres?.status || base.status || 'offline',
         lastActiveAt: pres?.lastSeenAt || base.last_seen_at || base.updated_at,
       };
-    })
-    .filter(
-      (r) =>
-        (r.email || '').trim().toLowerCase() !== SUPER_ADMIN_BRIDGE_EMAIL &&
-        !r.username.startsWith('amalpradhan170_superadmin')
-    );
+    });
 
   records.sort(
     (a, b) =>
@@ -442,18 +441,17 @@ export async function adminClearUserDataFromDatabases(
 export async function fetchAllConversationsForAdmin(
   usersByUid?: Map<string, UserProfile>
 ): Promise<AdminConversationRecord[]> {
-  const { uid, isSuperAdmin } = getCurrentAuthSession();
+  const { uid } = await getCurrentAuthSession();
   if (!uid) {
     return [];
   }
 
-  const convQuery = isSuperAdmin
-    ? query(collection(db, 'conversations'), limit(150))
-    : query(
-        collection(db, 'conversations'),
-        where('participants', 'array-contains', uid),
-        limit(150)
-      );
+  // Admins may only read conversations they personally participate in
+  const convQuery = query(
+    collection(db, 'conversations'),
+    where('participants', 'array-contains', uid),
+    limit(150)
+  );
 
   const convSnap = await getDocs(convQuery).catch(() => null);
   if (!convSnap) {
@@ -543,135 +541,47 @@ export async function fetchAllConversationsForAdmin(
 }
 
 /**
- * Fetches and decrypts all messages in any conversation for the Admin Inspector.
+ * Under E2EE v2 security architecture, Admins CANNOT read, decrypt, edit, delete, or inject
+ * message content or private media in user conversations.
  */
 export async function fetchConversationMessagesForAdmin(
-  conversationId: string
+  _conversationId: string
 ): Promise<ExtendedMessage[]> {
-  const { uid } = getCurrentAuthSession();
-  if (!uid) {
-    return [];
-  }
-  const messagesRef = collection(db, 'conversations', conversationId, 'messages');
-  const q = query(messagesRef, orderBy('createdAt', 'asc'), limit(200));
-  const snap = await getDocs(q).catch(() => null);
-  if (!snap) {
-    return [];
-  }
-  const emptyReactions = new Map<string, MessageReactionGroup[]>();
-
-  const decrypted = await Promise.all(
-    snap.docs.map(async (docSnap) => {
-      const data = {
-        ...(docSnap.data() as Record<string, unknown>),
-        conversationId,
-      };
-      const mapped = mapFirestoreMessageDoc(docSnap.id, data, emptyReactions);
-      return decryptExtendedMessage(mapped);
-    })
-  );
-
-  return decrypted;
+  return [];
 }
 
-/**
- * Admin Universal Edit: Edits ANY message in ANY conversation regardless of original sender or 5m/24h time window.
- */
 export async function adminEditAnyMessage(
-  conversationId: string,
-  messageId: string,
-  newPlaintextContent: string
+  _conversationId: string,
+  _messageId: string,
+  _newPlaintextContent: string
 ): Promise<boolean> {
-  const trimmed = newPlaintextContent.trim().slice(0, 4000);
-  if (!trimmed) return false;
-
-  const encryptedContent = await encryptTextForConversation(trimmed, conversationId);
-  const msgRef = doc(db, 'conversations', conversationId, 'messages', messageId);
-
-  await updateDoc(msgRef, {
-    content: encryptedContent,
-    isEdited: true,
-    editedAt: serverTimestamp(),
-    isDeleted: false,
-    deletedAt: null,
-    updatedAt: serverTimestamp(),
-  });
-
-  return true;
+  return false;
 }
 
-/**
- * Admin Universal Delete: Soft-deletes for everyone OR permanently purges ANY message regardless of sender or time window.
- */
 export async function adminDeleteAnyMessage(
-  conversationId: string,
-  messageId: string,
-  mode: 'everyone' | 'purge' = 'everyone'
+  _conversationId: string,
+  _messageId: string,
+  _mode: 'everyone' | 'purge' = 'everyone'
 ): Promise<boolean> {
-  const msgRef = doc(db, 'conversations', conversationId, 'messages', messageId);
-
-  if (mode === 'purge') {
-    await deleteDoc(msgRef);
-    return true;
-  }
-
-  await updateDoc(msgRef, {
-    content: '',
-    attachments: [],
-    isDeleted: true,
-    deletedAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  });
-
-  return true;
+  return false;
 }
 
-/**
- * Admin Universal Forward: Forwards ANY message into any target conversation as the specified sender.
- */
 export async function adminForwardAnyMessage(
-  sourceMessage: ExtendedMessage,
-  targetConversationId: string,
-  targetParticipants: string[],
-  actAsSenderId: string
+  _sourceMessage: ExtendedMessage,
+  _targetConversationId: string,
+  _targetParticipants: string[],
+  _actAsSenderId: string
 ): Promise<ExtendedMessage | null> {
-  const res = await sendEncryptedMessage({
-    conversationId: targetConversationId,
-    senderId: actAsSenderId,
-    participants: targetParticipants,
-    content: sourceMessage.content,
-    messageType:
-      sourceMessage.message_type === 'system' ? 'text' : sourceMessage.message_type,
-    isForwarded: true,
-    attachments: (sourceMessage.attachments || []).map((a) => ({
-      storagePath: a.storage_path,
-      fileName: a.file_name,
-      mimeType: a.mime_type,
-      fileSize: a.file_size,
-      inlineData:
-        a.signedUrl && a.signedUrl.startsWith('data:') ? a.signedUrl : undefined,
-    })),
-  });
-  return res.message;
+  return null;
 }
 
-/**
- * Admin Inject/Send Message: Sends an encrypted message into any conversation acting as any participant.
- */
 export async function adminSendMessageAsUser(
-  conversationId: string,
-  participants: string[],
-  actAsSenderId: string,
-  plaintextContent: string
+  _conversationId: string,
+  _participants: string[],
+  _actAsSenderId: string,
+  _plaintextContent: string
 ): Promise<ExtendedMessage | null> {
-  const res = await sendEncryptedMessage({
-    conversationId,
-    senderId: actAsSenderId,
-    participants,
-    content: plaintextContent,
-    messageType: 'text',
-  });
-  return res.message;
+  return null;
 }
 
 /**
@@ -718,13 +628,15 @@ export async function adminDeleteConversation(conversationId: string): Promise<b
  * Fetches all stories across `/stories` for Admin inspection & moderation.
  */
 export async function fetchAllStoriesForAdmin(): Promise<AdminStoryRecord[]> {
-  const { uid, isSuperAdmin } = getCurrentAuthSession();
+  const { uid } = await getCurrentAuthSession();
   if (!uid) {
     return [];
   }
-  const storiesQuery = isSuperAdmin
-    ? query(collection(db, 'stories'), limit(150))
-    : query(collection(db, 'stories'), where('isActive', '==', true), limit(150));
+  const storiesQuery = query(
+    collection(db, 'stories'),
+    where('isActive', '==', true),
+    limit(150)
+  );
   const snap = await getDocs(storiesQuery).catch(() => null);
   if (!snap) {
     return [];
@@ -773,21 +685,16 @@ export async function adminDeleteStory(storyId: string): Promise<boolean> {
   }
 }
 
-/**
- * Fetches all call sessions across `/calls` for Admin inspection & control.
- */
 export async function fetchAllCallsForAdmin(): Promise<AdminCallRecord[]> {
-  const { uid, isSuperAdmin } = getCurrentAuthSession();
+  const { uid } = await getCurrentAuthSession();
   if (!uid) {
     return [];
   }
-  const callsQuery = isSuperAdmin
-    ? query(collection(db, 'calls'), limit(150))
-    : query(
-        collection(db, 'calls'),
-        where('participants', 'array-contains', uid),
-        limit(150)
-      );
+  const callsQuery = query(
+    collection(db, 'calls'),
+    where('participants', 'array-contains', uid),
+    limit(150)
+  );
   const snap = await getDocs(callsQuery).catch(() => null);
   if (!snap) {
     return [];
@@ -822,6 +729,72 @@ export async function adminTerminateCall(callId: string): Promise<boolean> {
       status: 'ended',
       updatedAt: serverTimestamp(),
     });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Admin Moderation: Reports (/reports) and Bans (/bans)
+ */
+export async function fetchAllReportsForAdmin(): Promise<AdminReportRecord[]> {
+  const { isSuperAdmin } = await getCurrentAuthSession();
+  if (!isSuperAdmin) return [];
+  const snap = await getDocs(query(collection(db, 'reports'), limit(150))).catch(() => null);
+  if (!snap) return [];
+  return snap.docs.map((d) => {
+    const raw = d.data() as Record<string, unknown>;
+    return {
+      id: d.id,
+      reporterId: typeof raw.reporterId === 'string' ? raw.reporterId : '',
+      targetUserId: typeof raw.targetUserId === 'string' ? raw.targetUserId : '',
+      reason: typeof raw.reason === 'string' ? raw.reason : '',
+      status:
+        raw.status === 'resolved' || raw.status === 'dismissed' ? raw.status : 'open',
+      createdAt: timestampToIso(raw.createdAt),
+    };
+  });
+}
+
+export async function resolveAdminReport(
+  reportId: string,
+  status: 'resolved' | 'dismissed'
+): Promise<boolean> {
+  try {
+    await updateDoc(doc(db, 'reports', reportId), {
+      status,
+      updatedAt: serverTimestamp(),
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function banUserForAdmin(
+  targetUserId: string,
+  reason: string
+): Promise<boolean> {
+  const { uid, isSuperAdmin } = await getCurrentAuthSession();
+  if (!uid || !isSuperAdmin) return false;
+  try {
+    await setDoc(doc(db, 'bans', targetUserId), {
+      userId: targetUserId,
+      reason: reason.trim().slice(0, 500) || 'Policy violation',
+      bannedBy: uid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function unbanUserForAdmin(targetUserId: string): Promise<boolean> {
+  try {
+    await deleteDoc(doc(db, 'bans', targetUserId));
     return true;
   } catch {
     return false;

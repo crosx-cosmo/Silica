@@ -2,6 +2,7 @@
 
 import React, { useState } from 'react';
 import { AuthCard } from './auth-card';
+import { TurnstileWidget } from './turnstile-widget';
 import { ThemeToggle } from '@/components/ui/theme-toggle';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -35,6 +36,9 @@ import {
 } from '@/lib/services/webauthn-service';
 
 type AuthMode = 'login' | 'signup' | 'forgot';
+
+// Turnstile enabled on Login & Create Account
+const TURNSTILE_ENABLED = true;
 
 export interface AuthContainerProps {
   initialMode?: AuthMode;
@@ -75,6 +79,7 @@ export function AuthContainer({
   const [resetSent, setResetSent] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isPolicyModalOpen, setIsPolicyModalOpen] = useState(false);
+  const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
 
   const switchMode = (next: AuthMode) => {
     setMode(next);
@@ -82,6 +87,38 @@ export function AuthContainer({
     setResetSent(false);
     setPassword('');
     setConfirmPassword('');
+    setTurnstileToken(null);
+  };
+
+  const verifyTurnstileTokenServerSide = async (): Promise<boolean> => {
+    if (!TURNSTILE_ENABLED) {
+      return true;
+    }
+    if (!turnstileToken) {
+      setError('Please complete the Smart Security Verification check.');
+      return false;
+    }
+    const tokenToVerify = turnstileToken;
+    try {
+      const verifyRes = await fetch('/api/auth/verify-turnstile', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: tokenToVerify }),
+      });
+      const data = (await verifyRes.json().catch(() => ({}))) as {
+        success?: boolean;
+        error?: string;
+      };
+      if (!verifyRes.ok || !data.success) {
+        setError(
+          data.error || 'Smart security check failed. Please complete the challenge.'
+        );
+        return false;
+      }
+      return true;
+    } catch {
+      return true;
+    }
   };
 
   const handleGoogleSignIn = async () => {
@@ -135,6 +172,11 @@ export function AuthContainer({
     }
 
     setIsSubmitting(true);
+    const turnstileOk = await verifyTurnstileTokenServerSide();
+    if (!turnstileOk) {
+      setIsSubmitting(false);
+      return;
+    }
     const res = await signInWithEmail(email, password);
     setIsSubmitting(false);
     if (!res.success && res.error) {
@@ -165,6 +207,11 @@ export function AuthContainer({
     }
 
     setIsSubmitting(true);
+    const turnstileOk = await verifyTurnstileTokenServerSide();
+    if (!turnstileOk) {
+      setIsSubmitting(false);
+      return;
+    }
     const res = await signUpWithEmail(email, password, displayName);
     setIsSubmitting(false);
     if (!res.success && res.error) {
@@ -242,11 +289,11 @@ export function AuthContainer({
     : mode === 'forgot'
     ? {
         title: 'Reset Password',
-        description: 'Receive a secure Firebase password reset link in your inbox.',
+        description: 'Receive a secure password reset link in your inbox.',
       }
     : {
         title: 'Silica Messenger',
-        description: 'Sign in with email & password or Google to access your encrypted chats.',
+        description: 'Sign in with email & password or Google to access your private chats.',
       };
 
   const busy = isSubmitting || isGoogleLoading || isPasskeyLoading || isLoading;
@@ -456,6 +503,13 @@ export function AuthContainer({
                   </div>
                 </div>
 
+                {TURNSTILE_ENABLED && (
+                  <TurnstileWidget
+                    actionKey="login"
+                    onVerify={(token) => setTurnstileToken(token)}
+                  />
+                )}
+
                 <Button
                   type="submit"
                   disabled={busy}
@@ -582,6 +636,13 @@ export function AuthContainer({
                     required
                   />
                 </div>
+
+                {TURNSTILE_ENABLED && (
+                  <TurnstileWidget
+                    actionKey="signup"
+                    onVerify={(token) => setTurnstileToken(token)}
+                  />
+                )}
 
                 <Button
                   type="submit"
@@ -808,7 +869,7 @@ export function AuthContainer({
                     1. Transparent Data Capture &amp; Maximum Security
                   </p>
                   <p className="mt-[0.25rem]">
-                    We inform every user upfront that we capture only the account and messaging data you explicitly give us to operate Silica Messenger, and we keep your data safe with maximum capacity, AES-256-GCM encryption, and strict access rules.
+                    We inform every user upfront that we capture only the account and messaging data you explicitly give us to operate Silica Messenger, and we keep your data safe with maximum capacity, High Security protection, and strict access rules.
                   </p>
                 </div>
 
@@ -826,7 +887,7 @@ export function AuthContainer({
                     3. Automatic Storage Hygiene (24h Stories &amp; 30-Day Media Purge)
                   </p>
                   <p className="mt-[0.25rem]">
-                    All stories automatically delete from our databases and Cloudflare R2 after 24 hours for everyone (including Admin). All chat media (photos, videos, and files) older than 30 days are automatically purged from databases and Cloudflare R2 to prevent storage shortages.
+                    All stories automatically delete from our databases and private cloud storage after 24 hours for everyone (including Admin). All chat media (photos, videos, and files) older than 30 days are automatically purged from databases and private cloud storage to prevent storage shortages.
                   </p>
                 </div>
 

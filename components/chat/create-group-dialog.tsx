@@ -412,7 +412,7 @@ export function CreateGroupDialog({
               <div className="flex items-center justify-between gap-3 border-t border-[#F0EEF8] bg-[#FAF9FF] px-5 py-3.5 dark:border-[#242236] dark:bg-[#141320]">
                 <span className="inline-flex items-center gap-1.5 text-[0.6875rem] text-[#7D7896] dark:text-[#9D98B5]">
                   <Lock className="h-3 w-3 text-[#6D5CE7] dark:text-[#C5BAFF]" />
-                  <span>Firestore Rules Protected</span>
+                  <span>High Security Protected</span>
                 </span>
                 <div className="flex items-center gap-2">
                   <Button

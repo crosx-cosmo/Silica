@@ -14,17 +14,17 @@ const SECURITY_PILLARS = [
   {
     icon: KeyRound,
     title: 'Zero Leakage',
-    desc: 'SubtleCrypto E2EE & participant isolation enforced at the database layer.',
+    desc: 'High Security protection & strict participant privacy enforced at every step.',
   },
   {
     icon: UserCheck,
     title: 'Direct 1:1 & Calls',
-    desc: 'Verified handle discovery with instant real-time sync & encrypted calls.',
+    desc: 'Verified handle discovery with instant real-time sync & high quality calls.',
   },
   {
     icon: Lock,
     title: 'Media & Archives',
-    desc: 'Private R2 media vault plus encrypted JSON & PDF local archival.',
+    desc: 'Private cloud media vault plus protected JSON & PDF local backups.',
   },
 ] as const;
 
@@ -43,7 +43,7 @@ export const EmptyChatState = React.memo(function EmptyChatState({
               Silica Workspace
             </p>
             <p className="text-[0.6875rem] font-medium text-[#665F85] dark:text-[#BDB6DC]">
-              End-to-End Private Messaging
+              High Security Private Messaging
             </p>
           </div>
         </div>
@@ -59,11 +59,11 @@ export const EmptyChatState = React.memo(function EmptyChatState({
           </div>
 
           <h2 className="text-xl font-bold tracking-tight text-[#1D1B2B] dark:text-white">
-            Silica Private &amp; Encrypted Messaging
+            Silica Private &amp; Protected Messaging
           </h2>
 
           <p className="mt-2 max-w-[26rem] text-xs sm:text-sm leading-relaxed text-[#6E6987] dark:text-[#9D98B5]">
-            Select an existing conversation from your list or start a new direct 1:1 thread protected by SubtleCrypto AES-256-GCM encryption and strict Row Level Security.
+            Select an existing conversation from your list or start a new direct 1:1 thread protected by High Security message locks and strict access controls.
           </p>
 
           {/* Equal-height Security Pillars */}

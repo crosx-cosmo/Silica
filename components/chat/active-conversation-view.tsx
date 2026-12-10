@@ -8,6 +8,7 @@ import {
   MessageBubble,
   DateSeparator,
   SystemMessagePill,
+  type SeenByUserEntry,
 } from '@/components/chat/message-bubble';
 import { MessageComposer, type MessageComposerHandle } from '@/components/chat/message-composer';
 import { ConversationDetailsPanel } from '@/components/chat/conversation-details-panel';
@@ -97,6 +98,8 @@ interface ActiveConversationViewProps {
   onToggleArchive?: (nextArchived: boolean) => void;
   onBlockUser?: (targetUserId: string) => Promise<void>;
   onUnblockUser?: (targetUserId: string) => Promise<void>;
+  onRemoveFriend?: (targetUserId: string) => Promise<void>;
+  onDeleteConversation?: (conversationId: string) => Promise<void>;
   onUpdateDisappearingTimer?: (
     conversationId: string,
     timerSeconds: DisappearingTimerSeconds
@@ -134,6 +137,8 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
   onToggleArchive,
   onBlockUser,
   onUnblockUser,
+  onRemoveFriend,
+  onDeleteConversation,
   onUpdateDisappearingTimer,
   onUpdateGroup,
   onAddGroupMembers,
@@ -789,6 +794,61 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
         msg.sender_profile ||
         (isCurrentUser ? profile : otherUser);
 
+      // Compute who has seen this message across 1:1 and group participants
+      const seenByMap = new Map<string, SeenByUserEntry>();
+      const msgCreatedMs = new Date(msg.created_at).getTime();
+
+      if (msg.read_by && msg.read_by !== msg.sender_id) {
+        const readerProfile = participantProfilesMap[msg.read_by];
+        if (readerProfile) {
+          seenByMap.set(readerProfile.id, {
+            id: readerProfile.id,
+            displayName: readerProfile.display_name,
+            username: readerProfile.username,
+            avatarUrl: readerProfile.avatar_url,
+            seenAt: msg.read_at || null,
+          });
+        }
+      }
+
+      if (!isGroup && otherUser && otherUser.id !== msg.sender_id) {
+        const otherReadMs = otherParticipantLastReadAt
+          ? new Date(otherParticipantLastReadAt).getTime()
+          : NaN;
+        if (
+          msg.read_at ||
+          (!Number.isNaN(otherReadMs) &&
+            !Number.isNaN(msgCreatedMs) &&
+            otherReadMs >= msgCreatedMs)
+        ) {
+          seenByMap.set(otherUser.id, {
+            id: otherUser.id,
+            displayName: otherUser.display_name,
+            username: otherUser.username,
+            avatarUrl: isBlockedByThem ? null : otherUser.avatar_url,
+            seenAt: msg.read_at || otherParticipantLastReadAt || null,
+          });
+        }
+      }
+
+      if (isGroup && otherParticipantLastReadAt && !Number.isNaN(msgCreatedMs)) {
+        const latestGroupReadMs = new Date(otherParticipantLastReadAt).getTime();
+        if (!Number.isNaN(latestGroupReadMs) && latestGroupReadMs >= msgCreatedMs) {
+          (conversation.participant_profiles || []).forEach((p) => {
+            if (!p?.id || p.id === msg.sender_id || seenByMap.has(p.id)) return;
+            if (msg.read_by === p.id || msg.read_at) {
+              seenByMap.set(p.id, {
+                id: p.id,
+                displayName: p.display_name,
+                username: p.username,
+                avatarUrl: p.avatar_url,
+                seenAt: msg.read_at || otherParticipantLastReadAt,
+              });
+            }
+          });
+        }
+      }
+
       return {
         key: msg.id || msg.client_id || String(index),
         msg,
@@ -796,6 +856,7 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
         isCurrentUser,
         resolvedSenderProfile,
         otherParticipantName: resolvedSenderProfile?.display_name || displayName,
+        seenByUsers: Array.from(seenByMap.values()),
       };
     });
   }, [
@@ -805,6 +866,10 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
     profile,
     otherUser,
     displayName,
+    isGroup,
+    otherParticipantLastReadAt,
+    isBlockedByThem,
+    conversation.participant_profiles,
   ]);
 
   const handleQuickPrompt = async (text: string) => {
@@ -843,7 +908,7 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
               <div>
                 <p className="text-sm font-bold text-white">Drop images or files to share</p>
                 <p className="mt-1 text-xs text-[#BEB8D8]">
-                  Stored privately in Cloudflare R2 for this encrypted conversation
+                  Stored in private cloud storage for this protected conversation
                 </p>
               </div>
             </div>
@@ -1631,7 +1696,7 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
                 </h3>
 
                 <p className="mt-1.5 text-xs text-[#7D7896] dark:text-[#9D98B5] max-w-sm leading-relaxed">
-                  Messages, replies, reactions, and private media in this direct conversation are restricted exclusively to participants via Firestore Security Rules and verified Cloudflare R2 routes.
+                  Messages, replies, reactions, and private media in this direct conversation are restricted exclusively to participants via Strict Access Rules and verified private cloud storage.
                 </p>
 
                 <div className="mt-6 flex flex-wrap items-center justify-center gap-2">
@@ -1677,6 +1742,7 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
                   isCurrentUser,
                   resolvedSenderProfile,
                   otherParticipantName,
+                  seenByUsers,
                 }) => {
                   if (msg.message_type === 'system') {
                     return (
@@ -1697,6 +1763,7 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
                         otherParticipantName={otherParticipantName}
                         senderProfile={resolvedSenderProfile}
                         otherParticipantLastReadAt={otherParticipantLastReadAt}
+                        seenByUsers={seenByUsers}
                         readReceiptsEnabled={effectiveReadReceiptsEnabled}
                         isLatestReadMessage={
                           isCurrentUser &&
@@ -1907,7 +1974,7 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
             disabled={!user || migrationNeeded}
             placeholder={
               migrationNeeded
-                ? 'Check Firebase & R2 diagnostics to enable messaging...'
+                ? 'Check connection diagnostics to enable messaging...'
                 : 'Type a Message'
             }
           />
@@ -1949,6 +2016,16 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
             onUnblockUser={
               !isGroup && otherUser && onUnblockUser
                 ? () => void onUnblockUser(otherUser.id)
+                : undefined
+            }
+            onRemoveFriend={
+              !isGroup && otherUser && onRemoveFriend
+                ? async () => Boolean(await onRemoveFriend(otherUser.id))
+                : undefined
+            }
+            onDeleteChat={
+              onDeleteConversation
+                ? async () => Boolean(await onDeleteConversation(conversation.id))
                 : undefined
             }
           />
@@ -2024,6 +2101,22 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
                   ? () => {
                       setMobileDetailsOpen(false);
                       void onUnblockUser(otherUser.id);
+                    }
+                  : undefined
+              }
+              onRemoveFriend={
+                !isGroup && otherUser && onRemoveFriend
+                  ? async () => {
+                      setMobileDetailsOpen(false);
+                      return Boolean(await onRemoveFriend(otherUser.id));
+                    }
+                  : undefined
+              }
+              onDeleteChat={
+                onDeleteConversation
+                  ? async () => {
+                      setMobileDetailsOpen(false);
+                      return Boolean(await onDeleteConversation(conversation.id));
                     }
                   : undefined
               }

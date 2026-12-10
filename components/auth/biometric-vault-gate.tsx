@@ -134,14 +134,14 @@ export function BiometricVaultGate({
 
           <span className="inline-flex items-center gap-1.5 rounded-full border border-[#6D5CE7]/25 bg-white/75 px-3 py-0.5 text-[0.65625rem] font-bold uppercase tracking-wider text-[#5B4AD1] backdrop-blur-xs dark:border-[#A855F7]/35 dark:bg-black/35 dark:text-[#D9F99D]">
             <Lock className="h-3 w-3" />
-            <span>WebAuthn &amp; Passkey Vault Gate</span>
+            <span>Biometric &amp; Passkey Vault Lock</span>
           </span>
 
           <h1 className="mt-2.5 text-lg font-extrabold tracking-tight text-[#1D1B2B] dark:text-white">
-            Unlock Encrypted Message Store
+            Unlock Private Message Store
           </h1>
           <p className="mt-1 text-xs leading-relaxed text-[#58527A] dark:text-[#C5BEE0]">
-            Verify your identity with device biometrics (Fingerprint, Face ID, Windows Hello) or Google Passkeys before decrypting your SubtleCrypto AES-256-GCM workspace.
+            Verify your identity with device biometrics (Fingerprint, Face ID, Windows Hello) or Google Passkeys before unlocking your High Security workspace.
           </p>
         </div>
 
@@ -196,7 +196,7 @@ export function BiometricVaultGate({
                 <Fingerprint className="h-4 w-4 text-[#D9F99D]" />
                 <span>
                   {hardwarePasskey
-                    ? 'Verify with Biometric Passkey (WebAuthn)'
+                    ? 'Verify with Biometric Passkey'
                     : 'Enroll & Unlock with Biometric Passkey'}
                 </span>
               </>
@@ -247,7 +247,7 @@ export function BiometricVaultGate({
                   </span>
                 ) : (
                   <span>
-                    Supports <strong className="text-[#1D1B2B] dark:text-white">FIDO2 / WebAuthn</strong> platform biometrics (Touch ID, Face ID, Android Biometrics) and <strong className="text-[#1D1B2B] dark:text-white">Google Passkeys</strong>.
+                    Supports <strong className="text-[#1D1B2B] dark:text-white">Device Biometrics</strong> (Touch ID, Face ID, Android Biometrics) and <strong className="text-[#1D1B2B] dark:text-white">Google Passkeys</strong>.
                   </span>
                 )}
               </div>
@@ -283,7 +283,7 @@ export function BiometricVaultGate({
       <div className="mt-5 flex flex-col items-center justify-center">
         <div className="inline-flex items-center gap-2 rounded-full border border-[#E4DFF6] bg-white/75 px-4 py-1.5 text-[0.6875rem] font-medium text-[#5B557B] shadow-2xs backdrop-blur-md dark:border-white/10 dark:bg-[#161523]/85 dark:text-[#C2BCE0]">
           <ShieldCheck className="h-3.5 w-3.5 text-[#6D5CE7] dark:text-[#D9F99D]" />
-          <span>SubtleCrypto AES-256-GCM + FIDO2 WebAuthn</span>
+          <span>High Security Protection + Biometric Lock</span>
           <span>·</span>
           <Sparkles className="h-3 w-3 text-[#A855F7] dark:text-[#D9F99D]" />
           <strong className="font-bold text-[#1D1B2B] dark:text-white">CrosX Dev Studio</strong>

@@ -9,7 +9,6 @@ import {
   sanitizeHeaderFileName,
   checkAttachmentRateLimit,
   inferServerMimeType,
-  saveLocalFallbackAttachment,
 } from '@/lib/r2/client';
 
 const SIGNED_URL_TTL_SECONDS = 900; // 15 minutes
@@ -24,7 +23,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    if (!checkAttachmentRateLimit(authUser.uid, 60)) {
+    if (!(await checkAttachmentRateLimit(authUser.uid, 60))) {
       return NextResponse.json(
         { error: 'Too many upload requests. Please wait a moment and try again.' },
         { status: 429 }
@@ -32,6 +31,12 @@ export async function POST(req: NextRequest) {
     }
 
     const r2 = getR2Client();
+    if (!r2) {
+      return NextResponse.json(
+        { error: 'Cloud media storage (R2) is not configured.', r2Configured: false },
+        { status: 503 }
+      );
+    }
 
     const formData = await req.formData();
     const file = formData.get('file');
@@ -94,52 +99,28 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: fileCheck.error }, { status: 400 });
     }
 
-    if (r2) {
-      try {
-        await r2.client.send(
-          new PutObjectCommand({
-            Bucket: r2.bucketName,
-            Key: storagePath,
-            Body: buffer,
-            ContentType: normalizedMime,
-            ContentDisposition: `inline; filename="${safeFileName}"`,
-            Metadata: {
-              uploadedBy: authUser.uid,
-              originalName: safeFileName,
-            },
-          })
-        );
+    await r2.client.send(
+      new PutObjectCommand({
+        Bucket: r2.bucketName,
+        Key: storagePath,
+        Body: buffer,
+        ContentType: normalizedMime,
+        ContentLength: buffer.byteLength,
+        ContentDisposition: `inline; filename="${safeFileName}"`,
+        Metadata: {
+          uploadedBy: authUser.uid,
+          originalName: safeFileName,
+        },
+      })
+    );
 
-        const getCommand = new GetObjectCommand({
-          Bucket: r2.bucketName,
-          Key: storagePath,
-        });
-        const signedUrl = await getSignedUrl(r2.client, getCommand, {
-          expiresIn: SIGNED_URL_TTL_SECONDS,
-        });
-
-        return NextResponse.json(
-          {
-            storagePath,
-            fileName: file.name || safeFileName,
-            mimeType: normalizedMime,
-            fileSize: buffer.byteLength,
-            signedUrl,
-            expiresIn: SIGNED_URL_TTL_SECONDS,
-          },
-          {
-            headers: {
-              'X-Content-Type-Options': 'nosniff',
-              'Cache-Control': 'private, no-store',
-            },
-          }
-        );
-      } catch {
-        // Fall through to local fallback storage if R2 bucket is unreachable
-      }
-    }
-
-    await saveLocalFallbackAttachment(storagePath, buffer, normalizedMime);
+    const getCommand = new GetObjectCommand({
+      Bucket: r2.bucketName,
+      Key: storagePath,
+    });
+    const signedUrl = await getSignedUrl(r2.client, getCommand, {
+      expiresIn: SIGNED_URL_TTL_SECONDS,
+    });
 
     return NextResponse.json(
       {
@@ -147,10 +128,8 @@ export async function POST(req: NextRequest) {
         fileName: file.name || safeFileName,
         mimeType: normalizedMime,
         fileSize: buffer.byteLength,
-        signedUrl: null,
+        signedUrl,
         expiresIn: SIGNED_URL_TTL_SECONDS,
-        r2Configured: false,
-        storedLocally: true,
       },
       {
         headers: {
@@ -163,4 +142,3 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Failed to upload file.' }, { status: 500 });
   }
 }
-

@@ -8,11 +8,17 @@ import {
   type Timestamp,
   type Unsubscribe,
 } from 'firebase/firestore';
-import { db } from '@/lib/firebase/client';
+import {
+  ref,
+  onValue,
+  onDisconnect,
+  set,
+  serverTimestamp as rtdbServerTimestamp,
+} from 'firebase/database';
+import { db, getRtdb } from '@/lib/firebase/client';
 import type { UserStatus } from '@/types/database.types';
 
-export const PRESENCE_HEARTBEAT_MS = 25_000;
-export const PRESENCE_STALE_MS = 55_000;
+export const PRESENCE_STALE_MS = 120_000;
 
 const VALID_UID_PATTERN = /^[a-zA-Z0-9_\-]{1,128}$/;
 
@@ -34,6 +40,9 @@ export interface ResolvedPresence {
 
 function parseTimestamp(val: unknown): { ms: number | null; iso: string | null } {
   if (!val) return { ms: null, iso: null };
+  if (typeof val === 'number' && Number.isFinite(val)) {
+    return { ms: val, iso: new Date(val).toISOString() };
+  }
   if (typeof val === 'string') {
     const ms = new Date(val).getTime();
     return Number.isNaN(ms) ? { ms: null, iso: null } : { ms, iso: val };
@@ -107,22 +116,6 @@ export function resolvePresence(
       label: formatLastSeen(record.lastSeenAtIso, nowMs),
     };
   }
-  if (record.isPendingWrite && record.lastSeenAtMs === null) {
-    return {
-      status: record.state,
-      isOnline: record.state === 'online',
-      lastSeenAtIso: record.lastSeenAtIso,
-      label: record.state === 'online' ? 'Active now' : 'Away',
-    };
-  }
-  if (record.lastSeenAtMs === null || nowMs - record.lastSeenAtMs > PRESENCE_STALE_MS) {
-    return {
-      status: 'offline',
-      isOnline: false,
-      lastSeenAtIso: record.lastSeenAtIso,
-      label: formatLastSeen(record.lastSeenAtIso, nowMs),
-    };
-  }
   return {
     status: record.state,
     isOnline: record.state === 'online',
@@ -151,9 +144,58 @@ export async function getOwnPresence(uid: string): Promise<UserPresenceRecord | 
   }
 }
 
-let lastActivityTouchUid: string | null = null;
-let lastActivityTouchMs = 0;
+/**
+ * Updates `lastSeenAt` in Firestore ONLY on disconnect or explicit sign-out/offline toggle.
+ * No periodic 25s Firestore heartbeat writes are performed.
+ */
+export async function updateFirestoreLastSeenOnDisconnect(
+  uid: string,
+  options?: { isVisible?: boolean; state?: UserStatus }
+): Promise<void> {
+  if (!uid || !VALID_UID_PATTERN.test(uid)) return;
+  const safeState = sanitizeState(options?.state ?? 'offline');
+  const presenceRef = doc(db, 'presence', uid);
 
+  try {
+    const payload: Record<string, unknown> = {
+      state: safeState,
+      lastSeenAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (typeof options?.isVisible === 'boolean') {
+      payload.isVisible = options.isVisible;
+    }
+    await updateDoc(presenceRef, payload);
+  } catch {
+    try {
+      await setDoc(presenceRef, {
+        uid,
+        state: safeState,
+        isVisible: options?.isVisible ?? true,
+        lastSeenAt: serverTimestamp(),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  try {
+    await updateDoc(doc(db, 'publicProfiles', uid), {
+      status: options?.isVisible === false ? 'offline' : safeState,
+      lastSeenAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-fatal
+  }
+}
+
+/**
+ * Writes live presence state to Firebase Realtime Database (`status/{uid}`).
+ * Only updates Firestore `lastSeenAt` when transitioning to `offline` (disconnect/sign-out).
+ */
 export async function writeUserPresence(
   uid: string,
   state: UserStatus,
@@ -161,64 +203,108 @@ export async function writeUserPresence(
 ): Promise<void> {
   if (!uid || !VALID_UID_PATTERN.test(uid)) return;
   const safeState = sanitizeState(state);
-  const presenceRef = doc(db, 'presence', uid);
-  if (safeState === 'online') {
-    lastActivityTouchUid = uid;
-    lastActivityTouchMs = Date.now();
-  }
+  const rtdb = getRtdb();
 
-  try {
-    const updatePayload: Record<string, unknown> = {
-      state: safeState,
-      lastSeenAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    };
-    if (typeof options?.isVisible === 'boolean') updatePayload.isVisible = options.isVisible;
-    await updateDoc(presenceRef, updatePayload);
-  } catch (err: unknown) {
-    const code = (err as { code?: string })?.code || '';
-    const msg = err instanceof Error ? err.message : '';
-    if (code === 'not-found' || msg.includes('No document to update')) {
-      try {
-        await setDoc(presenceRef, {
-          uid,
-          state: safeState,
-          isVisible: options?.isVisible ?? true,
-          lastSeenAt: serverTimestamp(),
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      } catch {
-        // Non-fatal
-      }
-    }
-  }
-
-  if (options?.syncProfileStatus) {
+  if (rtdb) {
     try {
-      await updateDoc(doc(db, 'publicProfiles', uid), {
-        status: options.isVisible === false ? 'offline' : safeState,
-        updatedAt: serverTimestamp(),
+      const statusRef = ref(rtdb, `status/${uid}`);
+      await set(statusRef, {
+        state: options?.isVisible === false ? 'offline' : safeState,
+        isVisible: options?.isVisible ?? true,
+        lastChanged: rtdbServerTimestamp(),
       });
     } catch {
-      // Non-fatal
+      // Non-fatal if RTDB is unconfigured
     }
+  }
+
+  // Keep lastSeenAt in Firestore updated only on disconnect / offline transition
+  if (safeState === 'offline' || options?.isVisible === false) {
+    await updateFirestoreLastSeenOnDisconnect(uid, {
+      isVisible: options?.isVisible,
+      state: 'offline',
+    });
   }
 }
 
 /**
- * Throttled activity heartbeat triggered when the user sends a message or types,
- * guaranteeing active senders always appear online immediately.
+ * Connects the authenticated user's presence to Firebase Realtime Database
+ * using `.info/connected` and `onDisconnect()`.
+ * Removes 25s Firestore heartbeat writes entirely and updates Firestore `lastSeenAt` only on disconnect.
  */
+export function registerRtdbPresenceConnection(
+  uid: string,
+  getIsVisible: () => boolean,
+  onConnectionChange?: (connected: boolean) => void
+): Unsubscribe {
+  if (!uid || !VALID_UID_PATTERN.test(uid)) {
+    return () => {};
+  }
+
+  const rtdb = getRtdb();
+  if (!rtdb) {
+    return () => {};
+  }
+
+  try {
+    const connectedRef = ref(rtdb, '.info/connected');
+    const userStatusRef = ref(rtdb, `status/${uid}`);
+
+    const unsubscribeRtdb = onValue(
+      connectedRef,
+      (snap) => {
+        const isConnected = snap.val() === true;
+        onConnectionChange?.(isConnected);
+
+        if (!isConnected) {
+          return;
+        }
+
+        const isVisible = getIsVisible();
+        onDisconnect(userStatusRef)
+          .set({
+            state: 'offline',
+            isVisible,
+            lastChanged: rtdbServerTimestamp(),
+          })
+          .then(() => {
+            void set(userStatusRef, {
+              state: isVisible ? 'online' : 'offline',
+              isVisible,
+              lastChanged: rtdbServerTimestamp(),
+            });
+          })
+          .catch(() => {
+            // Non-fatal
+          });
+      },
+      () => {
+        // Ignore RTDB permission or network errors gracefully
+      }
+    );
+
+    return () => {
+      unsubscribeRtdb();
+    };
+  } catch {
+    return () => {};
+  }
+}
+
 export function touchUserPresenceActivity(uid: string | null | undefined): void {
   if (!uid || !VALID_UID_PATTERN.test(uid)) return;
-  const now = Date.now();
-  if (lastActivityTouchUid === uid && now - lastActivityTouchMs < 15_000) {
-    return;
+  const rtdb = getRtdb();
+  if (!rtdb) return;
+  try {
+    const statusRef = ref(rtdb, `status/${uid}`);
+    void set(statusRef, {
+      state: 'online',
+      isVisible: true,
+      lastChanged: rtdbServerTimestamp(),
+    });
+  } catch {
+    // Non-fatal
   }
-  lastActivityTouchUid = uid;
-  lastActivityTouchMs = now;
-  void writeUserPresence(uid, 'online', { syncProfileStatus: true });
 }
 
 export async function markUserOffline(uid: string): Promise<void> {
@@ -226,6 +312,10 @@ export async function markUserOffline(uid: string): Promise<void> {
   await writeUserPresence(uid, 'offline', { syncProfileStatus: true });
 }
 
+/**
+ * Subscribes to live presence in Firebase Realtime Database (`status/{uid}`)
+ * with Firestore `presence/{uid}` lastSeenAt fallback on disconnect.
+ */
 export function subscribeToUsersPresence(
   userIds: string[],
   onUpdate: (records: Record<string, UserPresenceRecord | null>) => void
@@ -238,25 +328,82 @@ export function subscribeToUsersPresence(
     return () => {};
   }
 
-  const latestRecords: Record<string, UserPresenceRecord | null> = {};
+  const latestRtdb: Record<string, UserPresenceRecord | null> = {};
+  const latestFirestore: Record<string, UserPresenceRecord | null> = {};
   uniqueIds.forEach((uid) => {
-    latestRecords[uid] = null;
+    latestRtdb[uid] = null;
+    latestFirestore[uid] = null;
   });
 
-  const emit = () => onUpdate({ ...latestRecords });
+  const emit = () => {
+    const merged: Record<string, UserPresenceRecord | null> = {};
+    uniqueIds.forEach((uid) => {
+      const rtdbRec = latestRtdb[uid];
+      const fsRec = latestFirestore[uid];
+      if (rtdbRec) {
+        merged[uid] = {
+          ...rtdbRec,
+          lastSeenAtMs: rtdbRec.lastSeenAtMs ?? fsRec?.lastSeenAtMs ?? null,
+          lastSeenAtIso: rtdbRec.lastSeenAtIso ?? fsRec?.lastSeenAtIso ?? null,
+        };
+      } else {
+        merged[uid] = fsRec;
+      }
+    });
+    onUpdate(merged);
+  };
 
-  const unsubscribers = uniqueIds.map((uid) =>
+  const rtdb = getRtdb();
+  const rtdbUnsubscribers: Unsubscribe[] = [];
+
+  if (rtdb) {
+    uniqueIds.forEach((uid) => {
+      try {
+        const statusRef = ref(rtdb, `status/${uid}`);
+        const unsub = onValue(
+          statusRef,
+          (snap) => {
+            const val = snap.val() as Record<string, unknown> | null;
+            if (!val) {
+              latestRtdb[uid] = null;
+              emit();
+              return;
+            }
+            const parsed = parseTimestamp(val.lastChanged);
+            latestRtdb[uid] = {
+              uid,
+              state: sanitizeState(val.state),
+              isVisible: val.isVisible !== false,
+              lastSeenAtMs: parsed.ms,
+              lastSeenAtIso: parsed.iso,
+              isPendingWrite: false,
+            };
+            emit();
+          },
+          () => {
+            latestRtdb[uid] = null;
+            emit();
+          }
+        );
+        rtdbUnsubscribers.push(unsub);
+      } catch {
+        // Ignore RTDB error
+      }
+    });
+  }
+
+  const fsUnsubscribers = uniqueIds.map((uid) =>
     onSnapshot(
       doc(db, 'presence', uid),
       (snap) => {
         if (!snap.exists()) {
-          latestRecords[uid] = null;
+          latestFirestore[uid] = null;
           emit();
           return;
         }
         const data = snap.data() as Record<string, unknown>;
         const parsed = parseTimestamp(data.lastSeenAt || data.updatedAt);
-        latestRecords[uid] = {
+        latestFirestore[uid] = {
           uid: snap.id,
           state: sanitizeState(data.state),
           isVisible: data.isVisible !== false,
@@ -267,11 +414,14 @@ export function subscribeToUsersPresence(
         emit();
       },
       () => {
-        latestRecords[uid] = null;
+        latestFirestore[uid] = null;
         emit();
       }
     )
   );
 
-  return () => unsubscribers.forEach((unsub) => unsub());
+  return () => {
+    rtdbUnsubscribers.forEach((u) => u());
+    fsUnsubscribers.forEach((u) => u());
+  };
 }

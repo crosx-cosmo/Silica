@@ -33,6 +33,7 @@ import {
 import { Avatar } from '@/components/ui/avatar';
 import { AdminBadge, isAdminUserProfile } from '@/components/ui/admin-badge';
 import { ThemedSelect } from '@/components/ui/themed-select';
+import { TurnstileWidget } from '@/components/auth/turnstile-widget';
 import {
   SUPER_ADMIN_EMAIL,
   ADMIN_PORTAL_UNLOCKED_STORAGE_KEY,
@@ -91,6 +92,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
   const {
     user,
     profile,
+    isAdmin,
     realAdminUser,
     realAdminProfile,
     isImpersonating,
@@ -108,6 +110,9 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
   const [isAdminAuthSubmitting, setIsAdminAuthSubmitting] =
     React.useState<boolean>(false);
   const [adminLoginError, setAdminLoginError] = React.useState<string | null>(
+    null
+  );
+  const [adminTurnstileToken, setAdminTurnstileToken] = React.useState<string | null>(
     null
   );
   const [isAdminPortalUnlocked, setIsAdminPortalUnlocked] =
@@ -203,16 +208,12 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
     }
   }, [open, initialTab]);
 
-  const isSuperAdminAuthorized = Boolean(
-    realAdminUser?.email &&
-      realAdminUser.email.trim().toLowerCase() === SUPER_ADMIN_EMAIL
-  );
+  const isSuperAdminAuthorized = Boolean(isAdmin && realAdminUser?.emailVerified);
 
   const isAdminPanelUnlocked = isSuperAdminAuthorized && isAdminPortalUnlocked;
 
   const loadAllAdminData = React.useCallback(async () => {
-    const adminEmailLower = realAdminUser?.email?.trim().toLowerCase() || '';
-    if (adminEmailLower !== SUPER_ADMIN_EMAIL) {
+    if (!isSuperAdminAuthorized) {
       setUsers([]);
       setConversations([]);
       setStories([]);
@@ -247,7 +248,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
     } finally {
       setIsLoading(false);
     }
-  }, [realAdminUser?.email]);
+  }, [isSuperAdminAuthorized]);
 
   React.useEffect(() => {
     if (open && isAdminPanelUnlocked) {
@@ -260,8 +261,33 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
   const handleAdminConsoleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setAdminLoginError(null);
+    if (!adminTurnstileToken) {
+      setAdminLoginError('Please complete the Smart Security Verification check.');
+      return;
+    }
     setIsAdminAuthSubmitting(true);
     try {
+      try {
+        const verifyRes = await fetch('/api/auth/verify-turnstile', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token: adminTurnstileToken }),
+        });
+        const verifyData = (await verifyRes.json().catch(() => ({}))) as {
+          success?: boolean;
+          error?: string;
+        };
+        if (!verifyRes.ok || !verifyData.success) {
+          setAdminLoginError(
+            verifyData.error ||
+              'Smart security check failed. Please complete the challenge.'
+          );
+          return;
+        }
+      } catch {
+        // Proceed if offline/local preview verification endpoint is unreachable
+      }
+
       const res = await signInAdminConsole(adminEmailInput, adminPasswordInput);
       if (!res.success || res.error) {
         const errText = res.error || 'Authentication failed. Please check your credentials.';
@@ -276,7 +302,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
         }
         setIsAdminPortalUnlocked(true);
         setAdminPasswordInput('');
-        toast.success('Admin Console authenticated with live Firestore data');
+        toast.success('Admin Console authenticated with live platform data');
         await loadAllAdminData();
       }
     } finally {
@@ -521,7 +547,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
       const res = await adminClearUserDataFromDatabases(u.id, u.username);
       if (res.success) {
         toast.success(
-          `Cleared @${u.username}'s data from databases (${res.deletedMessages} msgs, ${res.deletedStories} stories, ${res.deletedR2Files} R2 files wiped)`
+          `Cleared @${u.username}'s data from databases (${res.deletedMessages} msgs, ${res.deletedStories} stories, ${res.deletedR2Files} media files wiped)`
         );
         setUsers((prev) => prev.filter((item) => item.id !== u.id));
         await loadAllAdminData();
@@ -559,7 +585,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
       if (ok) {
         toast.success(
           mode === 'purge'
-            ? 'Message permanently purged from Firestore'
+            ? 'Message permanently removed from database'
             : "Message deleted from everyone's view"
         );
         await loadSelectedConversationMessages(selectedConvId);
@@ -833,7 +859,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                   onClick={() => void loadAllAdminData()}
                   disabled={isLoading}
                   className={`flex h-9 w-9 items-center justify-center rounded-full border transition-colors cursor-pointer ${pillBtnBg}`}
-                  title="Refresh live Firestore data"
+                  title="Refresh live platform data"
                 >
                   <RefreshCw
                     className={`h-3.5 w-3.5 ${isLoading ? 'animate-spin text-[#FF7A2F]' : ''}`}
@@ -943,7 +969,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                   Admin Console Login
                 </h1>
                 <p className={`mt-1 text-xs leading-relaxed ${textSecondary}`}>
-                  Enter your authorized Admin credentials to unlock live Firestore
+                  Enter your authorized Admin credentials to unlock live platform
                   collections, 1-click passwordless user login, and universal message
                   controls.
                 </p>
@@ -1011,6 +1037,16 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                   </div>
                 </div>
 
+                <TurnstileWidget
+                  actionKey="admin_login"
+                  onVerify={(token) => {
+                    setAdminTurnstileToken(token);
+                    if (token && adminLoginError) {
+                      setAdminLoginError(null);
+                    }
+                  }}
+                />
+
                 {adminLoginError && (
                   <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs font-semibold text-red-500">
                     {adminLoginError}
@@ -1042,12 +1078,12 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
               >
                 <div className="flex items-center justify-between gap-2 mb-1">
                   <span className={`font-extrabold ${textPrimary}`}>
-                    Encrypted Admin Security Gate
+                    High Security Admin Gate
                   </span>
                   <AdminBadge size="xs" />
                 </div>
                 <p className={textSecondary}>
-                  Protected by Firebase Authentication and Firestore Root Security Rules.
+                  Protected by Live Authentication and Strict Access Rules.
                   Verified Super Admin sessions automatically synchronize across Silica
                   Chat with the official <strong className={textPrimary}>Admin</strong>{' '}
                   identity badge.
@@ -1067,7 +1103,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
               {activeTab === 'users' && 'User Directory & 1-Click Passwordless Login'}
               {activeTab === 'conversations' &&
                 'Universal Conversation & Message Inspector'}
-              {activeTab === 'stories_calls' && 'Ephemeral Stories & WebRTC Call Control'}
+              {activeTab === 'stories_calls' && 'Ephemeral Stories & High Quality Call Control'}
               {activeTab === 'system' && 'Platform Security & Master Controls'}
             </h1>
             <p className={`text-xs ${textSecondary}`}>
@@ -1081,7 +1117,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
               className={`hidden md:inline-flex items-center gap-2 rounded-full border px-3.5 py-1.5 text-xs font-medium ${pillBtnBg}`}
             >
               <Calendar className="h-3.5 w-3.5 text-[#FF7A2F]" />
-              <span>Live Firestore Telemetry</span>
+              <span>Live Platform Overview</span>
             </div>
 
             <button
@@ -1126,7 +1162,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                     <div className="flex items-center justify-between">
                       <div>
                         <h2 className={`text-base font-bold ${textPrimary}`}>
-                          Live Firestore Telemetry
+                          Live Platform Activity
                         </h2>
                         <p className={`text-[0.6875rem] ${textSecondary}`}>
                           Real-time records across users, chats, stories &amp; calls
@@ -1142,7 +1178,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                       </button>
                     </div>
 
-                    {/* Vertical Glowing Amber-Orange Bar Chart with Real Firestore Record Counter */}
+                    {/* Vertical Glowing Amber-Orange Bar Chart with Real Record Counter */}
                     <div className="relative my-4 flex h-48 items-end justify-between gap-2.5 pt-8 px-1">
                       <div
                         className={`absolute left-1/2 top-1 z-10 -translate-x-1/2 rounded-2xl border px-3.5 py-2 shadow-lg backdrop-blur-md ${
@@ -1152,7 +1188,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                         }`}
                       >
                         <p className={`text-[0.625rem] font-medium ${textSecondary}`}>
-                          Total Live Firestore Records
+                          Total Live Platform Records
                         </p>
                         <div className="flex items-center gap-2 mt-0.5">
                           <span className={`font-mono text-sm font-extrabold ${textPrimary}`}>
@@ -1389,7 +1425,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                     </div>
                     <div className="flex items-center gap-2 text-[0.6875rem]">
                       <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 font-mono text-[0.625rem] font-bold text-emerald-600 dark:text-emerald-400">
-                        E2EE
+                        Protected
                       </span>
                       <span className={textSecondary}>Full edit/delete override</span>
                     </div>
@@ -1425,11 +1461,11 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                     </div>
                   </div>
 
-                  {/* KPI 4: WebRTC Voice & Video Calls */}
+                  {/* KPI 4: High Quality Voice & Video Calls */}
                   <div className={`flex flex-col justify-between rounded-[1.6rem] border p-4 ${cardBg}`}>
                     <div className="flex items-start justify-between">
                       <div>
-                        <p className={`text-xs font-bold ${textPrimary}`}>Encrypted Calls</p>
+                        <p className={`text-xs font-bold ${textPrimary}`}>High Quality Calls</p>
                         <p className={`text-[0.65625rem] ${textSecondary}`}>
                           Audio &amp; HD video call sessions
                         </p>
@@ -1449,9 +1485,9 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                     </div>
                     <div className="flex items-center gap-2 text-[0.6875rem]">
                       <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 font-mono text-[0.625rem] font-bold text-emerald-600 dark:text-emerald-400">
-                        WebRTC
+                        HD Call
                       </span>
-                      <span className={textSecondary}>Low-latency P2P relay</span>
+                      <span className={textSecondary}>Clear live connection</span>
                     </div>
                   </div>
                 </div>
@@ -1465,7 +1501,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                     <div>
                       <h3 className={`text-base font-bold ${textPrimary}`}>Channel Demand</h3>
                       <p className={`text-[0.6875rem] ${textSecondary}`}>
-                        Encrypted workload distribution
+                        Protected workload distribution
                       </p>
                     </div>
                     <span
@@ -1483,7 +1519,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                     <div>
                       <div className="mb-1.5 flex items-center justify-between text-xs">
                         <span className={`font-semibold ${textPrimary}`}>
-                          Direct E2EE Chats
+                          Direct Private Chats
                         </span>
                         <span className={`font-mono text-[0.6875rem] font-bold ${textAccent}`}>
                           {directChatsCount} threads
@@ -1568,9 +1604,9 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                     }`}
                   >
                     <div>
-                      <p className={`text-[0.65625rem] ${textSecondary}`}>Encryption Cipher</p>
+                      <p className={`text-[0.65625rem] ${textSecondary}`}>Protection Level</p>
                       <p className={`font-mono text-sm font-extrabold mt-0.5 ${textPrimary}`}>
-                        AES-256-GCM
+                        High Security
                       </p>
                     </div>
                     <div>
@@ -1748,7 +1784,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                   >
                     <div className="flex items-center gap-2">
                       <span className="h-2.5 w-2.5 rounded-full bg-[#FF7A2F] shadow-[0_0_8px_#FF7A2F]" />
-                      <span className={`font-bold ${textPrimary}`}>Firestore Rules</span>
+                      <span className={`font-bold ${textPrimary}`}>Access Rules</span>
                     </div>
                     <div
                       className={`mx-3 flex-1 border-t border-dashed ${
@@ -1756,7 +1792,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                       }`}
                     />
                     <span className="rounded-full bg-[#FF7A2F]/15 px-2.5 py-0.5 font-mono text-[0.625rem] font-bold text-[#E85D04] dark:text-[#FF9357]">
-                      Admin Override Active
+                      Admin Moderation Active
                     </span>
                     <div
                       className={`mx-3 flex-1 border-t border-dashed ${
@@ -1764,7 +1800,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                       }`}
                     />
                     <div className="flex items-center gap-2">
-                      <span className={`font-bold ${textPrimary}`}>E2EE &amp; R2 Vault</span>
+                      <span className={`font-bold ${textPrimary}`}>High Security &amp; Cloud Storage</span>
                       <span className="h-2.5 w-2.5 rounded-full bg-emerald-500 shadow-[0_0_8px_#34d399]" />
                     </div>
                   </div>
@@ -1921,7 +1957,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                           disabled={clearingUserDataId === u.id}
                           onClick={() => void handleClearUserData(u)}
                           className="w-full mt-1 inline-flex items-center justify-center gap-1.5 rounded-xl border border-rose-500/35 bg-rose-500/10 px-3 py-1.5 text-[0.6875rem] font-bold text-rose-600 hover:bg-rose-500/20 dark:text-rose-300 disabled:opacity-50 cursor-pointer"
-                          title="Permanently wipe this user's messages, stories, Cloudflare R2 media, friendships & profile from databases"
+                          title="Permanently wipe this user's messages, stories, cloud media, friendships & profile from databases"
                         >
                           {clearingUserDataId === u.id ? (
                             <Loader2 className="h-3 w-3 animate-spin" />
@@ -2158,7 +2194,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                       {isLoadingMessages ? (
                         <div className={`flex h-40 items-center justify-center gap-2 text-xs ${textSecondary}`}>
                           <Loader2 className="h-4 w-4 animate-spin text-[#FF7A2F]" />
-                          <span>Decrypting AES-256-GCM conversation ledger...</span>
+                          <span>Loading protected conversation messages...</span>
                         </div>
                       ) : convMessages.length === 0 ? (
                         <div className={`flex h-40 flex-col items-center justify-center text-center text-xs ${textSecondary}`}>
@@ -2255,7 +2291,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                                       void handleAdminDeleteMessage(m.id, 'purge')
                                     }
                                     className="inline-flex items-center gap-1 rounded-lg border border-red-500/40 bg-red-500/10 px-2 py-1 text-[0.65625rem] font-semibold text-red-500 hover:bg-red-500/20 cursor-pointer"
-                                    title="Hard-purge document permanently from Firestore"
+                                    title="Permanently remove message from database"
                                   >
                                     <span>Purge</span>
                                   </button>
@@ -2432,7 +2468,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                 <div className="mb-4 flex items-center justify-between">
                   <div>
                     <h3 className={`text-base font-bold ${textPrimary}`}>
-                      WebRTC Audio &amp; Video Calls ({calls.length})
+                      High Quality Audio &amp; Video Calls ({calls.length})
                     </h3>
                     <p className={`text-xs ${textSecondary}`}>
                       Monitor or force-terminate any active call session
@@ -2517,14 +2553,12 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                   Passwordless Impersonation Engine
                 </h3>
                 <p className={`mt-1 text-xs leading-relaxed ${textSecondary}`}>
-                  Super Admin (`amalpradhan170@gmail.com`) is authorized at the Firestore
-                  Security Rules root level (`isSuperAdmin()`) to assume any user&apos;s
-                  UID, read/write their encrypted threads, and bypass email or passkey
-                  gates.
+                  Super Admin (`amalpradhan170@gmail.com`) is authorized via Live Authentication
+                  and Strict Access Rules to moderate profiles, reports, and platform safety.
                 </p>
                 <div className="mt-4 flex items-center gap-2 text-xs font-bold text-emerald-600 dark:text-emerald-400">
                   <CheckCircle2 className="h-4 w-4" />
-                  <span>Firestore Rules Deployed &amp; Active</span>
+                  <span>Security Rules Deployed &amp; Active</span>
                 </div>
               </div>
 
@@ -2575,10 +2609,10 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                       We Want Trust, Not Personal Data • 7–30 Day Consultation Guarantee
                     </span>
                     <h3 className={`mt-2 text-base font-bold ${textPrimary}`}>
-                      Clear User&apos;s Data From Databases (Firestore &amp; Cloudflare R2 Wipe)
+                      Clear User&apos;s Data From Databases (Complete Account &amp; Cloud Media Wipe)
                     </h3>
                     <p className={`mt-1 text-xs leading-relaxed ${textSecondary}`}>
-                      When a user emails Support requesting personal data deletion, select their account below after private consultation to permanently wipe their profile, username claim, friendships, presence, 24h stories, chat messages, and Cloudflare R2 media objects.
+                      When a user emails Support requesting personal data deletion, select their account below after private consultation to permanently wipe their profile, username claim, friendships, presence, 24h stories, chat messages, and cloud media files.
                     </p>
                   </div>
 

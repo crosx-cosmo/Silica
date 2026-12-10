@@ -53,6 +53,9 @@ export interface MessageAttachment {
   created_at: string;
   signedUrl?: string | null;
   downloadUrl?: string | null;
+  encrypted_file_key?: string | null;
+  file_iv?: string | null;
+  is_encrypted?: boolean;
 }
 
 export interface NewAttachmentPayload {
@@ -61,6 +64,9 @@ export interface NewAttachmentPayload {
   mimeType: string;
   fileSize: number;
   inlineData?: string;
+  encryptedFileKey?: string;
+  fileIv?: string;
+  isEncrypted?: boolean;
 }
 
 export interface StagedMediaFile {
@@ -145,6 +151,9 @@ export interface StoryItem {
   storage_path: string;
   signed_url?: string | null;
   inline_data?: string | null;
+  encrypted_file_key?: string | null;
+  file_iv?: string | null;
+  is_encrypted?: boolean;
   duration_seconds?: number;
   view_count?: number;
   created_at: string;
