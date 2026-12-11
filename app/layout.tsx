@@ -23,12 +23,12 @@ const appBaseUrl =
   process.env.APP_URL ||
   'https://ais-pre-yajavjypntxlkyoged3fhu-972943682516.asia-southeast1.run.app';
 
-const APP_TITLE = 'Silica — Official Personal Encryption Web Messenger';
+const APP_TITLE = 'Silica — Official Personal High Security Web Messenger';
 const APP_SHORT_NAME = 'Silica';
 const AGENCY_NAME = 'CrosX Dev Studio';
 const OFFICIAL_BIRD_LOGO = '/assets/silica-logo.png';
 const APP_DESCRIPTION =
-  'Connect with your circle in real time on Silica Messenger. End-to-end AES-256-GCM encrypted 1:1 and group chats, HD 1080p60 video & vocal-clear audio calls, 60fps screen sharing, 24h stories, and FIDO2 passkey security by CrosX Dev Studio.';
+  'Connect with your circle in real time on Silica Messenger. High Security Protected 1:1 and group chats, High Quality 1080p60 video & vocal-clear audio calls, 60fps screen sharing, 24h stories, and Biometric Passkey Vault security by CrosX Dev Studio.';
 
 export const viewport: Viewport = {
   width: 'device-width',
@@ -51,7 +51,7 @@ export const metadata: Metadata = {
   applicationName: APP_SHORT_NAME,
   generator: AGENCY_NAME,
   category: 'communication',
-  classification: 'End-to-End Encrypted Personal & Studio Web Messenger',
+  classification: 'High Security Personal & Studio Web Messenger',
   referrer: 'strict-origin-when-cross-origin',
   icons: {
     icon: [
@@ -68,16 +68,16 @@ export const metadata: Metadata = {
   keywords: [
     'Silica',
     'Silica Messenger',
-    'Official Personal Encryption Web Messenger',
+    'Official Personal High Security Web Messenger',
     'CrosX Dev Studio',
-    'end-to-end encrypted web messenger',
-    'SubtleCrypto AES-256-GCM chat',
-    'HD WebRTC video and audio calling',
+    'high security protected web messenger',
+    'private 1:1 and group chat',
+    'High Quality video and audio calling',
     'screen sharing messenger',
-    'FIDO2 WebAuthn passkey messenger',
+    'Biometric Passkey Vault messenger',
     'voice note waveform messenger',
     'ephemeral 24h stories',
-    'encrypted JSON PDF chat export',
+    'protected JSON PDF chat export',
   ],
   authors: [{ name: AGENCY_NAME, url: appBaseUrl }],
   creator: AGENCY_NAME,
@@ -123,7 +123,7 @@ export const metadata: Metadata = {
         url: OFFICIAL_BIRD_LOGO,
         width: 512,
         height: 512,
-        alt: 'Silica Official Bird Emblem — Personal Encryption Web Messenger',
+        alt: 'Silica Official Bird Emblem — Personal High Security Web Messenger',
       },
     ],
   },
@@ -177,7 +177,7 @@ const jsonLdSchema = {
       description: APP_DESCRIPTION,
       applicationCategory: 'CommunicationApplication',
       operatingSystem: 'All',
-      browserRequirements: 'Requires JavaScript, WebCrypto API, WebRTC, and HTML5 Audio support',
+      browserRequirements: 'Requires modern browser with High Security Protection, High Quality Video Call, and HTML5 Audio support',
       creator: { '@id': `${appBaseUrl}/#organization` },
       aggregateRating: {
         '@type': 'AggregateRating',
@@ -186,11 +186,11 @@ const jsonLdSchema = {
         ratingCount: '2490',
       },
       featureList: [
-        'SubtleCrypto AES-256-GCM end-to-end encrypted 1:1 and group messaging',
+        'High Security Protected 1:1 and group messaging',
         'Verified read receipts and real-time typing indicators',
-        'HD 1080p60 WebRTC video calling, 60fps screen sharing, and vocal-boosted audio calls',
+        'High Quality 1080p60 video calling, 60fps screen sharing, and vocal-boosted audio calls',
         'Creator-owned call recording and acoustic 36-bar voice notes',
-        'FIDO2 WebAuthn hardware passkey biometric vault protection',
+        'Biometric & Passkey Vault Lock protection',
         'Ephemeral 24-hour stories and bi-directional contact blocking shield',
       ],
       offers: [
@@ -199,14 +199,14 @@ const jsonLdSchema = {
           name: 'Personal Circle (Introductory Period)',
           price: '0',
           priceCurrency: 'USD',
-          description: 'Limited-time introductory access for 1:1 encrypted chats and 24h stories.',
+          description: 'Limited-time introductory access for 1:1 protected chats and 24h stories.',
         },
         {
           '@type': 'Offer',
           name: 'Silica Pro Workspace',
           price: '1.00',
           priceCurrency: 'USD',
-           description: 'Monthly subscription for full HD video calling, screen share, biometric passkey vault, and priority media.',
+           description: 'Monthly subscription for High Quality video calling, screen share, biometric passkey vault, and priority media.',
         },
       ],
     },
@@ -243,7 +243,7 @@ const jsonLdSchema = {
         {
           '@type': 'ListItem',
           position: 2,
-          name: 'Encrypted Workspace',
+          name: 'High Security Workspace',
           item: `${appBaseUrl}/#features-experience`,
         },
       ],
@@ -257,15 +257,15 @@ const jsonLdSchema = {
           name: 'How does Silica protect message and media privacy?',
           acceptedAnswer: {
             '@type': 'Answer',
-            text: 'Silica encrypts messages and attachments in the browser using the Web SubtleCrypto API with AES-256-GCM and PBKDF2-SHA256 key derivation before transmission.',
+            text: 'Silica protects messages and attachments directly on your device using High Security Protection and private per-device keys before transmission.',
           },
         },
         {
           '@type': 'Question',
-          name: 'Does Silica support FIDO2 hardware passkeys and biometric vault locking?',
+          name: 'Does Silica support hardware passkeys and biometric vault locking?',
           acceptedAnswer: {
             '@type': 'Answer',
-            text: 'Yes. Silica integrates WebAuthn FIDO2 hardware passkeys and biometric vault verification to lock and unlock your encrypted message store.',
+            text: 'Yes. Silica integrates Biometric & Passkey Vault Lock verification to lock and unlock your protected message workspace.',
           },
         },
         {
@@ -273,7 +273,7 @@ const jsonLdSchema = {
           name: 'What plans are available on Silica Messenger?',
           acceptedAnswer: {
             '@type': 'Answer',
-            text: 'Silica offers a $0 introductory Personal Circle trial, a $1 per month Silica Pro Workspace plan with full HD calling and screen sharing, and Custom Subscription plans for Groups, Studios, and Enterprise workflows.',
+            text: 'Silica offers a $0 introductory Personal Circle trial, a $1 per month Silica Pro Workspace plan with High Quality video calling and screen sharing, and Custom Subscription plans for Groups, Studios, and Enterprise workflows.',
           },
         },
       ],

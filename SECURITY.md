@@ -105,6 +105,7 @@ This document describes the cryptographic design, privilege separation, real-tim
 
 ### Created Files
 - `/SECURITY.md`
+- `/README.md`
 - `/firestore.rules.test.ts`
 - `/lib/redis/upstash.ts`
 - `/components/chat/safety-number-modal.tsx`

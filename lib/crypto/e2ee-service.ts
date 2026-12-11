@@ -334,6 +334,7 @@ export async function ensureDeviceKeyPairPublished(uid?: string): Promise<Publis
         deviceRef,
         {
           deviceId: record.deviceId,
+          userId: effectiveUid,
           uid: effectiveUid,
           publicKeyJwk: {
             kty: record.publicKeyJwk.kty || 'EC',

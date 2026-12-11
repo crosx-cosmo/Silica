@@ -444,7 +444,39 @@ export async function sendMessage(
       docPayload.ttlSeconds = effectiveTtlSeconds;
     }
 
-    await setDoc(newMsgRef, docPayload);
+    try {
+      await setDoc(newMsgRef, docPayload);
+    } catch (firstWriteErr: unknown) {
+      // If the parent DM conversation doc wasn't created yet or had a different participant array ordering,
+      // sync/bootstrap the parent conversation doc and retry the message write once.
+      const convRef = doc(db, 'conversations', conversationId);
+      const convSnap = await getDoc(convRef).catch(() => null);
+      if (convSnap && convSnap.exists()) {
+        const convData = convSnap.data() as Record<string, unknown>;
+        if (Array.isArray(convData.participants) && convData.participants.length > 0) {
+          docPayload.participants = convData.participants.map(String);
+        }
+        await setDoc(newMsgRef, docPayload);
+      } else if (conversationId.startsWith('dm_') && participants.length === 2) {
+        const sortedPair = [...participants].sort();
+        await setDoc(convRef, {
+          type: 'direct',
+          participantA: sortedPair[0],
+          participantB: sortedPair[1],
+          participants: sortedPair,
+          createdBy: senderId,
+          lastMessageText: '',
+          lastMessageSenderId: senderId,
+          lastMessageAt: serverTimestamp(),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        docPayload.participants = sortedPair;
+        await setDoc(newMsgRef, docPayload);
+      } else {
+        throw firstWriteErr;
+      }
+    }
 
     // Fire-and-forget parent conversation preview update so sendMessage returns immediately
     void (async () => {

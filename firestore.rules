@@ -152,6 +152,7 @@ service cloud.firestore {
             'isDiscoverable',
             'readReceiptsEnabled',
             'isAdmin',
+            'lastSeenAt',
             'createdAt',
             'updatedAt'
           ])
@@ -180,16 +181,14 @@ service cloud.firestore {
           && isOwner(userId)
           && incoming().uid == existing().uid
           && isValidUsernameId(incoming().username)
-          && incoming().usernameLower == incoming().username
+          && (!('usernameLower' in incoming()) || incoming().usernameLower == incoming().username)
           && incoming().displayName is string
           && incoming().displayName.size() >= 1
           && incoming().displayName.size() <= 80
-          && incoming().avatarUrl is string
-          && incoming().avatarUrl.size() <= 150000
-          && incoming().bio is string
-          && incoming().bio.size() <= 300
-          && incoming().status in ['online', 'away', 'offline']
-          && incoming().isDiscoverable is bool
+          && (!('avatarUrl' in incoming()) || incoming().avatarUrl == null || (incoming().avatarUrl is string && incoming().avatarUrl.size() <= 150000))
+          && (!('bio' in incoming()) || incoming().bio == null || (incoming().bio is string && incoming().bio.size() <= 300))
+          && (!('status' in incoming()) || incoming().status in ['online', 'away', 'offline'])
+          && (!('isDiscoverable' in incoming()) || incoming().isDiscoverable is bool)
           && (
             !('createdAt' in existing())
             || incoming().createdAt == existing().createdAt
@@ -208,6 +207,7 @@ service cloud.firestore {
             'isDiscoverable',
             'readReceiptsEnabled',
             'isAdmin',
+            'lastSeenAt',
             'createdAt',
             'updatedAt'
           ])
@@ -222,7 +222,10 @@ service cloud.firestore {
           && isValidId(userId)
           && isValidId(deviceId)
           && isOwner(userId)
-          && incoming().userId == userId
+          && (
+            ('userId' in incoming() && incoming().userId == userId)
+            || ('uid' in incoming() && incoming().uid == userId)
+          )
           && incoming().deviceId == deviceId
           && incoming().algorithm == 'ECDH-P256'
           && incoming().publicKeyJwk is map;
@@ -611,7 +614,7 @@ service cloud.firestore {
             && data.role is string
             && data.role in ['owner', 'admin', 'member']
             && data.joinedAt is timestamp
-            && data.lastReadAt is timestamp
+            && (data.lastReadAt == null || data.lastReadAt is timestamp)
             && (!('isPinned' in data) || data.isPinned is bool)
             && (!('isMuted' in data) || data.isMuted is bool)
             && (!('isArchived' in data) || data.isArchived is bool)
@@ -629,11 +632,12 @@ service cloud.firestore {
           && isValidId(memberId)
           && isValidMember(incoming(), conversationId, memberId)
           && incoming().joinedAt == request.time
-          && incoming().lastReadAt == request.time
+          && (incoming().lastReadAt == null || incoming().lastReadAt == request.time)
           && (!('typingAt' in incoming()) || incoming().typingAt == null || incoming().typingAt == request.time)
           && incoming().updatedAt == request.time
           && isConversationMember(conversationId)
-          && incoming().participants == get(/databases/$(database)/documents/conversations/$(conversationId)).data.participants;
+          && incoming().participants.size() == get(/databases/$(database)/documents/conversations/$(conversationId)).data.participants.size()
+          && incoming().participants.hasAll(get(/databases/$(database)/documents/conversations/$(conversationId)).data.participants);
         allow update: if isVerifiedUser()
           && isValidId(conversationId)
           && isValidId(memberId)
@@ -652,16 +656,17 @@ service cloud.firestore {
               && incoming().diff(existing()).affectedKeys().hasOnly(['lastReadAt', 'updatedAt'])
             )
             ||
-            // Action 2: Participant updates own chat pin/mute/archive preferences
+            // Action 2: Participant updates own chat pin/mute/archive preferences (optionally with lastReadAt)
             (
               existing().userId == request.auth.uid
               && incoming().role == existing().role
               && incoming().participants == existing().participants
-              && incoming().lastReadAt == existing().lastReadAt
+              && (incoming().lastReadAt == existing().lastReadAt || incoming().lastReadAt == request.time)
               && incoming().diff(existing()).affectedKeys().hasOnly([
                 'isPinned',
                 'isMuted',
                 'isArchived',
+                'lastReadAt',
                 'updatedAt'
               ])
             )
@@ -676,11 +681,12 @@ service cloud.firestore {
               && incoming().diff(existing()).affectedKeys().hasOnly(['typingAt', 'updatedAt'])
             )
             ||
-            // Action 4: Group admin syncs member's cached participants list after roster change
+            // Action 4: Member or Group admin syncs member's cached participants list (and admin can update role)
             (
-              isGroupAdmin(conversationId)
+              (!('role' in incoming().diff(existing()).affectedKeys()) || isGroupAdmin(conversationId))
               && incoming().lastReadAt == existing().lastReadAt
-              && incoming().participants == get(/databases/$(database)/documents/conversations/$(conversationId)).data.participants
+              && incoming().participants.size() == get(/databases/$(database)/documents/conversations/$(conversationId)).data.participants.size()
+              && incoming().participants.hasAll(get(/databases/$(database)/documents/conversations/$(conversationId)).data.participants)
               && incoming().diff(existing()).affectedKeys().hasOnly(['participants', 'role', 'updatedAt'])
             )
           );
@@ -723,6 +729,7 @@ service cloud.firestore {
               'replySenderName',
               'replyExcerpt',
               'attachments',
+              'isEncrypted',
               'isEdited',
               'editedAt',
               'isDeleted',
@@ -769,6 +776,7 @@ service cloud.firestore {
                 && data.attachments[0].fileSize <= 104857600
               )
             )
+            && (!('isEncrypted' in data) || data.isEncrypted is bool)
             && data.isEdited is bool
             && (data.editedAt == null || data.editedAt is timestamp)
             && data.isDeleted is bool
@@ -811,7 +819,8 @@ service cloud.firestore {
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
           && isConversationMember(conversationId)
-          && incoming().participants == get(/databases/$(database)/documents/conversations/$(conversationId)).data.participants
+          && incoming().participants.size() == get(/databases/$(database)/documents/conversations/$(conversationId)).data.participants.size()
+          && incoming().participants.hasAll(get(/databases/$(database)/documents/conversations/$(conversationId)).data.participants)
           && (
             incoming().replyToMessageId == ''
             || exists(/databases/$(database)/documents/conversations/$(conversationId)/messages/$(incoming().replyToMessageId))
@@ -822,7 +831,14 @@ service cloud.firestore {
           && incoming().conversationId == existing().conversationId
           && incoming().senderId == existing().senderId
           && incoming().participants == existing().participants
-          && incoming().messageType == existing().messageType
+          && (
+            incoming().messageType == existing().messageType
+            || (
+              'isMediaPurgedForStorage' in incoming()
+              && incoming().isMediaPurgedForStorage == true
+              && incoming().messageType == 'text'
+            )
+          )
           && incoming().replyToMessageId == existing().replyToMessageId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
@@ -842,6 +858,7 @@ service cloud.firestore {
               && incoming().content.size() >= 1
               && incoming().diff(existing()).affectedKeys().hasOnly([
                 'content',
+                'isEncrypted',
                 'isEdited',
                 'editedAt',
                 'updatedAt'
@@ -874,7 +891,7 @@ service cloud.firestore {
             (
               existing().isDeleted == false
               && existing().senderId != request.auth.uid
-              && (!('readAt' in existing()) || existing().readAt == null)
+              && (!('readAt' in existing()) || existing().readAt == null || existing().readBy == request.auth.uid)
               && incoming().readBy == request.auth.uid
               && incoming().readAt == request.time
               && incoming().diff(existing()).affectedKeys().hasOnly([
@@ -911,6 +928,7 @@ service cloud.firestore {
               && incoming().diff(existing()).affectedKeys().hasOnly([
                 'content',
                 'attachments',
+                'messageType',
                 'isMediaPurgedForStorage',
                 'updatedAt'
               ])
@@ -945,7 +963,8 @@ service cloud.firestore {
             && incoming().messageId == messageId
             && incoming().createdAt == request.time
             && isConversationMember(conversationId)
-            && incoming().participants == get(/databases/$(database)/documents/conversations/$(conversationId)).data.participants
+            && incoming().participants.size() == get(/databases/$(database)/documents/conversations/$(conversationId)).data.participants.size()
+            && incoming().participants.hasAll(get(/databases/$(database)/documents/conversations/$(conversationId)).data.participants)
             && exists(/databases/$(database)/documents/conversations/$(conversationId)/messages/$(messageId));
           allow delete: if isVerifiedUser()
             && isValidId(conversationId)
@@ -969,7 +988,8 @@ service cloud.firestore {
           && isValidReaction(incoming(), conversationId)
           && incoming().createdAt == request.time
           && isConversationMember(conversationId)
-          && incoming().participants == get(/databases/$(database)/documents/conversations/$(conversationId)).data.participants
+          && incoming().participants.size() == get(/databases/$(database)/documents/conversations/$(conversationId)).data.participants.size()
+          && incoming().participants.hasAll(get(/databases/$(database)/documents/conversations/$(conversationId)).data.participants)
           && exists(/databases/$(database)/documents/conversations/$(conversationId)/messages/$(incoming().messageId));
         allow delete: if isVerifiedUser()
           && isValidId(conversationId)

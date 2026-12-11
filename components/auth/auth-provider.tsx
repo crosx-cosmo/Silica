@@ -128,9 +128,9 @@ function formatFirebaseAuthError(err: unknown): string {
   const code = (err as { code?: string })?.code || '';
   switch (code) {
     case 'auth/unauthorized-domain':
-      return 'Google Sign-In requires adding this domain in Firebase Console → Authentication → Settings → Authorized domains. You can also sign in with Email & Password below.';
+      return 'Google Sign-In requires adding this domain in Live Authentication Settings → Authorized domains. You can also sign in with Email & Password below.';
     case 'auth/operation-not-allowed':
-      return 'Email/Password sign-in is not enabled yet in Firebase Console. Enable it under Authentication -> Sign-in method.';
+      return 'Email/Password sign-in is not enabled yet in Live Authentication Settings.';
     case 'auth/invalid-credential':
     case 'auth/user-not-found':
     case 'auth/wrong-password':
@@ -210,7 +210,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const inFlightProfileSyncRef = React.useRef<Map<string, Promise<UserProfile>>>(new Map());
 
   const impersonateUserAccount = useCallback((_targetProfile: UserProfile) => {
-    toast.error('Account impersonation is disabled under E2EE v2 security policy.');
+    toast.error('Account impersonation is disabled under High Security Protection policy.');
   }, []);
 
   const stopImpersonatingUser = useCallback(() => {

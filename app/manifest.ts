@@ -2,10 +2,10 @@ import type { MetadataRoute } from 'next';
 
 export default function manifest(): MetadataRoute.Manifest {
   return {
-    name: 'Silica — Official Personal Encryption Web Messenger',
+    name: 'Silica — Official Personal High Security Web Messenger',
     short_name: 'Silica',
     description:
-      'End-to-end AES-256-GCM encrypted real-time web messenger for 1:1 chats, group workspaces, HD video & vocal-boosted calls, 60fps screen sharing, and 24h stories by CrosX Dev Studio.',
+      'High Security Protected real-time web messenger for 1:1 chats, group workspaces, High Quality video & vocal-boosted calls, 60fps screen sharing, and 24h stories by CrosX Dev Studio.',
     start_url: '/',
     scope: '/',
     display: 'standalone',

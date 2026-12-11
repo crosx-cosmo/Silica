@@ -690,33 +690,47 @@ export async function joinGroupViaInviteLink(params: {
   if (!cleanId || !params.userId) {
     return { success: false, error: 'Invalid group invite link or code.' };
   }
+  if (!cleanId.startsWith('grp_')) {
+    return { success: false, error: 'This invite link does not belong to a group chat.' };
+  }
 
   try {
     const convRef = doc(db, 'conversations', cleanId);
+    let alreadyMember = false;
+    try {
+      const existingSnap = await getDoc(convRef);
+      if (!existingSnap.exists()) {
+        return { success: false, error: 'Group not found or invite link has expired.' };
+      }
+      const existingData = existingSnap.data() as Record<string, unknown>;
+      const existingParts = Array.isArray(existingData.participants)
+        ? (existingData.participants as string[])
+        : [];
+      if (existingParts.includes(params.userId)) {
+        alreadyMember = true;
+      }
+    } catch {
+      // Non-members cannot getDoc prior to joining; proceed with Action 4 arrayUnion join
+    }
+
+    if (alreadyMember) {
+      return { success: true, conversationId: cleanId };
+    }
+
+    await updateDoc(convRef, {
+      participants: arrayUnion(params.userId),
+      updatedAt: serverTimestamp(),
+    });
+
     const snap = await getDoc(convRef);
     if (!snap.exists()) {
       return { success: false, error: 'Group not found or invite link has expired.' };
     }
     const data = snap.data() as Record<string, unknown>;
-    if (data.type !== 'group') {
-      return { success: false, error: 'This invite link does not belong to a group chat.' };
-    }
-
-    const currentParticipants = Array.isArray(data.participants)
+    const nextParticipants = Array.isArray(data.participants)
       ? (data.participants as string[])
-      : [];
-    if (currentParticipants.includes(params.userId)) {
-      return { success: true, conversationId: cleanId };
-    }
-    if (currentParticipants.length >= 20) {
-      return { success: false, error: 'This group has reached the 20-member limit.' };
-    }
-
-    const nextParticipants = Array.from(new Set([...currentParticipants, params.userId]));
-    await updateDoc(convRef, {
-      participants: nextParticipants,
-      updatedAt: serverTimestamp(),
-    });
+      : [params.userId];
+    const currentParticipants = nextParticipants.filter((uid) => uid !== params.userId);
 
     await setDoc(doc(db, 'conversations', cleanId, 'members', params.userId), {
       conversationId: cleanId,

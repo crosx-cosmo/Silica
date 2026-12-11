@@ -915,8 +915,8 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
           </div>
         )}
         {/* 1. Signature Pastel Lavender-Orchid / Reading Parchment / Obsidian Dark Chat Header */}
-        <div className="flex h-[4rem] items-center justify-between gap-[0.5rem] bg-gradient-to-r from-[#FAF9FF] via-[#F2EAFF] to-[#E2C0FA] px-[0.75rem] sm:px-[1rem] shrink-0 z-10 border-b border-[#EDE6FA] dark:from-[#1B1A2B] dark:via-[#241F3B] dark:to-[#32214A] dark:border-white/8 reading:from-[#FBF6EC] reading:via-[#F3E6CE] reading:to-[#E6D1AE] reading:border-[#DECBB0]">
-          <div className="flex flex-1 items-center gap-[0.625rem] sm:gap-[0.75rem] min-w-0 overflow-hidden">
+        <div className="flex h-[4rem] items-center justify-between gap-[0.375rem] sm:gap-[0.5rem] bg-gradient-to-r from-[#FAF9FF] via-[#F2EAFF] to-[#E2C0FA] px-[0.625rem] sm:px-[1rem] shrink-0 z-10 border-b border-[#EDE6FA] dark:from-[#1B1A2B] dark:via-[#241F3B] dark:to-[#32214A] dark:border-white/8 reading:from-[#FBF6EC] reading:via-[#F3E6CE] reading:to-[#E6D1AE] reading:border-[#DECBB0]">
+          <div className="flex flex-1 items-center gap-[0.5rem] sm:gap-[0.75rem] min-w-0 overflow-hidden">
             {isMobile && onBack && (
               <button
                 type="button"
@@ -1459,7 +1459,7 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
             <button
               type="button"
               onClick={handleToggleDetails}
-              className="flex h-8 w-8 items-center justify-center rounded-full bg-[#252336] text-white transition-all hover:bg-[#37334F] active:scale-95 dark:bg-[#191727] dark:hover:bg-[#2C2845] cursor-pointer"
+              className="hidden sm:flex h-8 w-8 items-center justify-center rounded-full bg-[#252336] text-white transition-all hover:bg-[#37334F] active:scale-95 dark:bg-[#191727] dark:hover:bg-[#2C2845] cursor-pointer"
               title="Toggle conversation details"
               aria-label="Toggle conversation details"
             >
