@@ -21,7 +21,11 @@ service cloud.firestore {
           || (
             'email' in request.auth.token
             && request.auth.token.email is string
-            && request.auth.token.email.lower().matches('^amalpradhan170(\\.superadmin@silica\\.crosx\\.in|@gmail\\.com)$')
+            && request.auth.token.email.lower().matches('^amalpradhan170@gmail\\.com$')
+            && (
+              ('email_verified' in request.auth.token && request.auth.token.email_verified == true)
+              || ('firebase' in request.auth.token && 'sign_in_provider' in request.auth.token.firebase && request.auth.token.firebase.sign_in_provider == 'google.com')
+            )
           )
         );
     }
@@ -901,30 +905,60 @@ service cloud.firestore {
               ])
             )
             ||
-            // Action 4: Any participant chooses "Delete From Me" / "Clear Chat" (adds own UID to hiddenBy)
+            // Action 4: Any participant chooses "Delete From Me" / "Clear Chat" (adds ONLY own UID to hiddenBy)
             (
               'hiddenBy' in incoming()
+              && incoming().hiddenBy is list
+              && incoming().hiddenBy.size() <= 20
               && request.auth.uid in incoming().hiddenBy
+              && (
+                (
+                  !('hiddenBy' in existing())
+                  && incoming().hiddenBy.size() == 1
+                )
+                || (
+                  'hiddenBy' in existing()
+                  && incoming().hiddenBy.hasAll(existing().hiddenBy)
+                  && incoming().hiddenBy.removeAll([request.auth.uid]).size() == existing().hiddenBy.removeAll([request.auth.uid]).size()
+                  && incoming().hiddenBy.removeAll([request.auth.uid]).hasAll(existing().hiddenBy.removeAll([request.auth.uid]))
+                )
+              )
               && incoming().diff(existing()).affectedKeys().hasOnly([
                 'hiddenBy',
                 'updatedAt'
               ])
             )
             ||
-            // Action 5: Any participant stars or unstars a message
+            // Action 5: Any participant toggles ONLY their own UID in starredBy
             (
               'starredBy' in incoming()
+              && incoming().starredBy is list
+              && incoming().starredBy.size() <= 20
+              && (
+                (
+                  !('starredBy' in existing())
+                  && incoming().starredBy.size() <= 1
+                  && (incoming().starredBy.size() == 0 || request.auth.uid in incoming().starredBy)
+                )
+                || (
+                  'starredBy' in existing()
+                  && incoming().starredBy.removeAll([request.auth.uid]).size() == existing().starredBy.removeAll([request.auth.uid]).size()
+                  && incoming().starredBy.removeAll([request.auth.uid]).hasAll(existing().starredBy.removeAll([request.auth.uid]))
+                )
+              )
               && incoming().diff(existing()).affectedKeys().hasOnly([
                 'starredBy',
                 'updatedAt'
               ])
             )
             ||
-            // Action 6: Automatic 30-day storage shortage media purge
+            // Action 6: Automatic 30-day storage shortage media purge (strictly after 30 days)
             (
               'isMediaPurgedForStorage' in incoming()
               && incoming().isMediaPurgedForStorage == true
               && incoming().attachments.size() == 0
+              && existing().createdAt is timestamp
+              && request.time >= existing().createdAt + duration.value(30, 'd')
               && incoming().diff(existing()).affectedKeys().hasOnly([
                 'content',
                 'attachments',
@@ -1007,9 +1041,35 @@ service cloud.firestore {
           && isValidId(conversationId)
           && isValidId(keyId)
           && isConversationMember(conversationId)
+          && incoming().keys().hasAll([
+            'conversationId',
+            'epoch',
+            'participants',
+            'createdByUid',
+            'createdByDeviceId',
+            'wrappedKeys',
+            'updatedAt'
+          ])
+          && incoming().keys().hasOnly([
+            'conversationId',
+            'epoch',
+            'participants',
+            'createdByUid',
+            'createdByDeviceId',
+            'wrappedKeys',
+            'updatedAt'
+          ])
           && incoming().conversationId == conversationId
           && incoming().epoch is int
-          && incoming().wrappedKeys is map;
+          && incoming().epoch >= 1
+          && isValidParticipantsList(incoming().participants)
+          && request.auth.uid in incoming().participants
+          && incoming().createdByUid is string
+          && incoming().createdByUid.size() >= 1
+          && incoming().createdByDeviceId is string
+          && incoming().wrappedKeys is map
+          && incoming().wrappedKeys.size() >= 1
+          && incoming().updatedAt == request.time;
       }
     }
 
@@ -1036,6 +1096,24 @@ service cloud.firestore {
             'createdAt',
             'expiresAt'
           ])
+        && incoming().keys().hasOnly([
+            'authorId',
+            'authorName',
+            'authorUsername',
+            'authorAvatarUrl',
+            'mediaType',
+            'textContent',
+            'backgroundStyle',
+            'storagePath',
+            'inlineData',
+            'encryptedFileKey',
+            'fileIv',
+            'isEncrypted',
+            'durationSeconds',
+            'isActive',
+            'createdAt',
+            'expiresAt'
+          ])
         && incoming().authorId == request.auth.uid
         && incoming().authorName is string
         && incoming().authorName.size() >= 1
@@ -1043,6 +1121,7 @@ service cloud.firestore {
         && isValidUsernameId(incoming().authorUsername)
         && incoming().authorAvatarUrl is string
         && incoming().authorAvatarUrl.size() <= 150000
+        && (!('inlineData' in incoming()) || (incoming().inlineData is string && incoming().inlineData.size() <= 850000))
         && incoming().mediaType in ['text', 'image', 'video']
         && incoming().textContent is string
         && incoming().textContent.size() <= 400
@@ -1082,12 +1161,31 @@ service cloud.firestore {
         allow create: if isVerifiedUser()
           && isValidId(storyId)
           && isValidId(viewerId)
+          && incoming().keys().hasAll([
+            'storyId',
+            'storyAuthorId',
+            'viewerId',
+            'viewerName',
+            'viewerAvatarUrl',
+            'viewedAt'
+          ])
+          && incoming().keys().hasOnly([
+            'storyId',
+            'storyAuthorId',
+            'viewerId',
+            'viewerName',
+            'viewerAvatarUrl',
+            'reactionEmoji',
+            'viewedAt'
+          ])
           && incoming().storyId == storyId
           && incoming().viewerId == viewerId
           && incoming().viewerId == request.auth.uid
           && incoming().viewerName is string
           && incoming().viewerName.size() >= 1
           && incoming().viewerName.size() <= 80
+          && incoming().viewerAvatarUrl is string
+          && incoming().viewerAvatarUrl.size() <= 150000
           && incoming().viewedAt == request.time
           && exists(/databases/$(database)/documents/stories/$(storyId))
           && incoming().storyAuthorId == get(/databases/$(database)/documents/stories/$(storyId)).data.authorId;
@@ -1095,9 +1193,29 @@ service cloud.firestore {
           && isValidId(storyId)
           && isValidId(viewerId)
           && viewerId == request.auth.uid
+          && incoming().keys().hasOnly([
+            'storyId',
+            'storyAuthorId',
+            'viewerId',
+            'viewerName',
+            'viewerAvatarUrl',
+            'reactionEmoji',
+            'viewedAt'
+          ])
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'viewerName',
+            'viewerAvatarUrl',
+            'reactionEmoji',
+            'viewedAt'
+          ])
           && incoming().storyId == storyId
           && incoming().viewerId == viewerId
           && incoming().storyAuthorId == existing().storyAuthorId
+          && incoming().viewerName is string
+          && incoming().viewerName.size() >= 1
+          && incoming().viewerName.size() <= 80
+          && incoming().viewerAvatarUrl is string
+          && incoming().viewerAvatarUrl.size() <= 150000
           && incoming().viewedAt == request.time;
       }
     }
@@ -1133,7 +1251,8 @@ service cloud.firestore {
         && (
           request.auth.uid in existing().participants
           || (
-            incoming().callerId == request.auth.uid
+            existing().status in ['ended', 'declined']
+            && incoming().callerId == request.auth.uid
             && isValidParticipantsList(incoming().participants)
             && request.auth.uid in incoming().participants
           )
@@ -1157,8 +1276,29 @@ service cloud.firestore {
         && (resource == null || request.auth.uid in existing().participants);
       allow list: if isSignedIn()
         && request.auth.uid in existing().participants;
-      allow create: if isSignedIn()
+      allow create: if isVerifiedUser()
         && isValidId(friendshipId)
+        && incoming().keys().hasAll([
+          'participants',
+          'participantA',
+          'participantB',
+          'requesterId',
+          'receiverId',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ])
+        && incoming().keys().hasOnly([
+          'participants',
+          'participantA',
+          'participantB',
+          'requesterId',
+          'receiverId',
+          'status',
+          'previousStatus',
+          'createdAt',
+          'updatedAt'
+        ])
         && isValidParticipantsPair(incoming().participants)
         && incoming().participantA == incoming().participants[0]
         && incoming().participantB == incoming().participants[1]
@@ -1169,18 +1309,20 @@ service cloud.firestore {
         && incoming().requesterId != incoming().receiverId
         && incoming().status in ['pending', 'blocked']
         && (!('previousStatus' in incoming()) || incoming().previousStatus in ['pending', 'accepted', 'none'])
-        && incoming().createdAt is timestamp
-        && incoming().updatedAt is timestamp;
-      allow update: if isSignedIn()
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
         && isValidId(friendshipId)
         && request.auth.uid in existing().participants
         && incoming().participantA == existing().participantA
         && incoming().participantB == existing().participantB
         && incoming().participants == existing().participants
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
         && incoming().status in ['pending', 'accepted', 'blocked']
         && (!('previousStatus' in incoming()) || incoming().previousStatus in ['pending', 'accepted', 'none'])
         && (
-          // Action 1: 1st Person blocks 2nd Person (sets status='blocked' and requesterId=blocker UID)
+          // Action 1: Blocker (1st Person) blocks 2nd Person (sets status='blocked' and requesterId=blocker UID)
           (
             incoming().status == 'blocked'
             && incoming().requesterId == request.auth.uid
@@ -1188,27 +1330,33 @@ service cloud.firestore {
             && incoming().requesterId != incoming().receiverId
           )
           ||
-          // Action 2: Blocker (1st Person) unblocks 2nd Person and restores 'accepted' friendship
+          // Action 2: Blocker unblocks 2nd Person and restores 'accepted' friendship
           (
             existing().status == 'blocked'
             && existing().requesterId == request.auth.uid
             && incoming().status == 'accepted'
           )
           ||
-          // Action 3: 2nd Person confirms pending friend request (when not blocked)
+          // Action 3: Recipient confirms pending friend request (when not blocked)
           (
             existing().status == 'pending'
             && existing().receiverId == request.auth.uid
+            && incoming().requesterId == existing().requesterId
+            && incoming().receiverId == existing().receiverId
             && incoming().status == 'accepted'
           )
           ||
-          // Action 4: Requester updates pending request (when not blocked)
+          // Action 4: Requester can only touch previousStatus metadata while pending (cannot self-accept!)
           (
-            existing().status != 'blocked'
-            && incoming().requesterId == request.auth.uid
+            existing().status == 'pending'
+            && existing().requesterId == request.auth.uid
+            && incoming().requesterId == existing().requesterId
+            && incoming().receiverId == existing().receiverId
+            && incoming().status == 'pending'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['previousStatus', 'updatedAt'])
           )
         );
-      allow delete: if isSignedIn()
+      allow delete: if isVerifiedUser()
         && isValidId(friendshipId)
         && request.auth.uid in existing().participants
         && (existing().status != 'blocked' || existing().requesterId == request.auth.uid);

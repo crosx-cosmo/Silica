@@ -128,8 +128,13 @@ export function useConversationMessages({
   const pendingReadIdsRef = React.useRef<Set<string>>(new Set());
   const flushReadTimerRef = React.useRef<number | null>(null);
   const purgedExpiredIdsRef = React.useRef<Set<string>>(new Set());
-  // Active per-message reactions sub-collection unsubscribers
+  // Active per-message reactions sub-collection unsubscribers + coalesced state flush
   const messageReactionUnsubsRef = React.useRef<Map<string, () => void>>(new Map());
+  const pendingReactionUpdatesRef = React.useRef<{
+    conversationId: string | null;
+    entriesByMsg: Record<string, Array<{ emoji: string; userId: string }>>;
+  }>({ conversationId: null, entriesByMsg: {} });
+  const flushReactionsTimerRef = React.useRef<number | null>(null);
   // Typing heartbeat refs
   const otherTypingExpiryTimerRef = React.useRef<number | null>(null);
   const stopLocalTypingTimerRef = React.useRef<number | null>(null);
@@ -592,16 +597,17 @@ export function useConversationMessages({
     };
   }, [conversationId, currentUserId, participantsList]);
 
-  // Stable key of active non-deleted persisted message IDs for per-message 'reactions' sub-collections
+  // Stable key of latest 60 active persisted message IDs for per-message 'reactions' sub-collections
   const activeMessageIdsKey = React.useMemo(() => {
     if (!isCurrentThreadLoaded) return '';
     return threadState.rawMessages
       .filter((m) => !m.deleted_at && !m.id.startsWith('temp_') && m.message_type !== 'system')
+      .slice(-60)
       .map((m) => m.id)
       .join(',');
   }, [isCurrentThreadLoaded, threadState.rawMessages]);
 
-  // Subscribe to each message document's nested /messages/{messageId}/reactions sub-collection
+  // Subscribe to each active message's nested /messages/{messageId}/reactions sub-collection
   React.useEffect(() => {
     if (!conversationId || !currentUserId) return;
 
@@ -609,7 +615,58 @@ export function useConversationMessages({
     const desiredIds = new Set(activeMessageIdsKey ? activeMessageIdsKey.split(',') : []);
     const subsMap = messageReactionUnsubsRef.current;
 
-    // Unsubscribe from messages that were deleted or removed
+    if (pendingReactionUpdatesRef.current.conversationId !== activeConvId) {
+      pendingReactionUpdatesRef.current = { conversationId: activeConvId, entriesByMsg: {} };
+      if (flushReactionsTimerRef.current !== null) {
+        window.clearTimeout(flushReactionsTimerRef.current);
+        flushReactionsTimerRef.current = null;
+      }
+    }
+
+    const flushPendingReactionUpdates = () => {
+      flushReactionsTimerRef.current = null;
+      const queued = pendingReactionUpdatesRef.current;
+      if (queued.conversationId !== activeConvId) return;
+      const batch = queued.entriesByMsg;
+      const keys = Object.keys(batch);
+      if (keys.length === 0) return;
+      queued.entriesByMsg = {};
+
+      setThreadState((prev) => {
+        if (prev.conversationId !== activeConvId) return prev;
+        let nextMap: Record<string, Array<{ emoji: string; userId: string }>> | null = null;
+
+        for (const msgId of keys) {
+          const entries = batch[msgId];
+          const prevEntries = prev.nestedReactionsByMsg[msgId];
+          if (
+            prevEntries &&
+            prevEntries.length === entries.length &&
+            prevEntries.every(
+              (item, idx) =>
+                item.emoji === entries[idx]?.emoji && item.userId === entries[idx]?.userId
+            )
+          ) {
+            continue;
+          }
+          if (!prevEntries && entries.length === 0) {
+            continue;
+          }
+          if (!nextMap) {
+            nextMap = { ...prev.nestedReactionsByMsg };
+          }
+          nextMap[msgId] = entries;
+        }
+
+        if (!nextMap) return prev;
+        return {
+          ...prev,
+          nestedReactionsByMsg: nextMap,
+        };
+      });
+    };
+
+    // Unsubscribe from messages that were deleted or fell outside the active 60-message window
     for (const [msgId, unsub] of subsMap.entries()) {
       if (!desiredIds.has(msgId)) {
         unsub();
@@ -638,30 +695,16 @@ export function useConversationMessages({
             }
           });
 
-          setThreadState((prev) => {
-            if (prev.conversationId !== activeConvId) return prev;
-            const prevEntries = prev.nestedReactionsByMsg[msgId];
-            if (
-              prevEntries &&
-              prevEntries.length === entries.length &&
-              prevEntries.every(
-                (item, idx) =>
-                  item.emoji === entries[idx]?.emoji && item.userId === entries[idx]?.userId
-              )
-            ) {
-              return prev;
-            }
-            if (!prevEntries && entries.length === 0) {
-              return prev;
-            }
-            return {
-              ...prev,
-              nestedReactionsByMsg: {
-                ...prev.nestedReactionsByMsg,
-                [msgId]: entries,
-              },
+          if (pendingReactionUpdatesRef.current.conversationId !== activeConvId) {
+            pendingReactionUpdatesRef.current = {
+              conversationId: activeConvId,
+              entriesByMsg: {},
             };
-          });
+          }
+          pendingReactionUpdatesRef.current.entriesByMsg[msgId] = entries;
+          if (flushReactionsTimerRef.current === null) {
+            flushReactionsTimerRef.current = window.setTimeout(flushPendingReactionUpdates, 40);
+          }
         },
         (err) => {
           console.warn(`Message reactions sub-collection note (${subPath}):`, err.message);
@@ -670,6 +713,13 @@ export function useConversationMessages({
 
       subsMap.set(msgId, unsub);
     }
+
+    return () => {
+      if (flushReactionsTimerRef.current !== null) {
+        window.clearTimeout(flushReactionsTimerRef.current);
+        flushReactionsTimerRef.current = null;
+      }
+    };
   }, [conversationId, currentUserId, activeMessageIdsKey]);
 
   /**

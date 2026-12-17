@@ -4,6 +4,7 @@ import * as React from 'react';
 import { X, Download, ZoomIn, ZoomOut, RotateCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { downloadAttachmentFile } from '@/lib/services/attachment-service';
+import { sanitizeSafeMediaUrl } from '@/lib/utils';
 
 export interface ImageLightboxProps {
   isOpen: boolean;
@@ -49,6 +50,8 @@ export function ImageLightbox({
 
   if (!isOpen) return null;
 
+  const safeImageUrl = sanitizeSafeMediaUrl(imageUrl);
+
   const handleZoomIn = () => setZoom((prev) => Math.min(prev + 0.25, 3));
   const handleZoomOut = () => setZoom((prev) => Math.max(prev - 0.25, 0.5));
   const handleRotate = () => setRotation((prev) => (prev + 90) % 360);
@@ -56,11 +59,11 @@ export function ImageLightbox({
   const handleDownload = async () => {
     if (storagePath) {
       setIsDownloading(true);
-      await downloadAttachmentFile(storagePath, fileName, imageUrl);
+      await downloadAttachmentFile(storagePath, fileName, safeImageUrl || undefined);
       setIsDownloading(false);
-    } else if (imageUrl) {
+    } else if (safeImageUrl) {
       const link = document.createElement('a');
-      link.href = imageUrl;
+      link.href = safeImageUrl;
       link.download = fileName;
       link.target = '_blank';
       link.rel = 'noopener noreferrer';
@@ -156,17 +159,24 @@ export function ImageLightbox({
         className="relative max-w-[90vw] max-h-[85vh] flex items-center justify-center overflow-hidden select-none"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img
-          src={imageUrl}
-          alt={altText}
-          style={{
-            transform: `scale(${zoom}) rotate(${rotation}deg)`,
-            transition: 'transform 0.15s ease-out',
-          }}
-          className="max-w-full max-h-[85vh] object-contain rounded-lg shadow-2xl"
-          draggable={false}
-        />
+        {safeImageUrl ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            src={safeImageUrl}
+            alt={altText}
+            referrerPolicy="no-referrer"
+            style={{
+              transform: `scale(${zoom}) rotate(${rotation}deg)`,
+              transition: 'transform 0.15s ease-out',
+            }}
+            className="max-w-full max-h-[85vh] object-contain rounded-lg shadow-2xl"
+            draggable={false}
+          />
+        ) : (
+          <div className="rounded-xl border border-white/15 bg-white/5 px-5 py-3 text-sm text-white/75">
+            Unable to preview this media safely.
+          </div>
+        )}
       </div>
     </div>
   );

@@ -142,24 +142,23 @@ export function AnimeNotFoundScene() {
     setIsPlaying(index < STORY_ACTS.length - 1);
   }, []);
 
+  const [replayNonce, setReplayNonce] = React.useState(0);
+
   const handleReplay = useCallback(() => {
     setActIndex(0);
+    setReplayNonce((n) => n + 1);
     setIsPlaying(true);
   }, []);
 
   const handleTogglePlay = useCallback(() => {
-    if (actIndex === STORY_ACTS.length - 1 && !isPlaying) {
+    if (actIndex === STORY_ACTS.length - 1) {
       setActIndex(0);
-      setIsPlaying(true);
-      return;
-    }
-    if (actIndex === STORY_ACTS.length - 1 && isPlaying) {
-      setActIndex(0);
+      setReplayNonce((n) => n + 1);
       setIsPlaying(true);
       return;
     }
     setIsPlaying((prev) => !prev);
-  }, [actIndex, isPlaying]);
+  }, [actIndex]);
 
   const handleSendSympathyRose = useCallback(() => {
     setSympathyRoses((prev) => prev + 1);
@@ -398,7 +397,7 @@ export function AnimeNotFoundScene() {
                       )}
                       {isActive && act.durationMs > 0 && isPlaying && (
                         <div
-                          key={`bar-${act.id}-${slapImpactKey}`}
+                          key={`bar-${act.id}-${slapImpactKey}-${replayNonce}`}
                           style={
                             {
                               '--act-duration': `${act.durationMs}ms`,

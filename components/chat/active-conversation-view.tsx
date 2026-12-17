@@ -668,31 +668,46 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
     }
   }, [conversation.id, isLoading, messages.length, isOtherTyping, isSearchOpen, scrollToBottom]);
 
-  const handleScroll = async () => {
-    const container = scrollContainerRef.current;
-    if (!container) return;
+  const scrollRafRef = React.useRef<number | null>(null);
 
-    const { scrollTop, scrollHeight, clientHeight } = container;
-    const distanceFromBottom = scrollHeight - scrollTop - clientHeight;
-
-    const isScrolledUp = distanceFromBottom > 150;
-    if (isUserScrolledUpRef.current !== isScrolledUp) {
-      isUserScrolledUpRef.current = isScrolledUp;
-      setShowScrollBottom(isScrolledUp);
-    }
-
-    if (scrollTop < 80 && hasMore && !isLoadingMore) {
-      const prevScrollHeight = container.scrollHeight;
-      const count = await loadOlderMessages();
-
-      if (count > 0 && container) {
-        requestAnimationFrame(() => {
-          const newScrollHeight = container.scrollHeight;
-          container.scrollTop = newScrollHeight - prevScrollHeight;
-        });
+  React.useEffect(() => {
+    return () => {
+      if (scrollRafRef.current !== null) {
+        window.cancelAnimationFrame(scrollRafRef.current);
       }
-    }
-  };
+    };
+  }, []);
+
+  const handleScroll = React.useCallback(() => {
+    if (scrollRafRef.current !== null) return;
+    scrollRafRef.current = window.requestAnimationFrame(async () => {
+      scrollRafRef.current = null;
+      const container = scrollContainerRef.current;
+      if (!container) return;
+
+      const { scrollTop, scrollHeight, clientHeight } = container;
+      const distanceFromBottom = scrollHeight - scrollTop - clientHeight;
+
+      const isScrolledUp = distanceFromBottom > 150;
+      if (isUserScrolledUpRef.current !== isScrolledUp) {
+        isUserScrolledUpRef.current = isScrolledUp;
+        setShowScrollBottom(isScrolledUp);
+      }
+
+      if (scrollTop < 80 && hasMore && !isLoadingMore) {
+        const prevScrollHeight = container.scrollHeight;
+        const count = await loadOlderMessages();
+
+        if (count > 0 && scrollContainerRef.current) {
+          window.requestAnimationFrame(() => {
+            if (!scrollContainerRef.current) return;
+            const newScrollHeight = scrollContainerRef.current.scrollHeight;
+            scrollContainerRef.current.scrollTop = newScrollHeight - prevScrollHeight;
+          });
+        }
+      }
+    });
+  }, [hasMore, isLoadingMore, loadOlderMessages]);
 
   const handleReplyMessage = React.useCallback(
     (targetMsg: ExtendedMessage) => {
@@ -885,18 +900,18 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
   };
 
   return (
-    <div className="relative flex h-full w-full gap-3 overflow-hidden">
-      {/* Column 3: Active Chat Card (Smooth Framer Motion entrance keyed by conversation.id) */}
+    <div className="relative flex h-full w-full min-w-0 max-w-full gap-3 overflow-hidden">
+      {/* Column 3: Active Chat Card (GPU-composited entrance keyed by conversation.id) */}
       <motion.div
         key={conversation.id}
-        initial={{ opacity: 0, y: 8, scale: 0.992 }}
-        animate={{ opacity: 1, y: 0, scale: 1 }}
-        transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+        initial={{ opacity: 0, y: 6 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
         onDragEnter={handleDragEnter}
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
-        className="relative flex h-full flex-1 min-w-0 flex-col overflow-hidden rounded-2xl border border-[#ECEAF7] bg-white shadow-xs dark:border-[#242236] dark:bg-[#13131D]"
+        className="relative flex h-full flex-1 min-w-0 max-w-full flex-col overflow-hidden rounded-2xl border border-[#ECEAF7] bg-white shadow-xs dark:border-[#242236] dark:bg-[#13131D]"
       >
         {/* Drag-and-Drop Image & File Sharing Overlay */}
         {isDraggingFiles && (
@@ -950,7 +965,7 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
                 </div>
               ) : (
                 <Avatar
-                  src={conversation.avatar_url || otherUser?.avatar_url}
+                  src={effectiveHeaderAvatarUrl}
                   fallbackText={displayName}
                   size="md"
                   status={!isGroup ? status : null}
@@ -1091,8 +1106,8 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
               <Video className="h-3.5 w-3.5" />
             </button>
 
-            {/* Disappearing Messages Auto-Delete Timer Selector */}
-            <div className="relative" ref={timerMenuRef}>
+            {/* Disappearing Messages Auto-Delete Timer Selector (inline on sm+, inside More menu on mobile) */}
+            <div className="relative hidden sm:block" ref={timerMenuRef}>
               <button
                 type="button"
                 onClick={() => {
@@ -1308,10 +1323,16 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
                             setShowActionsMenu(false);
                             if (timerMenuRef.current) {
                               const rect = timerMenuRef.current.getBoundingClientRect();
-                              setTimerMenuCoords({
-                                top: rect.bottom + 8,
-                                right: Math.max(12, window.innerWidth - rect.right),
-                              });
+                              if (rect.width > 0 && rect.height > 0) {
+                                setTimerMenuCoords({
+                                  top: rect.bottom + 8,
+                                  right: Math.max(12, window.innerWidth - rect.right),
+                                });
+                              } else {
+                                setTimerMenuCoords({ top: 64, right: 12 });
+                              }
+                            } else {
+                              setTimerMenuCoords({ top: 64, right: 12 });
                             }
                             setShowTimerMenu(true);
                           }}
@@ -1628,7 +1649,7 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
         )}
 
         {/* 2. Message History Container with Custom Device Wallpaper / Luxury Theme or Subtle Hex Lattice */}
-        <div className="relative flex-1 overflow-hidden flex flex-col">
+        <div className="relative flex-1 min-w-0 w-full max-w-full overflow-hidden flex flex-col">
           {/* Custom Device Wallpaper or Curated Luxury Atmosphere Backdrop Layer */}
           {activeChatTheme.presetId === 'custom-upload' && activeChatTheme.customImageUrl ? (
             <div className="pointer-events-none absolute inset-0 z-0 overflow-hidden">
@@ -1636,7 +1657,7 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
               <img
                 src={activeChatTheme.customImageUrl}
                 alt="Custom Chat Theme Wallpaper"
-                className={`h-full w-full object-cover transition-all duration-300 ${
+                className={`h-full w-full object-cover transition-opacity duration-300 ${
                   activeChatTheme.enableBlur ? 'blur-[2.5px] scale-105' : ''
                 }`}
               />
@@ -1647,7 +1668,7 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
             </div>
           ) : activeChatTheme.presetId !== 'default' && activePresetMeta.cssBackground ? (
             <div
-              className="pointer-events-none absolute inset-0 z-0 transition-all duration-300"
+              className="pointer-events-none absolute inset-0 z-0 transition-opacity duration-300"
               style={{ background: activePresetMeta.cssBackground }}
             />
           ) : null}
@@ -1657,7 +1678,7 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
             onScroll={handleScroll}
             className={`${
               activeChatTheme.presetId === 'default' ? 'bg-chat-lattice' : ''
-            } relative z-10 flex-1 overflow-y-auto px-2 py-4 space-y-1 focus:outline-none`}
+            } relative z-10 flex-1 w-full min-w-0 max-w-full overflow-y-auto overflow-x-hidden overscroll-contain px-0.5 sm:px-2 py-3 sm:py-4 space-y-1 focus:outline-none`}
           >
             {/* Loading Initial Messages — Premium Whisper Feed Skeleton */}
             {isLoading && <MessageFeedSkeleton />}
@@ -1830,7 +1851,7 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
                       </div>
                     ) : (
                       <Avatar
-                        src={conversation.avatar_url || otherUser?.avatar_url}
+                        src={effectiveHeaderAvatarUrl}
                         fallbackText={displayName}
                         size="sm"
                         className="ring-2 ring-white dark:ring-[#13131D]"

@@ -99,6 +99,14 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: fileCheck.error }, { status: 400 });
     }
 
+    const isInlineSafeMedia =
+      (normalizedMime.startsWith('image/') && normalizedMime !== 'image/svg+xml') ||
+      normalizedMime.startsWith('video/') ||
+      normalizedMime.startsWith('audio/');
+    const contentDisposition = isInlineSafeMedia
+      ? `inline; filename="${safeFileName}"`
+      : `attachment; filename="${safeFileName}"`;
+
     await r2.client.send(
       new PutObjectCommand({
         Bucket: r2.bucketName,
@@ -106,7 +114,7 @@ export async function POST(req: NextRequest) {
         Body: buffer,
         ContentType: normalizedMime,
         ContentLength: buffer.byteLength,
-        ContentDisposition: `inline; filename="${safeFileName}"`,
+        ContentDisposition: contentDisposition,
         Metadata: {
           uploadedBy: authUser.uid,
           originalName: safeFileName,

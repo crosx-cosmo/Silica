@@ -22,21 +22,6 @@ export function isAdminUserProfile(
   const email = (profile?.email || emailHint || '').trim().toLowerCase();
   if (email === SUPER_ADMIN_EMAIL) return true;
 
-  const username = (profile?.username || '').trim().toLowerCase();
-  if (
-    username === 'amalpradhan170' ||
-    username.startsWith('amalpradhan170_') ||
-    username === 'amal_pradhan' ||
-    username === 'amalpradhan'
-  ) {
-    return true;
-  }
-
-  const displayName = (profile?.display_name || '').trim().toLowerCase();
-  if (displayName === 'amal pradhan' || displayName === 'amalpradhan170') {
-    return true;
-  }
-
   return false;
 }
 

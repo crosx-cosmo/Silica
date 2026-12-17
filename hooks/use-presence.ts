@@ -7,21 +7,28 @@ import {
   registerRtdbPresenceConnection,
   resolvePresence,
   subscribeToUsersPresence,
+  touchUserPresenceActivity,
+  writeFirestorePresenceHeartbeat,
   writeUserPresence,
   type ResolvedPresence,
   type UserPresenceRecord,
 } from '@/lib/services/presence-service';
 import type { UserStatus } from '@/types/database.types';
 
+const HIDDEN_OFFLINE_GRACE_MS = 8_000;
+const ACTIVE_HEARTBEAT_INTERVAL_MS = 55_000;
+const STALENESS_SWEEP_INTERVAL_MS = 15_000;
+
 /**
  * Publishes the authenticated user's live presence to Firebase Realtime Database
- * using `.info/connected` and `onDisconnect()`, with `lastSeenAt` in Firestore
- * updated ONLY on disconnect or offline toggle (zero 25s Firestore heartbeat writes).
+ * using `.info/connected` and `onDisconnect()`, handles mobile/desktop tab backgrounding
+ * via `visibilitychange`, and falls back to Firestore heartbeats only if RTDB is unreachable.
  */
 export function useOwnPresence(userId: string | null, emailVerified: boolean) {
   const [appearOffline, setAppearOfflineState] = React.useState(false);
   const [isBrowserOnline, setIsBrowserOnline] = React.useState(true);
   const appearOfflineRef = React.useRef(false);
+  const rtdbConnectedRef = React.useRef(false);
 
   React.useEffect(() => {
     appearOfflineRef.current = appearOffline;
@@ -37,6 +44,7 @@ export function useOwnPresence(userId: string | null, emailVerified: boolean) {
       await writeUserPresence(userId, nextOffline ? 'offline' : 'online', {
         isVisible: !nextOffline,
         syncProfileStatus: true,
+        forceFirestoreSync: !rtdbConnectedRef.current,
       });
     },
     [userId, emailVerified]
@@ -46,6 +54,27 @@ export function useOwnPresence(userId: string | null, emailVerified: boolean) {
     if (!userId || !emailVerified) return;
 
     let isCancelled = false;
+    let hiddenTimerId: number | null = null;
+
+    const clearHiddenTimer = () => {
+      if (hiddenTimerId !== null) {
+        window.clearTimeout(hiddenTimerId);
+        hiddenTimerId = null;
+      }
+    };
+
+    const publishVisibleOnline = () => {
+      if (isCancelled) return;
+      const hidden = appearOfflineRef.current;
+      const docVisible =
+        typeof document === 'undefined' || document.visibilityState === 'visible';
+      const nextState: UserStatus =
+        !hidden && docVisible && navigator.onLine !== false ? 'online' : 'offline';
+      void writeUserPresence(userId, nextState, {
+        isVisible: !hidden,
+        forceFirestoreSync: !rtdbConnectedRef.current,
+      });
+    };
 
     // Restore user's saved visibility preference from Firestore once on startup
     void getOwnPresence(userId).then((existing) => {
@@ -53,9 +82,7 @@ export function useOwnPresence(userId: string | null, emailVerified: boolean) {
       const shouldHide = existing ? !existing.isVisible : false;
       appearOfflineRef.current = shouldHide;
       setAppearOfflineState(shouldHide);
-      void writeUserPresence(userId, shouldHide ? 'offline' : 'online', {
-        isVisible: !shouldHide,
-      });
+      publishVisibleOnline();
     });
 
     // Subscribe to Firebase Realtime Database `.info/connected` with `onDisconnect()`
@@ -63,21 +90,53 @@ export function useOwnPresence(userId: string | null, emailVerified: boolean) {
       userId,
       () => !appearOfflineRef.current,
       (connected) => {
+        rtdbConnectedRef.current = connected;
         if (!isCancelled) {
-          setIsBrowserOnline(connected);
+          setIsBrowserOnline(connected || navigator.onLine !== false);
         }
       }
     );
 
+    // Keep live presence fresh ONLY while tab is visible (RTDB first; Firestore only if RTDB unavailable)
+    const heartbeatTimerId = window.setInterval(() => {
+      if (isCancelled || appearOfflineRef.current) return;
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      if (navigator.onLine === false) return;
+
+      if (rtdbConnectedRef.current) {
+        touchUserPresenceActivity(userId, { isVisible: true, rtdbConnected: true, force: true });
+      } else {
+        void writeFirestorePresenceHeartbeat(userId, 'online', true);
+      }
+    }, ACTIVE_HEARTBEAT_INTERVAL_MS);
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        clearHiddenTimer();
+        // Wait briefly so quick app switches don't flicker, then mark offline cleanly
+        hiddenTimerId = window.setTimeout(() => {
+          hiddenTimerId = null;
+          if (!isCancelled && document.visibilityState === 'hidden') {
+            void writeUserPresence(userId, 'offline', {
+              isVisible: !appearOfflineRef.current,
+            });
+          }
+        }, HIDDEN_OFFLINE_GRACE_MS);
+      } else {
+        clearHiddenTimer();
+        setIsBrowserOnline(navigator.onLine !== false);
+        publishVisibleOnline();
+      }
+    };
+
     const handleOnline = () => {
+      clearHiddenTimer();
       setIsBrowserOnline(true);
-      const hidden = appearOfflineRef.current;
-      void writeUserPresence(userId, hidden ? 'offline' : 'online', {
-        isVisible: !hidden,
-      });
+      publishVisibleOnline();
     };
 
     const handleOffline = () => {
+      clearHiddenTimer();
       setIsBrowserOnline(false);
       if (!appearOfflineRef.current) {
         void markUserOffline(userId);
@@ -85,11 +144,13 @@ export function useOwnPresence(userId: string | null, emailVerified: boolean) {
     };
 
     const handlePageHide = () => {
+      clearHiddenTimer();
       if (!appearOfflineRef.current) {
         void markUserOffline(userId);
       }
     };
 
+    document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
     window.addEventListener('pagehide', handlePageHide);
@@ -97,7 +158,10 @@ export function useOwnPresence(userId: string | null, emailVerified: boolean) {
 
     return () => {
       isCancelled = true;
+      clearHiddenTimer();
+      window.clearInterval(heartbeatTimerId);
       unsubscribeRtdb();
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
       window.removeEventListener('pagehide', handlePageHide);
@@ -118,7 +182,7 @@ export function useOwnPresence(userId: string | null, emailVerified: boolean) {
 
 /**
  * Subscribes in real time to Firebase Realtime Database (`status/{uid}`) and Firestore (`presence/{uid}`)
- * for a list of partner user IDs.
+ * for a list of partner user IDs, with a client-side staleness sweep so inactive contacts immediately turn offline.
  */
 export function useUsersPresence(partnerIds: string[]) {
   const idsKey = React.useMemo(() => {
@@ -155,7 +219,8 @@ export function useUsersPresence(partnerIds: string[]) {
             prevVal &&
             prevVal.isOnline === nextVal.isOnline &&
             prevVal.status === nextVal.status &&
-            prevVal.lastSeenAtIso === nextVal.lastSeenAtIso
+            prevVal.lastSeenAtIso === nextVal.lastSeenAtIso &&
+            prevVal.label === nextVal.label
           ) {
             nextMap[uid] = prevVal;
           } else {
@@ -176,8 +241,14 @@ export function useUsersPresence(partnerIds: string[]) {
       recomputePresence(records, Date.now());
     });
 
+    // Pure client-side sweep (0 DB reads) to flip stale online dots to offline & refresh "Last seen" labels
+    const sweepTimerId = window.setInterval(() => {
+      recomputePresence(latestRecordsRef.current, Date.now());
+    }, STALENESS_SWEEP_INTERVAL_MS);
+
     return () => {
       unsubscribe();
+      window.clearInterval(sweepTimerId);
     };
   }, [idsKey]);
 

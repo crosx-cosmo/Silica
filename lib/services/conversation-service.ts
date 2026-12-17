@@ -38,6 +38,7 @@ import {
   rotateConversationKey,
 } from '@/lib/crypto/e2ee-service';
 import { addLocallyHiddenMessageId } from '@/lib/services/message-service';
+import { sanitizeSafeMediaUrl } from '@/lib/utils';
 import type { ConversationSummary } from '@/types/chat.types';
 import type { DisappearingTimerSeconds, UserProfile } from '@/types/database.types';
 
@@ -348,10 +349,8 @@ export async function createGroupConversation(params: {
   }
 
   const cleanDescription = description.trim().slice(0, 300);
-  const cleanAvatarUrl =
-    typeof avatarUrl === 'string' && avatarUrl.trim().length <= 150000
-      ? avatarUrl.trim()
-      : '';
+  const safeAvatar = sanitizeSafeMediaUrl(avatarUrl) || '';
+  const cleanAvatarUrl = safeAvatar.length <= 150000 ? safeAvatar : '';
   const participants = Array.from(new Set([currentUserId, ...memberIds.filter(Boolean)])).slice(
     0,
     20
@@ -512,10 +511,15 @@ export async function updateGroupDetails(
   }
 
   if (typeof updates.avatarUrl === 'string') {
-    if (updates.avatarUrl.length > 150000) {
+    const trimmedUrl = updates.avatarUrl.trim();
+    if (trimmedUrl.length > 150000) {
       return { success: false, error: 'Group DP image is too large.' };
     }
-    payload.avatarUrl = updates.avatarUrl.trim();
+    const sanitizedUrl = trimmedUrl ? sanitizeSafeMediaUrl(trimmedUrl) : '';
+    if (trimmedUrl && !sanitizedUrl) {
+      return { success: false, error: 'Unsupported group avatar URL format.' };
+    }
+    payload.avatarUrl = sanitizedUrl || '';
   }
 
   try {
@@ -1086,6 +1090,17 @@ async function buildConversationSummaries(
   docs: Array<{ id: string; data: Record<string, unknown> }>,
   currentUserId: string
 ): Promise<ConversationSummary[]> {
+  const profilePromiseCache = new Map<string, Promise<UserProfile | null>>();
+  const getProfileDeduplicated = (uid: string): Promise<UserProfile | null> => {
+    if (!uid) return Promise.resolve(null);
+    let existing = profilePromiseCache.get(uid);
+    if (!existing) {
+      existing = resolvePartnerProfile(uid);
+      profilePromiseCache.set(uid, existing);
+    }
+    return existing;
+  };
+
   const summaries = await Promise.all(
     docs.map(async ({ id, data }) => {
       const isGroup = data.type === 'group';
@@ -1155,7 +1170,7 @@ async function buildConversationSummaries(
       if (isGroup) {
         const otherMemberUids = participants.filter((uid) => uid !== currentUserId);
         const [resolvedProfiles, otherGroupMemberSnaps] = await Promise.all([
-          Promise.all(participants.map((uid) => resolvePartnerProfile(uid))),
+          Promise.all(participants.map((uid) => getProfileDeduplicated(uid))),
           lastMessageSenderId === currentUserId && otherMemberUids.length > 0
             ? Promise.all(
                 otherMemberUids.map((uid) =>
@@ -1223,7 +1238,7 @@ async function buildConversationSummaries(
 
       const otherUid = participants.find((uid) => uid !== currentUserId) || '';
       const [otherProfile, otherMemberSnap] = await Promise.all([
-        otherUid ? resolvePartnerProfile(otherUid) : Promise.resolve(null),
+        otherUid ? getProfileDeduplicated(otherUid) : Promise.resolve(null),
         !isGroup && otherUid && lastMessageSenderId === currentUserId
           ? getDoc(doc(db, 'conversations', id, 'members', otherUid)).catch(() => null)
           : Promise.resolve(null),

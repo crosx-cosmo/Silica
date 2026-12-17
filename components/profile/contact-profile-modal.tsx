@@ -22,7 +22,7 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import { Avatar } from '@/components/ui/avatar';
-import { cn } from '@/lib/utils';
+import { cn, sanitizeSafeMediaUrl } from '@/lib/utils';
 import type { UserProfile } from '@/types/database.types';
 import type { ContactBlockStatus } from '@/types/chat.types';
 import { AdminBadge, isAdminUserProfile } from '@/components/ui/admin-badge';
@@ -90,7 +90,9 @@ export function ContactProfileModal({
     : undefined;
 
   // When 1st person blocks 2nd person, 2nd person cannot see or zoom 1st person's DP
-  const effectiveAvatarUrl = isBlockedByThem ? null : userProfile?.avatar_url || null;
+  const effectiveAvatarUrl = isBlockedByThem
+    ? null
+    : sanitizeSafeMediaUrl(userProfile?.avatar_url);
   const allowFullScreenDp = !isBlockedByThem;
 
   const sessionKey = `${open ? '1' : '0'}_${userProfile?.id || ''}_${

@@ -20,6 +20,7 @@ import {
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '@/lib/firebase/client';
 import { toIsoString as tsToIso } from '@/lib/services/user-service';
+import { sanitizeSafeMediaUrl } from '@/lib/utils';
 import {
   uploadAttachmentToStorage,
   cleanupOrphanedStorageFile,
@@ -214,9 +215,9 @@ function normalizeUsername(username?: string | null): string {
 }
 
 function sanitizeAvatarUrl(avatarUrl?: string | null): string {
-  const raw = (avatarUrl || '').trim();
-  if (!raw) return '';
-  return raw.length <= 145000 ? raw : '';
+  const safe = sanitizeSafeMediaUrl(avatarUrl);
+  if (!safe) return '';
+  return safe.length <= 145000 ? safe : '';
 }
 
 /**

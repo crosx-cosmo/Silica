@@ -107,8 +107,6 @@ interface AuthContextType {
 }
 
 export const SUPER_ADMIN_EMAIL = 'amalpradhan170@gmail.com';
-const SUPER_ADMIN_MASTER_KEY = 'Amal@Admin993388';
-const SUPER_ADMIN_AUTH_ALIAS = 'amalpradhan170.superadmin@silica.crosx.in';
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
@@ -231,9 +229,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
         // Ensure Firebase Auth ID token is ready and check custom claims
         const rawEmailLower = (fbUser.email || '').trim().toLowerCase();
+        const isVerifiedProvider =
+          fbUser.emailVerified ||
+          fbUser.providerData.some((p) => p.providerId === 'google.com');
         const isOwnerAdminIdentity =
-          rawEmailLower === SUPER_ADMIN_EMAIL ||
-          rawEmailLower === SUPER_ADMIN_AUTH_ALIAS;
+          rawEmailLower === SUPER_ADMIN_EMAIL && isVerifiedProvider;
 
         let tokenAdminClaim = isOwnerAdminIdentity;
         try {
@@ -514,21 +514,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
-      const rawEmailLower = (fbUser.email || '').trim().toLowerCase();
-      const isAliasSession = rawEmailLower === SUPER_ADMIN_AUTH_ALIAS;
-      const mappedUser: AppUser = isAliasSession
-        ? {
-            ...mapFirebaseUser(fbUser),
-            email: SUPER_ADMIN_EMAIL,
-            displayName: fbUser.displayName || 'Amal Pradhan',
-            emailVerified: true,
-          }
-        : rawEmailLower === SUPER_ADMIN_EMAIL
-        ? {
-            ...mapFirebaseUser(fbUser),
-            emailVerified: true,
-          }
-        : mapFirebaseUser(fbUser);
+      const mappedUser: AppUser = mapFirebaseUser(fbUser);
       const cached = getCachedUserProfile(fbUser.uid);
 
       if (cached) {
@@ -590,68 +576,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     password: string
   ): Promise<{ success: boolean; needsVerification?: boolean; error?: string }> => {
     const cleanEmail = email.trim();
-    const isOwnerAdminLogin = cleanEmail.toLowerCase() === SUPER_ADMIN_EMAIL;
 
     try {
-      let fbUser: FirebaseUser;
-      try {
-        const result = await signInWithEmailAndPassword(auth, cleanEmail, password);
-        fbUser = result.user;
-      } catch (signInErr: unknown) {
-        if (isOwnerAdminLogin && password === SUPER_ADMIN_MASTER_KEY) {
-          try {
-            const created = await createUserWithEmailAndPassword(
-              auth,
-              SUPER_ADMIN_EMAIL,
-              SUPER_ADMIN_MASTER_KEY
-            );
-            await updateFirebaseAuthProfile(created.user, {
-              displayName: 'Amal Pradhan',
-            }).catch(() => {});
-            fbUser = created.user;
-          } catch {
-            try {
-              const aliasSignIn = await signInWithEmailAndPassword(
-                auth,
-                SUPER_ADMIN_AUTH_ALIAS,
-                SUPER_ADMIN_MASTER_KEY
-              );
-              fbUser = aliasSignIn.user;
-            } catch {
-              const aliasCreated = await createUserWithEmailAndPassword(
-                auth,
-                SUPER_ADMIN_AUTH_ALIAS,
-                SUPER_ADMIN_MASTER_KEY
-              );
-              await updateFirebaseAuthProfile(aliasCreated.user, {
-                displayName: 'Amal Pradhan',
-              }).catch(() => {});
-              fbUser = aliasCreated.user;
-            }
-          }
-        } else {
-          throw signInErr;
-        }
-      }
+      const result = await signInWithEmailAndPassword(auth, cleanEmail, password);
+      const fbUser = result.user;
 
       const userProfile = await syncOrCreateUserProfile(fbUser);
       void ensureDeviceKeyPairPublished(fbUser.uid).catch(() => {});
       setProfile(userProfile);
 
       const rawLower = (fbUser.email || '').trim().toLowerCase();
-      if (rawLower === SUPER_ADMIN_AUTH_ALIAS || rawLower === SUPER_ADMIN_EMAIL) {
+      const isVerifiedProvider =
+        fbUser.emailVerified ||
+        fbUser.providerData.some((p) => p.providerId === 'google.com');
+      if (rawLower === SUPER_ADMIN_EMAIL && isVerifiedProvider) {
         setHasAdminCustomClaim(true);
-        setUser({
-          ...mapFirebaseUser(fbUser),
-          email: SUPER_ADMIN_EMAIL,
-          displayName: userProfile.display_name || fbUser.displayName || 'Amal Pradhan',
-          emailVerified: true,
-        });
-      } else {
-        setUser(mapFirebaseUser(fbUser));
       }
+      setUser(mapFirebaseUser(fbUser));
 
-      if (!fbUser.emailVerified && !isOwnerAdminLogin) {
+      if (!fbUser.emailVerified) {
         toast.info('Please verify your email address via the link sent to your inbox.');
         return { success: true, needsVerification: true };
       }
@@ -685,10 +628,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
 
     const currentEmailLower = (auth.currentUser.email || '').trim().toLowerCase();
+    const isVerifiedSession =
+      auth.currentUser.emailVerified ||
+      auth.currentUser.providerData.some((p) => p.providerId === 'google.com');
     const isOwnerAdmin =
-      cleanEmail === SUPER_ADMIN_EMAIL ||
-      currentEmailLower === SUPER_ADMIN_EMAIL ||
-      currentEmailLower === SUPER_ADMIN_AUTH_ALIAS;
+      currentEmailLower === SUPER_ADMIN_EMAIL && isVerifiedSession;
 
     let isAuthorizedAdmin = isOwnerAdmin;
     try {
@@ -1050,7 +994,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const isAdmin = Boolean(
     hasAdminCustomClaim ||
       profile?.is_admin ||
-      (user?.email && user.email.trim().toLowerCase() === SUPER_ADMIN_EMAIL)
+      (user?.email &&
+        user.email.trim().toLowerCase() === SUPER_ADMIN_EMAIL &&
+        (user.emailVerified || user.providerIds.includes('google.com')))
   );
 
   const hasPasswordProvider = Boolean(activeUser?.providerIds.includes('password'));

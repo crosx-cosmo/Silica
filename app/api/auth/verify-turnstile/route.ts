@@ -1,15 +1,33 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { checkRateLimitRedis } from '@/lib/redis/upstash';
 
 const DEFAULT_TEST_SECRET_KEY = '1x0000000000000000000000000000000AA';
+const MAX_VERIFICATION_TOKEN_LENGTH = 2048;
 
 export async function POST(req: NextRequest) {
   try {
-    const body = (await req.json().catch(() => ({}))) as { token?: string };
-    const token = (body.token || '').trim();
+    const ip =
+      req.headers.get('cf-connecting-ip') ||
+      req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||
+      'unknown';
 
-    if (!token) {
+    const rateAllowed = await checkRateLimitRedis(`turnstile:${ip}`, 20, 60_000);
+    if (!rateAllowed) {
       return NextResponse.json(
-        { success: false, error: 'Missing Cloudflare Turnstile verification token.' },
+        {
+          success: false,
+          error: 'Too many verification attempts. Please wait a moment and try again.',
+        },
+        { status: 429 }
+      );
+    }
+
+    const body = (await req.json().catch(() => ({}))) as { token?: unknown };
+    const token = typeof body.token === 'string' ? body.token.trim() : '';
+
+    if (!token || token.length > MAX_VERIFICATION_TOKEN_LENGTH) {
+      return NextResponse.json(
+        { success: false, error: 'Missing or invalid Smart Security Verification token.' },
         { status: 400 }
       );
     }
@@ -17,15 +35,10 @@ export async function POST(req: NextRequest) {
     const secretKey =
       (process.env.TURNSTILE_SECRET_KEY || '').trim() || DEFAULT_TEST_SECRET_KEY;
 
-    const ip =
-      req.headers.get('cf-connecting-ip') ||
-      req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||
-      undefined;
-
     const formData = new URLSearchParams();
     formData.append('secret', secretKey);
     formData.append('response', token);
-    if (ip) {
+    if (ip && ip !== 'unknown') {
       formData.append('remoteip', ip);
     }
 
@@ -37,6 +50,7 @@ export async function POST(req: NextRequest) {
           'Content-Type': 'application/x-www-form-urlencoded',
         },
         body: formData.toString(),
+        cache: 'no-store',
       }
     );
 
@@ -44,7 +58,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         {
           success: false,
-          error: `Cloudflare Turnstile verification HTTP ${verifyRes.status}.`,
+          error: 'Smart Security Verification service is temporarily unavailable. Please retry.',
         },
         { status: 502 }
       );
@@ -52,29 +66,31 @@ export async function POST(req: NextRequest) {
 
     const data = (await verifyRes.json()) as {
       success?: boolean;
-      'error-codes'?: string[];
     };
 
     if (!data.success) {
       return NextResponse.json(
         {
           success: false,
-          error: 'Cloudflare Turnstile verification failed. Please refresh the challenge.',
-          codes: data['error-codes'] || [],
+          error: 'Smart Security Verification failed. Please refresh the challenge and try again.',
         },
         { status: 403 }
       );
     }
 
-    return NextResponse.json({ success: true });
-  } catch (err) {
+    return NextResponse.json(
+      { success: true },
+      {
+        headers: {
+          'Cache-Control': 'private, no-store',
+        },
+      }
+    );
+  } catch {
     return NextResponse.json(
       {
         success: false,
-        error:
-          err instanceof Error
-            ? err.message
-            : 'Unexpected error verifying Cloudflare Turnstile token.',
+        error: 'Unable to complete Smart Security Verification. Please try again.',
       },
       { status: 500 }
     );

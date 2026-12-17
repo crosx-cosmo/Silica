@@ -127,13 +127,13 @@ export async function compressChatImageAttachment(
   maxDimension = 1600
 ): Promise<{ file: File; inlinePreviewDataUrl?: string }> {
   const lowerType = (file.type || '').toLowerCase();
-  const isImageByExt = /\.(jpe?g|png|webp|gif|bmp|avif|svg)$/i.test(file.name || '');
+  const isImageByExt = /\.(jpe?g|png|webp|gif|bmp|avif)$/i.test(file.name || '');
   if (!lowerType.startsWith('image/') && !isImageByExt) {
     return { file };
   }
 
-  // For GIFs or SVGs, preserve original animation/vector and include inline Data URL if <= 550 KB
-  if (lowerType === 'image/gif' || lowerType === 'image/svg+xml' || /\.(gif|svg)$/i.test(file.name || '')) {
+  // For GIFs, preserve original animation and include inline Data URL if <= 550 KB
+  if (lowerType === 'image/gif' || /\.gif$/i.test(file.name || '')) {
     if (file.size <= 550 * 1024) {
       try {
         const inlineUrl = await new Promise<string>((resolve, reject) => {

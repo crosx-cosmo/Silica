@@ -10,8 +10,6 @@ import {
   LogIn,
   Pencil,
   Trash2,
-  Forward,
-  Send,
   X,
   Calendar,
   SlidersHorizontal,
@@ -49,10 +47,6 @@ import {
   adminUpdateUserProfile,
   adminDeleteUserAccount,
   adminClearUserDataFromDatabases,
-  adminEditAnyMessage,
-  adminDeleteAnyMessage,
-  adminForwardAnyMessage,
-  adminSendMessageAsUser,
   adminDeleteConversation,
   adminDeleteStory,
   adminTerminateCall,
@@ -97,7 +91,6 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
     realAdminProfile,
     isImpersonating,
     impersonatedProfile,
-    impersonateUserAccount,
     stopImpersonatingUser,
     signInAdminConsole,
   } = useAuth();
@@ -177,15 +170,6 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
   const [selectedConvId, setSelectedConvId] = React.useState<string | null>(null);
   const [convMessages, setConvMessages] = React.useState<ExtendedMessage[]>([]);
   const [isLoadingMessages, setIsLoadingMessages] = React.useState(false);
-
-  // Message Edit / Forward / Send-As states inside Admin Panel
-  const [editingMsgId, setEditingMsgId] = React.useState<string | null>(null);
-  const [editingMsgText, setEditingMsgText] = React.useState<string>('');
-  const [forwardingMsg, setForwardingMsg] = React.useState<ExtendedMessage | null>(null);
-  const [forwardTargetConvId, setForwardTargetConvId] = React.useState<string>('');
-  const [injectSenderId, setInjectSenderId] = React.useState<string>('');
-  const [injectMessageText, setInjectMessageText] = React.useState<string>('');
-  const [isSendingInject, setIsSendingInject] = React.useState(false);
 
   // User Edit Modal state
   const [editingUser, setEditingUser] = React.useState<AdminUserRecord | null>(null);
@@ -341,15 +325,6 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
     }
   }, [open, selectedConvId, loadSelectedConversationMessages]);
 
-  React.useEffect(() => {
-    if (selectedConversation && selectedConversation.participants.length > 0) {
-      const defaultParticipant = selectedConversation.participants[0];
-      queueMicrotask(() => {
-        setInjectSenderId(defaultParticipant);
-      });
-    }
-  }, [selectedConversation]);
-
   // Memoized filtered collections & telemetry so typing in inputs never recalculates dates or arrays
   const filteredUsers = React.useMemo(() => {
     const q = globalSearch.trim().toLowerCase();
@@ -487,12 +462,6 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
 
   if (!open) return null;
 
-  // Instant Passwordless User Login
-  const handleInstantLoginAsUser = (target: AdminUserRecord | UserProfile) => {
-    impersonateUserAccount(target);
-    onOpenChange(false);
-  };
-
   // Open Edit User drawer
   const handleOpenEditUser = (u: AdminUserRecord) => {
     setEditingUser(u);
@@ -556,98 +525,6 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
       }
     } finally {
       setClearingUserDataId(null);
-    }
-  };
-
-  // Message Actions inside Admin Chat Inspector
-  const handleAdminSaveMessageEdit = async (msgId: string) => {
-    if (!selectedConvId || !editingMsgText.trim()) return;
-    try {
-      const ok = await adminEditAnyMessage(selectedConvId, msgId, editingMsgText);
-      if (ok) {
-        toast.success('Message updated by Admin override');
-        setEditingMsgId(null);
-        setEditingMsgText('');
-        await loadSelectedConversationMessages(selectedConvId);
-      }
-    } catch {
-      toast.error('Failed to edit message.');
-    }
-  };
-
-  const handleAdminDeleteMessage = async (
-    msgId: string,
-    mode: 'everyone' | 'purge'
-  ) => {
-    if (!selectedConvId) return;
-    try {
-      const ok = await adminDeleteAnyMessage(selectedConvId, msgId, mode);
-      if (ok) {
-        toast.success(
-          mode === 'purge'
-            ? 'Message permanently removed from database'
-            : "Message deleted from everyone's view"
-        );
-        await loadSelectedConversationMessages(selectedConvId);
-      }
-    } catch {
-      toast.error('Failed to delete message.');
-    }
-  };
-
-  const handleAdminForwardMessage = async () => {
-    if (!forwardingMsg || !forwardTargetConvId) return;
-    const targetConv = conversations.find((c) => c.id === forwardTargetConvId);
-    if (!targetConv) return;
-    const senderId =
-      targetConv.participants[0] || user?.id || realAdminUser?.id || 'admin';
-    try {
-      await adminForwardAnyMessage(
-        forwardingMsg,
-        targetConv.id,
-        targetConv.participants,
-        senderId
-      );
-      toast.success(
-        `Forwarded message to ${
-          targetConv.isGroup
-            ? targetConv.groupName || 'Group'
-            : targetConv.participantProfiles.map((p) => p.display_name).join(' & ')
-        }`
-      );
-      setForwardingMsg(null);
-      setForwardTargetConvId('');
-      if (selectedConvId === targetConv.id) {
-        await loadSelectedConversationMessages(targetConv.id);
-      }
-    } catch {
-      toast.error('Failed to forward message.');
-    }
-  };
-
-  const handleAdminInjectMessage = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!selectedConversation || !injectMessageText.trim()) return;
-    const sender =
-      injectSenderId ||
-      selectedConversation.participants[0] ||
-      user?.id ||
-      'admin';
-    setIsSendingInject(true);
-    try {
-      await adminSendMessageAsUser(
-        selectedConversation.id,
-        selectedConversation.participants,
-        sender,
-        injectMessageText.trim()
-      );
-      setInjectMessageText('');
-      toast.success('Encrypted message sent as selected participant');
-      await loadSelectedConversationMessages(selectedConversation.id);
-    } catch {
-      toast.error('Failed to send message.');
-    } finally {
-      setIsSendingInject(false);
     }
   };
 
@@ -765,10 +642,10 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                 {(
                   [
                     { id: 'dashboard', label: 'Dashboard' },
-                    { id: 'users', label: `Users & Login (${users.length})` },
+                    { id: 'users', label: `Users & Profiles (${users.length})` },
                     {
                       id: 'conversations',
-                      label: `Chats & Messages (${conversations.length})`,
+                      label: `Conversations (${conversations.length})`,
                     },
                     {
                       id: 'stories_calls',
@@ -970,8 +847,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                 </h1>
                 <p className={`mt-1 text-xs leading-relaxed ${textSecondary}`}>
                   Enter your authorized Admin credentials to unlock live platform
-                  collections, 1-click passwordless user login, and universal message
-                  controls.
+                  collections, user profile moderation, and safety controls.
                 </p>
               </div>
 
@@ -1100,15 +976,14 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
           <div>
             <h1 className={`text-xl sm:text-2xl font-extrabold tracking-tight ${textPrimary}`}>
               {activeTab === 'dashboard' && 'Admin Panel Overview'}
-              {activeTab === 'users' && 'User Directory & 1-Click Passwordless Login'}
-              {activeTab === 'conversations' &&
-                'Universal Conversation & Message Inspector'}
+              {activeTab === 'users' && 'User Directory & Moderation'}
+              {activeTab === 'conversations' && 'Conversation & Thread Directory'}
               {activeTab === 'stories_calls' && 'Ephemeral Stories & High Quality Call Control'}
               {activeTab === 'system' && 'Platform Security & Master Controls'}
             </h1>
             <p className={`text-xs ${textSecondary}`}>
-              Full Admin Console authority — login as any user without a password, edit,
-              delete, or forward any message in real time.
+              Authorized Super Admin console — moderate accounts, stories, calls,
+              and abuse wipes while E2EE private messages stay cryptographically protected.
             </p>
           </div>
 
@@ -1289,7 +1164,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                             : 'border-[#4A2E1B] bg-[#24160D]/90 text-[#F5E8DD] hover:border-[#FF7A2F] hover:bg-[#2F1D12]'
                         }`}
                       >
-                        <span className="truncate">1-Click Passwordless User Login</span>
+                        <span className="truncate">Manage User Profiles, Bans &amp; Data</span>
                         <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-[#FF7A2F]" />
                       </button>
 
@@ -1303,7 +1178,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                         }`}
                       >
                         <span className="truncate">
-                          Edit, Delete or Forward Any Message
+                          Manage Admin Conversations
                         </span>
                         <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-[#FF7A2F]" />
                       </button>
@@ -1322,7 +1197,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                       </button>
                     </div>
 
-                    {/* Quick Handle Login Input at Bottom of Card */}
+                    {/* Quick Handle User Filter Input at Bottom of Card */}
                     <form
                       onSubmit={(e) => {
                         e.preventDefault();
@@ -1334,11 +1209,10 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                             u.display_name.toLowerCase().includes(q) ||
                             (u.email || '').toLowerCase() === q
                         );
+                        setGlobalSearch(quickCommandInput);
+                        setActiveTab('users');
                         if (found) {
-                          handleInstantLoginAsUser(found);
-                        } else {
-                          setGlobalSearch(quickCommandInput);
-                          setActiveTab('users');
+                          handleOpenEditUser(found);
                         }
                       }}
                       className={`flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 ${
@@ -1351,7 +1225,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                         type="text"
                         value={quickCommandInput}
                         onChange={(e) => setQuickCommandInput(e.target.value)}
-                        placeholder="Type @username to instant login..."
+                        placeholder="Type @username to inspect user..."
                         className={`flex-1 min-w-0 bg-transparent text-[0.6875rem] focus:outline-none ${
                           isLight
                             ? 'text-[#1C120B] placeholder:text-[#967E6B]'
@@ -1361,9 +1235,9 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                       <button
                         type="submit"
                         className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-gradient-to-r from-[#FF7A2F] to-[#E85D04] text-white hover:brightness-110 cursor-pointer"
-                        title="Instant login as user"
+                        title="Find and edit user profile"
                       >
-                        <LogIn className="h-3 w-3" />
+                        <Search className="h-3 w-3" />
                       </button>
                     </form>
                   </div>
@@ -1397,7 +1271,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                       <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 font-mono text-[0.625rem] font-bold text-emerald-600 dark:text-emerald-400">
                         Active
                       </span>
-                      <span className={textSecondary}>Passwordless login ready</span>
+                      <span className={textSecondary}>Directory synchronized</span>
                     </div>
                   </div>
 
@@ -1695,10 +1569,10 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                     <div className="mb-3 flex items-center justify-between">
                       <div>
                         <h3 className={`text-base font-bold ${textPrimary}`}>
-                          Recent Accounts &amp; 1-Click Login
+                          Recent Accounts &amp; Moderation
                         </h3>
                         <p className={`text-[0.6875rem] ${textSecondary}`}>
-                          Login to any user&apos;s account immediately without a password
+                          Inspect profiles, handles, and account status
                         </p>
                       </div>
                       <button
@@ -1758,18 +1632,12 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
 
                               <button
                                 type="button"
-                                onClick={() => handleInstantLoginAsUser(u)}
-                                className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-[0.6875rem] font-bold transition-all cursor-pointer ${
-                                  isCurrentlyImpersonated
-                                    ? 'bg-emerald-500 text-slate-950'
-                                    : 'bg-gradient-to-r from-[#FF7A2F] to-[#E85D04] text-white shadow-[0_2px_10px_rgba(232,93,4,0.35)] hover:brightness-110'
-                                }`}
-                                title={`Instant passwordless login into ${u.display_name}'s account`}
+                                onClick={() => handleOpenEditUser(u)}
+                                className="inline-flex items-center gap-1 rounded-full bg-gradient-to-r from-[#FF7A2F] to-[#E85D04] px-3 py-1 text-[0.6875rem] font-bold text-white shadow-[0_2px_10px_rgba(232,93,4,0.35)] hover:brightness-110 transition-all cursor-pointer"
+                                title={`Moderate or edit ${u.display_name}'s profile`}
                               >
-                                <LogIn className="h-3 w-3" />
-                                <span>
-                                  {isCurrentlyImpersonated ? 'Active' : 'Login As User'}
-                                </span>
+                                <Pencil className="h-3 w-3" />
+                                <span>Manage</span>
                               </button>
                             </div>
                           </div>
@@ -1912,21 +1780,12 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                       >
                         <button
                           type="button"
-                          onClick={() => handleInstantLoginAsUser(u)}
-                          className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-[#FF7A2F] to-[#E85D04] px-3 py-2 text-xs font-bold text-white shadow-[0_4px_14px_rgba(232,93,4,0.35)] hover:brightness-110 active:scale-95 transition-all cursor-pointer"
-                        >
-                          <LogIn className="h-3.5 w-3.5" />
-                          <span>Login Without Password</span>
-                        </button>
-
-                        <button
-                          type="button"
                           onClick={() => handleOpenEditUser(u)}
-                          className={`inline-flex items-center justify-center gap-1 rounded-xl border px-2.5 py-2 text-xs font-semibold cursor-pointer ${pillBtnBg}`}
+                          className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-[#FF7A2F] to-[#E85D04] px-3 py-2 text-xs font-bold text-white shadow-[0_4px_14px_rgba(232,93,4,0.35)] hover:brightness-110 active:scale-95 transition-all cursor-pointer"
                           title="Edit user profile, handle, bio & status"
                         >
-                          <Pencil className="h-3.5 w-3.5 text-[#FF7A2F]" />
-                          <span>Edit</span>
+                          <Pencil className="h-3.5 w-3.5" />
+                          <span>Edit Profile &amp; Status</span>
                         </button>
 
                         {onStartDirectChatWithUser && (
@@ -2051,23 +1910,16 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                           </p>
                           <div className="mt-1 flex flex-wrap items-center gap-1.5">
                             {c.participantProfiles.slice(0, 3).map((p) => (
-                              <button
+                              <span
                                 key={p.id}
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleInstantLoginAsUser(p);
-                                }}
-                                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.59375rem] font-semibold transition-colors ${
+                                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.59375rem] font-semibold ${
                                   isLight
-                                    ? 'bg-[#F2E8DE] text-[#4A3728] hover:bg-[#FF7A2F] hover:text-white'
-                                    : 'bg-[#29190F] text-[#E8D5C5] hover:bg-[#FF7A2F] hover:text-white'
+                                    ? 'bg-[#F2E8DE] text-[#4A3728]'
+                                    : 'bg-[#29190F] text-[#E8D5C5]'
                                 }`}
-                                title={`1-Click login as @${p.username}`}
                               >
-                                <LogIn className="h-2.5 w-2.5" />
-                                <span>@{p.username}</span>
-                              </button>
+                                @{p.username}
+                              </span>
                             ))}
                           </div>
                         </div>
@@ -2126,70 +1978,17 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                           <button
                             key={p.id}
                             type="button"
-                            onClick={() => handleInstantLoginAsUser(p)}
-                            className="inline-flex items-center gap-1 rounded-full bg-gradient-to-r from-[#FF7A2F] to-[#E85D04] px-2.5 py-1 text-[0.65625rem] font-bold text-white shadow-xs hover:brightness-110 cursor-pointer"
-                            title={`Login immediately as ${p.display_name} (@${p.username})`}
+                            onClick={() => handleOpenEditUser(p as AdminUserRecord)}
+                            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[0.65625rem] font-bold cursor-pointer ${pillBtnBg}`}
+                            title={`Edit ${p.display_name} (@${p.username})`}
                           >
-                            <LogIn className="h-3 w-3" />
-                            <span>Login as @{p.username}</span>
+                            <span>@{p.username}</span>
                           </button>
                         ))}
                       </div>
                     </div>
 
-                    {/* Forward Message Picker Banner */}
-                    {forwardingMsg && (
-                      <div
-                        className={`flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2.5 text-xs ${
-                          isLight
-                            ? 'border-[#F3C6A8] bg-[#FFF4EC]'
-                            : 'border-[#5A3721] bg-[#28180E]'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2 min-w-0">
-                          <Forward className="h-4 w-4 shrink-0 text-[#FF7A2F]" />
-                          <span className={`truncate ${textPrimary}`}>
-                            Forwarding:{' '}
-                            <strong>
-                              {forwardingMsg.content || '[Encrypted Attachment]'}
-                            </strong>
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <ThemedSelect
-                            value={forwardTargetConvId}
-                            onChange={setForwardTargetConvId}
-                            themeVariant={isLight ? 'admin-light' : 'admin-dark'}
-                            size="sm"
-                            placeholder="Select destination chat..."
-                            searchPlaceholder="Search destination chat..."
-                            className="min-w-[13.5rem]"
-                            options={conversations.map((c) => ({
-                              value: c.id,
-                              label: getConversationTitle(c),
-                              badge: c.isGroup ? 'GROUP' : 'DIRECT',
-                            }))}
-                          />
-                          <button
-                            type="button"
-                            disabled={!forwardTargetConvId}
-                            onClick={() => void handleAdminForwardMessage()}
-                            className="rounded-xl bg-[#FF7A2F] px-3 py-1 font-bold text-white disabled:opacity-40 cursor-pointer"
-                          >
-                            Forward Now
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setForwardingMsg(null)}
-                            className={`rounded-xl border px-2 py-1 ${pillBtnBg}`}
-                          >
-                            Cancel
-                          </button>
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Decrypted Messages Feed */}
+                    {/* E2EE Thread Protection View */}
                     <div className="flex-1 overflow-y-auto p-4 space-y-2.5">
                       {isLoadingMessages ? (
                         <div className={`flex h-40 items-center justify-center gap-2 text-xs ${textSecondary}`}>
@@ -2197,9 +1996,14 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                           <span>Loading protected conversation messages...</span>
                         </div>
                       ) : convMessages.length === 0 ? (
-                        <div className={`flex h-40 flex-col items-center justify-center text-center text-xs ${textSecondary}`}>
-                          <MessageSquare className="h-8 w-8 mb-2 opacity-40" />
-                          <p>No messages in this conversation yet.</p>
+                        <div className={`flex h-48 flex-col items-center justify-center px-6 text-center text-xs ${textSecondary}`}>
+                          <Lock className="h-8 w-8 mb-2.5 text-emerald-500/70" />
+                          <p className={`font-semibold ${textPrimary}`}>
+                            End-to-End Encrypted Thread Protected
+                          </p>
+                          <p className="mt-1 max-w-md leading-relaxed">
+                            Private message inspection, editing, forwarding, and cross-user impersonation are strictly locked by E2EE v2 security rules. Admins can review reported accounts, clear abuse, or delete compromised threads.
+                          </p>
                         </div>
                       ) : (
                         convMessages.map((m) => {
@@ -2207,7 +2011,6 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                             selectedConversation.participantProfiles.find(
                               (p) => p.id === m.sender_id
                             );
-                          const isEditingThis = editingMsgId === m.id;
                           return (
                             <div
                               key={m.id}
@@ -2221,169 +2024,23 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                                   {isAdminUserProfile(senderProfile) && (
                                     <AdminBadge size="xs" />
                                   )}
-                                  {senderProfile && (
-                                    <span className={`text-[0.65625rem] ${textSecondary}`}>
-                                      @{senderProfile.username}
-                                    </span>
-                                  )}
                                   <span className={`font-mono text-[0.625rem] ${textSecondary}`}>
                                     {new Date(m.created_at).toLocaleString()}
                                   </span>
-                                  {m.edited_at && (
-                                    <span className="rounded bg-[#FF7A2F]/15 px-1.5 py-0.5 text-[0.5625rem] font-semibold text-[#E85D04] dark:text-[#FF9B64]">
-                                      edited
-                                    </span>
-                                  )}
-                                  {m.deleted_at && (
-                                    <span className="rounded bg-red-500/15 px-1.5 py-0.5 text-[0.5625rem] font-semibold text-red-500">
-                                      soft-deleted
-                                    </span>
-                                  )}
-                                </div>
-
-                                {/* Universal Admin Message Controls: Edit, Forward, Soft Delete, Hard Purge */}
-                                <div className="flex items-center gap-1">
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setEditingMsgId(m.id);
-                                      setEditingMsgText(m.content || '');
-                                    }}
-                                    className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[0.65625rem] font-semibold cursor-pointer ${pillBtnBg}`}
-                                    title="Edit message content (No time or sender restriction)"
-                                  >
-                                    <Pencil className="h-3 w-3 text-[#FF7A2F]" />
-                                    <span>Edit</span>
-                                  </button>
-
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setForwardingMsg(m);
-                                      setForwardTargetConvId(
-                                        conversations.find(
-                                          (c) => c.id !== selectedConversation.id
-                                        )?.id || selectedConversation.id
-                                      );
-                                    }}
-                                    className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[0.65625rem] font-semibold cursor-pointer ${pillBtnBg}`}
-                                    title="Forward this message to any conversation"
-                                  >
-                                    <Forward className="h-3 w-3 text-[#FF7A2F]" />
-                                    <span>Forward</span>
-                                  </button>
-
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      void handleAdminDeleteMessage(m.id, 'everyone')
-                                    }
-                                    className="inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-[0.65625rem] font-semibold text-amber-600 dark:text-amber-300 hover:bg-amber-500/20 cursor-pointer"
-                                    title="Delete for Everyone"
-                                  >
-                                    <Trash2 className="h-3 w-3" />
-                                    <span>Delete</span>
-                                  </button>
-
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      void handleAdminDeleteMessage(m.id, 'purge')
-                                    }
-                                    className="inline-flex items-center gap-1 rounded-lg border border-red-500/40 bg-red-500/10 px-2 py-1 text-[0.65625rem] font-semibold text-red-500 hover:bg-red-500/20 cursor-pointer"
-                                    title="Permanently remove message from database"
-                                  >
-                                    <span>Purge</span>
-                                  </button>
                                 </div>
                               </div>
-
-                              {/* Message Body or Inline Admin Editor */}
-                              {isEditingThis ? (
-                                <div className="mt-2 flex items-center gap-2">
-                                  <input
-                                    type="text"
-                                    value={editingMsgText}
-                                    onChange={(e) => setEditingMsgText(e.target.value)}
-                                    className={`flex-1 rounded-xl border px-3 py-1.5 text-xs focus:outline-none ${inputBg}`}
-                                  />
-                                  <button
-                                    type="button"
-                                    onClick={() => void handleAdminSaveMessageEdit(m.id)}
-                                    className="rounded-xl bg-[#FF7A2F] px-3 py-1.5 text-xs font-bold text-white cursor-pointer"
-                                  >
-                                    Save
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => setEditingMsgId(null)}
-                                    className={`rounded-xl border px-2.5 py-1.5 text-xs cursor-pointer ${pillBtnBg}`}
-                                  >
-                                    Cancel
-                                  </button>
-                                </div>
-                              ) : (
-                                <p className={`mt-1.5 text-xs whitespace-pre-wrap break-words ${textPrimary}`}>
-                                  {m.content ||
-                                    (m.attachments && m.attachments.length > 0
-                                      ? `[Attachment: ${m.attachments
-                                          .map((a) => a.file_name)
-                                          .join(', ')}]`
-                                      : '[Empty]')}
-                                </p>
-                              )}
+                              <p className={`mt-1.5 text-xs whitespace-pre-wrap break-words ${textPrimary}`}>
+                                {m.content || '[Encrypted Content]'}
+                              </p>
                             </div>
                           );
                         })
                       )}
                     </div>
-
-                    {/* Bottom Composer: Send / Inject Encrypted Message As Any Participant */}
-                    <form
-                      onSubmit={handleAdminInjectMessage}
-                      className={`flex flex-wrap items-center gap-2 border-t p-3 ${
-                        isLight
-                          ? 'border-[#EAE0D5] bg-[#FBF7F2]'
-                          : 'border-[#2D1C11] bg-[#160E09]'
-                      }`}
-                    >
-                      <ThemedSelect
-                        value={injectSenderId}
-                        onChange={setInjectSenderId}
-                        themeVariant={isLight ? 'admin-light' : 'admin-dark'}
-                        size="md"
-                        placeholder="Select sender..."
-                        title="Choose which participant to send as"
-                        className="min-w-[13.5rem]"
-                        options={selectedConversation.participantProfiles.map((p) => ({
-                          value: p.id,
-                          label: `Send as ${p.display_name}`,
-                          sublabel: `@${p.username}`,
-                        }))}
-                      />
-
-                      <input
-                        type="text"
-                        value={injectMessageText}
-                        onChange={(e) => setInjectMessageText(e.target.value)}
-                        placeholder="Send encrypted message into this thread as selected user..."
-                        className={`h-9 flex-1 min-w-[12.5rem] rounded-xl border px-3.5 text-xs focus:outline-none ${inputBg}`}
-                      />
-
-                      <button
-                        type="submit"
-                        disabled={isSendingInject || !injectMessageText.trim()}
-                        className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#FF7A2F] to-[#E85D04] px-4 text-xs font-bold text-white shadow-sm hover:brightness-110 disabled:opacity-40 cursor-pointer"
-                      >
-                        <Send className="h-3.5 w-3.5" />
-                        <span>Send Message</span>
-                      </button>
-                    </form>
                   </>
                 ) : (
                   <div className={`flex flex-1 items-center justify-center text-xs ${textSecondary}`}>
-                    Select a conversation on the left to inspect, edit, delete, or forward
-                    messages.
+                    Select a conversation on the left to inspect thread metadata or moderate abuse.
                   </div>
                 )}
               </div>
@@ -2550,10 +2207,10 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
               <div className={`rounded-[1.5rem] border p-5 ${cardBg}`}>
                 <Shield className="h-7 w-7 text-[#FF7A2F] mb-3" />
                 <h3 className={`text-base font-bold ${textPrimary}`}>
-                  Passwordless Impersonation Engine
+                  E2EE Identity &amp; Role Enforcement
                 </h3>
                 <p className={`mt-1 text-xs leading-relaxed ${textSecondary}`}>
-                  Super Admin (`amalpradhan170@gmail.com`) is authorized via Live Authentication
+                  Super Admin (`amalpradhan170@gmail.com`) is verified via Live Authentication
                   and Strict Access Rules to moderate profiles, reports, and platform safety.
                 </p>
                 <div className="mt-4 flex items-center gap-2 text-xs font-bold text-emerald-600 dark:text-emerald-400">
@@ -2563,21 +2220,21 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
               </div>
 
               <div className={`rounded-[1.5rem] border p-5 ${cardBg}`}>
-                <Pencil className="h-7 w-7 text-[#FF7A2F] mb-3" />
+                <Lock className="h-7 w-7 text-[#FF7A2F] mb-3" />
                 <h3 className={`text-base font-bold ${textPrimary}`}>
-                  Universal Message Edit / Delete / Forward
+                  End-to-End Encrypted Threads
                 </h3>
                 <p className={`mt-1 text-xs leading-relaxed ${textSecondary}`}>
-                  All 5-minute edit timers, 5-minute post-seen delete locks, and
-                  sender-only restrictions are unlocked for Admin both inside this
-                  Admin Panel and directly inside the live Messenger chat bubbles.
+                  Private 1-on-1 and group message payloads remain strictly encrypted
+                  between participants. Admins can review thread metadata or delete
+                  abusive conversations without accessing plaintext.
                 </p>
                 <button
                   type="button"
                   onClick={() => setActiveTab('conversations')}
                   className="mt-4 inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-[#FF7A2F] to-[#E85D04] px-4 py-1.5 text-xs font-bold text-white cursor-pointer"
                 >
-                  <span>Open Message Inspector</span>
+                  <span>Open Thread Directory</span>
                   <ArrowUpRight className="h-3.5 w-3.5" />
                 </button>
               </div>

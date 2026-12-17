@@ -13,6 +13,7 @@ const DANGEROUS_EXTENSIONS = new Set([
   'exe', 'bat', 'cmd', 'vbs', 'vbe', 'wsf', 'wsh',
   'scr', 'msi', 'dll', 'com', 'pif', 'application', 'gadget',
   'msp', 'hta', 'cpl', 'reg', 'ps1', 'ps2',
+  'svg', 'svgz', 'html', 'htm', 'xhtml', 'js', 'mjs', 'cjs', 'wasm',
 ]);
 
 const CLIENT_EXTENSION_MIME_MAP: Record<string, string> = {
@@ -22,7 +23,6 @@ const CLIENT_EXTENSION_MIME_MAP: Record<string, string> = {
   webp: 'image/webp',
   gif: 'image/gif',
   bmp: 'image/bmp',
-  svg: 'image/svg+xml',
   avif: 'image/avif',
   heic: 'image/heic',
   heif: 'image/heif',
@@ -93,8 +93,50 @@ export interface FileValidationResult {
   mimeType: string;
 }
 
+const MAX_SIGNED_URL_CACHE_ENTRIES = 200;
+const MAX_DECRYPTED_BLOB_URL_ENTRIES = 80;
 const signedUrlCache = new Map<string, { url: string; expiresAt: number }>();
 const decryptedBlobUrlCache = new Map<string, string>();
+
+function setBoundedSignedUrlCache(key: string, url: string, expiresAt: number): void {
+  if (signedUrlCache.has(key)) {
+    signedUrlCache.delete(key);
+  }
+  signedUrlCache.set(key, { url, expiresAt });
+  while (signedUrlCache.size > MAX_SIGNED_URL_CACHE_ENTRIES) {
+    const oldestKey = signedUrlCache.keys().next().value;
+    if (!oldestKey) break;
+    signedUrlCache.delete(oldestKey);
+  }
+}
+
+function setBoundedBlobUrlCache(key: string, blobUrl: string): void {
+  const prev = decryptedBlobUrlCache.get(key);
+  if (prev && prev !== blobUrl && prev.startsWith('blob:')) {
+    try {
+      URL.revokeObjectURL(prev);
+    } catch {
+      // Ignore revoke errors
+    }
+  }
+  if (decryptedBlobUrlCache.has(key)) {
+    decryptedBlobUrlCache.delete(key);
+  }
+  decryptedBlobUrlCache.set(key, blobUrl);
+  while (decryptedBlobUrlCache.size > MAX_DECRYPTED_BLOB_URL_ENTRIES) {
+    const oldestKey = decryptedBlobUrlCache.keys().next().value;
+    if (!oldestKey) break;
+    const evictedUrl = decryptedBlobUrlCache.get(oldestKey);
+    decryptedBlobUrlCache.delete(oldestKey);
+    if (evictedUrl && evictedUrl.startsWith('blob:')) {
+      try {
+        URL.revokeObjectURL(evictedUrl);
+      } catch {
+        // Ignore revoke errors
+      }
+    }
+  }
+}
 
 async function getAuthHeaders(): Promise<Record<string, string> | null> {
   const user = auth.currentUser;
@@ -191,6 +233,21 @@ export function validateAttachmentFile(file: File): FileValidationResult {
   }
 
   const mime = inferClientMimeType(name, file.type);
+  if (
+    mime.includes('svg') ||
+    mime === 'text/html' ||
+    mime === 'application/xhtml+xml' ||
+    mime.includes('javascript') ||
+    mime.includes('ecmascript')
+  ) {
+    return {
+      valid: false,
+      error: 'Active web or SVG documents are blocked for security reasons.',
+      category: 'file',
+      sanitizedName: name,
+      mimeType: 'application/octet-stream',
+    };
+  }
   const category: 'image' | 'audio' | 'video' | 'file' = mime.startsWith('image/')
     ? 'image'
     : mime.startsWith('audio/')
@@ -346,17 +403,19 @@ export async function uploadAttachmentToStorage(
       if (directPutOk) {
         if (typeof window !== 'undefined') {
           const localBlobUrl = URL.createObjectURL(file);
-          decryptedBlobUrlCache.set(presignData.storagePath, localBlobUrl);
-          signedUrlCache.set(presignData.storagePath, {
-            url: localBlobUrl,
-            expiresAt: Date.now() + 2 * 3600 * 1000,
-          });
+          setBoundedBlobUrlCache(presignData.storagePath, localBlobUrl);
+          setBoundedSignedUrlCache(
+            presignData.storagePath,
+            localBlobUrl,
+            Date.now() + 2 * 3600 * 1000
+          );
         } else if (presignData.signedUrl) {
           const ttlMs = (presignData.expiresIn || 900) * 1000;
-          signedUrlCache.set(presignData.storagePath, {
-            url: presignData.signedUrl,
-            expiresAt: Date.now() + ttlMs,
-          });
+          setBoundedSignedUrlCache(
+            presignData.storagePath,
+            presignData.signedUrl,
+            Date.now() + ttlMs
+          );
         }
 
         onProgress?.(100);
@@ -405,17 +464,19 @@ export async function uploadAttachmentToStorage(
       if (response.ok && data.storagePath) {
         if (typeof window !== 'undefined') {
           const localBlobUrl = URL.createObjectURL(file);
-          decryptedBlobUrlCache.set(data.storagePath, localBlobUrl);
-          signedUrlCache.set(data.storagePath, {
-            url: localBlobUrl,
-            expiresAt: Date.now() + 2 * 3600 * 1000,
-          });
+          setBoundedBlobUrlCache(data.storagePath, localBlobUrl);
+          setBoundedSignedUrlCache(
+            data.storagePath,
+            localBlobUrl,
+            Date.now() + 2 * 3600 * 1000
+          );
         } else if (data.signedUrl) {
           const ttlMs = (data.expiresIn || 900) * 1000;
-          signedUrlCache.set(data.storagePath, {
-            url: data.signedUrl,
-            expiresAt: Date.now() + ttlMs,
-          });
+          setBoundedSignedUrlCache(
+            data.storagePath,
+            data.signedUrl,
+            Date.now() + ttlMs
+          );
         }
 
         onProgress?.(100);
@@ -457,10 +518,11 @@ export async function uploadAttachmentToStorage(
         ? `${cleanConvId}/${uniqueSuffix}_${validation.sanitizedName}`
         : `${cleanConvId}/${auth.currentUser.uid}_${uniqueSuffix}_${validation.sanitizedName}`;
 
-      signedUrlCache.set(fallbackStoragePath, {
-        url: inlinePreviewDataUrl,
-        expiresAt: Date.now() + 24 * 3600 * 1000,
-      });
+      setBoundedSignedUrlCache(
+        fallbackStoragePath,
+        inlinePreviewDataUrl,
+        Date.now() + 24 * 3600 * 1000
+      );
 
       onProgress?.(100);
       return {
@@ -529,10 +591,7 @@ export async function resolveAttachmentsSignedUrls(
       att.signedUrl &&
       (att.signedUrl.startsWith('data:') || att.signedUrl.startsWith('blob:'))
     ) {
-      signedUrlCache.set(att.storage_path, {
-        url: att.signedUrl,
-        expiresAt: now + 24 * 3600 * 1000,
-      });
+      setBoundedSignedUrlCache(att.storage_path, att.signedUrl, now + 24 * 3600 * 1000);
     }
   });
 
@@ -560,7 +619,7 @@ export async function resolveAttachmentsSignedUrls(
           };
           const ttlMs = (data.expiresIn || 900) * 1000;
           Object.entries(data.urls || {}).forEach(([path, url]) => {
-            signedUrlCache.set(path, { url, expiresAt: now + ttlMs });
+            setBoundedSignedUrlCache(path, url, now + ttlMs);
           });
         }
       } catch {
@@ -606,11 +665,12 @@ export async function resolveAttachmentsSignedUrls(
             );
             if (decryptedBlob) {
               const blobUrl = URL.createObjectURL(decryptedBlob);
-              decryptedBlobUrlCache.set(att.storage_path, blobUrl);
-              signedUrlCache.set(att.storage_path, {
-                url: blobUrl,
-                expiresAt: now + 2 * 3600 * 1000,
-              });
+              setBoundedBlobUrlCache(att.storage_path, blobUrl);
+              setBoundedSignedUrlCache(
+                att.storage_path,
+                blobUrl,
+                now + 2 * 3600 * 1000
+              );
               return {
                 ...att,
                 signedUrl: blobUrl,
@@ -721,20 +781,22 @@ export async function fetchAttachmentBlobUrl(
       );
       if (decryptedBlob) {
         const blobUrl = URL.createObjectURL(decryptedBlob);
-        decryptedBlobUrlCache.set(storagePath, blobUrl);
-        signedUrlCache.set(storagePath, {
-          url: blobUrl,
-          expiresAt: Date.now() + 2 * 3600 * 1000,
-        });
+        setBoundedBlobUrlCache(storagePath, blobUrl);
+        setBoundedSignedUrlCache(
+          storagePath,
+          blobUrl,
+          Date.now() + 2 * 3600 * 1000
+        );
         return blobUrl;
       }
     }
 
     const blobUrl = URL.createObjectURL(await response.blob());
-    signedUrlCache.set(storagePath, {
-      url: blobUrl,
-      expiresAt: Date.now() + 2 * 3600 * 1000,
-    });
+    setBoundedSignedUrlCache(
+      storagePath,
+      blobUrl,
+      Date.now() + 2 * 3600 * 1000
+    );
     return blobUrl;
   } catch {
     return null;

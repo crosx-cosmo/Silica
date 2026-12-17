@@ -56,7 +56,16 @@ export async function GET(req: NextRequest) {
 
     if (response.Body) {
       const bytes = await response.Body.transformToByteArray();
-      const contentType = response.ContentType || 'application/octet-stream';
+      const rawContentType = (response.ContentType || 'application/octet-stream').toLowerCase();
+      const isActiveWebMime =
+        rawContentType.includes('svg') ||
+        rawContentType.includes('html') ||
+        rawContentType.includes('xml') ||
+        rawContentType.includes('javascript') ||
+        rawContentType.includes('ecmascript');
+      const contentType = isActiveWebMime
+        ? 'application/octet-stream'
+        : response.ContentType || 'application/octet-stream';
 
       return new NextResponse(Buffer.from(bytes), {
         status: 200,
@@ -65,6 +74,7 @@ export async function GET(req: NextRequest) {
           'Content-Disposition': `attachment; filename="${safeName}"`,
           'Content-Security-Policy': "default-src 'none'; sandbox",
           'X-Content-Type-Options': 'nosniff',
+          'X-Download-Options': 'noopen',
           'Cache-Control': 'private, no-store',
         },
       });

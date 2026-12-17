@@ -59,6 +59,7 @@ import type { DisappearingTimerSeconds, UserProfile } from '@/types/database.typ
 import { useIsMobile } from '@/hooks/use-mobile';
 import { useAuth } from '@/hooks/use-auth';
 import { useOwnPresence, useUsersPresence } from '@/hooks/use-presence';
+import type { ResolvedPresence } from '@/lib/services/presence-service';
 import { useConversationsTyping } from '@/hooks/use-conversations-typing';
 import {
   fetchUserConversations,
@@ -373,12 +374,23 @@ export function AppShell() {
       const lastMsgTimeMs = conv.last_message?.created_at
         ? new Date(conv.last_message.created_at).getTime()
         : 0;
-      const isRecentPartnerMessage = (targetUid: string) =>
-        Boolean(
-          conv.last_message?.sender_id === targetUid &&
-            !Number.isNaN(lastMsgTimeMs) &&
-            presenceClockMs - lastMsgTimeMs < 55_000
-        );
+      const isRecentPartnerMessage = (
+        targetUid: string,
+        liveRec: ResolvedPresence | undefined
+      ) => {
+        // Never override an explicit offline / Appear Offline state with a message heuristic
+        if (liveRec && !liveRec.isOnline) {
+          return false;
+        }
+        if (
+          conv.last_message?.sender_id !== targetUid ||
+          Number.isNaN(lastMsgTimeMs) ||
+          presenceClockMs - lastMsgTimeMs >= 55_000
+        ) {
+          return false;
+        }
+        return true;
+      };
 
       const hydratedParticipantProfiles = (conv.participant_profiles || []).map((p) => {
         if (p.id === user?.id) {
@@ -400,7 +412,7 @@ export function AppShell() {
           };
         }
         const live = presenceMap[p.id];
-        const recentlyActive = isRecentPartnerMessage(p.id);
+        const recentlyActive = isRecentPartnerMessage(p.id, live);
         const fallbackLastSeen = p.last_seen_at || p.updated_at || p.created_at;
         if (live?.isOnline || recentlyActive) {
           return {
@@ -417,7 +429,7 @@ export function AppShell() {
             }
           : {
               ...p,
-              status: (p.status === 'online' ? 'online' : 'offline') as 'online' | 'offline',
+              status: 'offline' as const,
               ...(fallbackLastSeen ? { last_seen_at: fallbackLastSeen } : {}),
             };
       });
@@ -473,7 +485,7 @@ export function AppShell() {
       }
 
       const livePresence = presenceMap[partner.id];
-      const partnerRecentlySent = isRecentPartnerMessage(partner.id);
+      const partnerRecentlySent = isRecentPartnerMessage(partner.id, livePresence);
       const fallbackPartnerLastSeen =
         partner.last_seen_at || partner.updated_at || partner.created_at;
 
@@ -502,7 +514,7 @@ export function AppShell() {
           participant_profiles: hydratedParticipantProfiles,
           other_participant: {
             ...partner,
-            status: (partner.status === 'online' ? 'online' : 'offline') as 'online' | 'offline',
+            status: 'offline' as const,
             ...(fallbackPartnerLastSeen ? { last_seen_at: fallbackPartnerLastSeen } : {}),
           },
         };

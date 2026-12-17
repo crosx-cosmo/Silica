@@ -20,20 +20,70 @@ const SIGNED_GET_TTL_SECONDS = 900; // 15 minutes read URL
 
 let bucketCorsEnsured = false;
 
+function isTrustedCorsOrigin(origin: string): boolean {
+  const clean = origin.trim().replace(/\/+$/, '');
+  if (!clean) return false;
+  try {
+    const parsed = new URL(clean);
+    const normalized = `${parsed.protocol}//${parsed.host}`;
+    const configuredOrigins = [
+      process.env.APP_URL,
+      process.env.NEXT_PUBLIC_APP_URL,
+      'https://silica.crosx.in',
+      'https://www.silica.crosx.in',
+    ]
+      .filter((o): o is string => Boolean(o && o.trim()))
+      .map((o) => {
+        try {
+          const u = new URL(o.trim());
+          return `${u.protocol}//${u.host}`;
+        } catch {
+          return '';
+        }
+      })
+      .filter(Boolean);
+
+    if (configuredOrigins.includes(normalized)) {
+      return true;
+    }
+
+    // Allow Google Cloud Run / AI Studio preview HTTPS origins
+    if (parsed.protocol === 'https:' && /^[a-z0-9-]+\.run\.app$/i.test(parsed.hostname)) {
+      return true;
+    }
+
+    // Allow localhost origins only in non-production environments
+    if (
+      process.env.NODE_ENV !== 'production' &&
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
+    ) {
+      return true;
+    }
+
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 async function ensureR2BucketCors(
   r2: NonNullable<ReturnType<typeof getR2Client>>,
   originHeader: string | null
 ) {
   if (bucketCorsEnsured) return;
   try {
-    const appOrigin = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
-    const allowedOrigins = Array.from(
-      new Set(
-        [originHeader, appOrigin].filter(
-          (o): o is string => Boolean(o && /^https?:\/\//i.test(o))
-        )
-      )
-    );
+    const candidateOrigins = [
+      originHeader,
+      process.env.APP_URL,
+      process.env.NEXT_PUBLIC_APP_URL,
+      'https://silica.crosx.in',
+    ]
+      .filter((o): o is string => Boolean(o && o.trim()))
+      .map((o) => o.trim().replace(/\/+$/, ''))
+      .filter((o) => isTrustedCorsOrigin(o));
+
+    const allowedOrigins = Array.from(new Set(candidateOrigins));
     if (allowedOrigins.length === 0) return;
     await r2.client.send(
       new PutBucketCorsCommand({

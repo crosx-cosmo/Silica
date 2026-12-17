@@ -354,11 +354,73 @@ html.reading ::-webkit-scrollbar-thumb:hover {
   will-change: transform;
 }
 
+/* 60fps GPU-Composited Unread 24h Story Pulsing Gradient Ring & Halo (transform & opacity only) */
+@keyframes silica-story-ring-spin {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes silica-story-halo-pulse {
+  0%, 100% {
+    transform: scale(0.95);
+    opacity: 0.34;
+  }
+  50% {
+    transform: scale(1.08);
+    opacity: 0.72;
+  }
+}
+
+@keyframes silica-story-gradient-breathe {
+  0%, 100% {
+    opacity: 0.72;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.story-unread-ring-spin {
+  background: conic-gradient(
+    from 0deg,
+    #6d5ce7 0deg,
+    #a855f7 85deg,
+    #f472b6 165deg,
+    #d9f99d 250deg,
+    #7c62f5 320deg,
+    #6d5ce7 360deg
+  );
+  animation:
+    silica-story-ring-spin 6.5s linear infinite,
+    silica-story-gradient-breathe 2.8s ease-in-out var(--story-pulse-delay, 0s) infinite;
+  will-change: transform, opacity;
+}
+
+.story-unread-halo-pulse {
+  background: conic-gradient(
+    from 45deg,
+    rgba(109, 92, 231, 0.85),
+    rgba(192, 132, 252, 0.85),
+    rgba(244, 114, 182, 0.75),
+    rgba(217, 249, 157, 0.85),
+    rgba(109, 92, 231, 0.85)
+  );
+  animation: silica-story-halo-pulse 2.8s ease-in-out var(--story-pulse-delay, 0s) infinite;
+  will-change: transform, opacity;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-sakura-petal,
   .animate-slap-shake,
-  .animate-slap-flash {
+  .animate-slap-flash,
+  .story-unread-ring-spin,
+  .story-unread-halo-pulse {
     animation: none !important;
   }
 }
+
 

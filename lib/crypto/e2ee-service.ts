@@ -185,11 +185,16 @@ export function getLocalDeviceId(): string {
  * Opens the IndexedDB keystore holding non-extractable ECDH P-256 private keys
  * and locally unwrapped conversation keys.
  */
+let cachedKeystoreDbPromise: Promise<IDBDatabase | null> | null = null;
+
 function openKeystoreDb(): Promise<IDBDatabase | null> {
   if (typeof window === 'undefined' || typeof window.indexedDB === 'undefined') {
     return Promise.resolve(null);
   }
-  return new Promise((resolve) => {
+  if (cachedKeystoreDbPromise) {
+    return cachedKeystoreDbPromise;
+  }
+  cachedKeystoreDbPromise = new Promise((resolve) => {
     try {
       const request = window.indexedDB.open(IDB_DB_NAME, IDB_DB_VERSION);
       request.onupgradeneeded = () => {
@@ -201,12 +206,27 @@ function openKeystoreDb(): Promise<IDBDatabase | null> {
           database.createObjectStore(IDB_CONV_KEYS_STORE, { keyPath: 'cacheKey' });
         }
       };
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => resolve(null);
+      request.onsuccess = () => {
+        const database = request.result;
+        database.onversionchange = () => {
+          database.close();
+          cachedKeystoreDbPromise = null;
+        };
+        database.onclose = () => {
+          cachedKeystoreDbPromise = null;
+        };
+        resolve(database);
+      };
+      request.onerror = () => {
+        cachedKeystoreDbPromise = null;
+        resolve(null);
+      };
     } catch {
+      cachedKeystoreDbPromise = null;
       resolve(null);
     }
   });
+  return cachedKeystoreDbPromise;
 }
 
 async function idbGet<T>(storeName: string, key: string): Promise<T | null> {
@@ -1186,17 +1206,22 @@ export async function encryptPreviewBounded(
 
   const truncatedPlain = clean.length > 75 ? `${clean.slice(0, 72)}...` : clean;
   const encrypted = await encryptTextForConversation(truncatedPlain, conversationId);
-  if (encrypted.length <= maxOutputLength) {
+  if (isE2eePayload(encrypted) && encrypted.length <= maxOutputLength) {
     return encrypted;
   }
 
-  const shorterPlain = `${clean.slice(0, 42)}...`;
+  const shorterPlain = clean.length > 36 ? `${clean.slice(0, 32)}...` : clean;
   const retryEncrypted = await encryptTextForConversation(shorterPlain, conversationId);
-  if (retryEncrypted.length <= maxOutputLength) {
+  if (isE2eePayload(retryEncrypted) && retryEncrypted.length <= maxOutputLength) {
     return retryEncrypted;
   }
 
-  return clean.slice(0, maxOutputLength);
+  const minimalEncrypted = await encryptTextForConversation('New message', conversationId);
+  if (isE2eePayload(minimalEncrypted) && minimalEncrypted.length <= maxOutputLength) {
+    return minimalEncrypted;
+  }
+
+  return '🔒 Encrypted message';
 }
 
 /**

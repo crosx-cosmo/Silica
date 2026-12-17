@@ -71,6 +71,7 @@ export function VoiceRecorder({
   const isDraggingScrubberRef = React.useRef<boolean>(false);
   const sendOnStopRef = React.useRef<boolean>(false);
   const durationRef = React.useRef<number>(0);
+  const waveformRef = React.useRef<number[]>(DEFAULT_IDLE_WAVEFORM);
 
   const cleanupRecording = React.useCallback(() => {
     if (timerRef.current !== null) {
@@ -207,14 +208,16 @@ export function VoiceRecorder({
           }
 
           const peakVal = Math.max(...bars);
-          setLivePeakLevel(peakVal);
-          setWaveform((prev) =>
-            bars.map((target, idx) =>
-              Math.round((prev[idx] ?? 24) * 0.35 + target * 0.65)
-            )
+          const nextBars = bars.map((target, idx) =>
+            Math.round((waveformRef.current[idx] ?? 24) * 0.35 + target * 0.65)
           );
+          waveformRef.current = nextBars;
 
           frameCounter += 1;
+          if (frameCounter % 3 === 0) {
+            setLivePeakLevel(peakVal);
+            setWaveform(nextBars);
+          }
           if (frameCounter % 4 === 0) {
             recordedHistoryRef.current.push(
               Math.max(16, Math.min(96, Math.round(rmsBoost * 75 + peakVal * 0.25)))
@@ -258,7 +261,7 @@ export function VoiceRecorder({
                 recordedHistoryRef.current,
                 WAVEFORM_BAR_COUNT
               )
-            : resampleWaveformBars(waveform, WAVEFORM_BAR_COUNT);
+            : resampleWaveformBars(waveformRef.current, WAVEFORM_BAR_COUNT);
 
         setRecordedPeaks(capturedBars);
         setAudioBlob(blob);
@@ -293,7 +296,7 @@ export function VoiceRecorder({
         setStatus('error');
       }
     }
-  }, [cleanupRecording, dispatchAudioBlob, waveform]);
+  }, [cleanupRecording, dispatchAudioBlob]);
 
   React.useEffect(() => {
     isMountedRef.current = true;

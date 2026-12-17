@@ -377,11 +377,19 @@ export async function registerWebAuthnPasskey(params: {
       const errMsg = err instanceof Error ? err.message : '';
 
       if (errName === 'InvalidStateError') {
-        // Authenticator already has a passkey registered for this user on this device
-        markVaultBiometricallyUnlocked(userId);
+        // Authenticator already has a passkey registered for this device — require biometric assertion proof
+        const verified = await verifyWebAuthnBiometricStep(userId);
+        if (verified.success) {
+          return {
+            success: true,
+            error: 'Existing biometric passkey verified for this device.',
+          };
+        }
         return {
-          success: true,
-          error: 'A biometric passkey is already registered on this device.',
+          success: false,
+          error:
+            verified.error ||
+            'A passkey is already registered on this device. Please verify using Biometric Unlock.',
         };
       }
 

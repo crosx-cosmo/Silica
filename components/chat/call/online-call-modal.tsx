@@ -53,6 +53,7 @@ import {
   publishIceRestartOffer,
   pushCallAudioRelayChunk,
   pushCallVideoRelayFrame,
+  releaseCallAudioOutput,
   subscribeToCallSession,
   subscribeToRemoteRelayMedia,
   unlockCallAudioOutput,
@@ -630,6 +631,7 @@ export function OnlineCallModal({
     audioPushStartedAtRef.current = 0;
     videoPushStartedAtRef.current = 0;
     pendingAudioChunkDataRef.current = null;
+    releaseCallAudioOutput();
   }, []);
 
   const attachVoiceActivityMeter = React.useCallback((stream: MediaStream) => {

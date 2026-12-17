@@ -116,7 +116,11 @@ const FormattedMessageText = React.memo(function FormattedMessageText({
   }, [text, searchHighlight, isCurrentUser]);
 
   return (
-    <p className={`whitespace-pre-wrap break-words ${hasAttachments ? 'mt-1.5' : ''}`}>
+    <p
+      className={`min-w-0 max-w-full whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-left ${
+        hasAttachments ? 'mt-1.5' : ''
+      }`}
+    >
       {renderedNodes}
     </p>
   );
@@ -159,7 +163,7 @@ function InlineMessageEditor({
   };
 
   return (
-    <div className="w-full min-w-[13.75rem] sm:min-w-[17.5rem]">
+    <div className="w-[min(17.5rem,calc(100vw-4.5rem))] max-w-full min-w-0">
       <textarea
         ref={textareaRef}
         value={content}
@@ -898,7 +902,7 @@ function MessageBubbleComponent({
         }
       }}
       onContextMenu={handleContextMenu}
-      className={`group relative flex w-full gap-3 px-4 py-1.5 transition-colors select-none sm:select-text ${
+      className={`group relative flex w-full min-w-0 max-w-full overflow-x-clip gap-2 sm:gap-3 px-2.5 sm:px-4 py-1.5 transition-colors select-none sm:select-text ${
         isCurrentUser ? 'justify-end' : 'justify-start'
       }`}
     >
@@ -957,19 +961,23 @@ function MessageBubbleComponent({
               }
             : undefined
         }
-        className={`relative flex max-w-[85%] sm:max-w-[75%] md:max-w-[68%] flex-col transition-transform duration-150 ${
-          isCurrentUser ? 'items-end' : 'items-start'
+        className={`relative flex min-w-0 flex-col transition-transform duration-150 ${
+          isCurrentUser
+            ? 'max-w-[88%] sm:max-w-[75%] md:max-w-[68%] items-end'
+            : showAvatar
+            ? 'max-w-[calc(100%-2.75rem)] sm:max-w-[75%] md:max-w-[68%] items-start'
+            : 'max-w-[88%] sm:max-w-[75%] md:max-w-[68%] items-start'
         }`}
       >
         {/* Author + Timestamp Header Row ABOVE Bubble */}
         <div
-          className={`mb-1 flex items-center gap-1.5 px-0.5 text-[0.6875rem] select-none ${
+          className={`mb-1 flex flex-wrap items-center gap-x-1 sm:gap-x-1.5 gap-y-0.5 px-0.5 text-[0.6875rem] max-w-full min-w-0 select-none ${
             isCurrentUser ? 'justify-end' : 'justify-start'
           }`}
         >
           {isCurrentUser && (
             <span
-              className="inline-flex items-center gap-1"
+              className="inline-flex shrink-0 items-center gap-1"
               title={readStatusTitle}
               aria-label={readStatusTitle}
             >
@@ -980,7 +988,7 @@ function MessageBubbleComponent({
                     <span className="inline-flex items-center gap-0.5 text-[#3B82F6] dark:text-[#60A5FA]">
                       <CheckCheck className="h-3.5 w-3.5 stroke-[2.4]" />
                       {isLatestReadMessage && (
-                        <span className="text-[0.625rem] font-semibold tracking-tight">
+                        <span className="text-[0.625rem] font-semibold tracking-tight whitespace-nowrap">
                           Seen
                         </span>
                       )}
@@ -1002,43 +1010,52 @@ function MessageBubbleComponent({
                 const resolvedProfile = senderProfile || message.sender_profile;
                 if (resolvedProfile) onInspectProfile(resolvedProfile);
               }}
-              className="font-semibold text-[0.75rem] text-[#1D1B2B] hover:text-[#6D5CE7] hover:underline dark:text-[#F4F3FA] dark:hover:text-[#D9F99D]"
+              className="max-w-[8.25rem] sm:max-w-[16rem] truncate whitespace-nowrap font-semibold text-[0.75rem] text-[#1D1B2B] hover:text-[#6D5CE7] hover:underline dark:text-[#F4F3FA] dark:hover:text-[#D9F99D]"
             >
               {displayName}
             </button>
           ) : (
-            <span className="font-semibold text-[0.75rem] text-[#1D1B2B] dark:text-[#F4F3FA]">
-              {isCurrentUser ? `${displayName} (You)` : displayName}
+            <span className="max-w-[8.25rem] sm:max-w-[16rem] truncate whitespace-nowrap font-semibold text-[0.75rem] text-[#1D1B2B] dark:text-[#F4F3FA]">
+              {isCurrentUser ? (
+                <>
+                  <span className="sm:hidden">You</span>
+                  <span className="hidden sm:inline">{displayName} (You)</span>
+                </>
+              ) : (
+                displayName
+              )}
             </span>
           )}
 
           {isSenderAdmin && <AdminBadge size="xs" />}
 
-          <span className="text-[#C7C3DA] dark:text-[#4F4B6B]" aria-hidden="true">
-            •
-          </span>
-
-          <span className="font-mono text-[0.65625rem] tabular-nums text-[#9B96B0] dark:text-[#7E7998]">
-            {formattedTimestamp}
-          </span>
-
-          {!isDeleted && (
-            <span
-              className={`inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[0.58rem] font-mono tracking-tight ${
-                message.e2ee_verified !== false
-                  ? 'text-emerald-600/85 dark:text-[#D9F99D]/85 reading:text-[#4F6815]'
-                  : 'text-amber-600 dark:text-amber-400'
-              }`}
-              title={
-                message.e2ee_verified !== false
-                  ? 'Private Message Lock • High Security Verified'
-                  : 'Protected message • Unverified device'
-              }
-            >
-              <Lock className="h-2.5 w-2.5 shrink-0" />
-              <span className="hidden sm:inline">Protected</span>
+          <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap">
+            <span className="shrink-0 text-[#C7C3DA] dark:text-[#4F4B6B]" aria-hidden="true">
+              •
             </span>
-          )}
+
+            <span className="shrink-0 whitespace-nowrap font-mono text-[0.65625rem] tabular-nums text-[#9B96B0] dark:text-[#7E7998]">
+              {formattedTimestamp}
+            </span>
+
+            {!isDeleted && (
+              <span
+                className={`inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[0.58rem] font-mono tracking-tight ${
+                  message.e2ee_verified !== false
+                    ? 'text-emerald-600/85 dark:text-[#D9F99D]/85 reading:text-[#4F6815]'
+                    : 'text-amber-600 dark:text-amber-400'
+                }`}
+                title={
+                  message.e2ee_verified !== false
+                    ? 'Private Message Lock • High Security Verified'
+                    : 'Protected message • Unverified device'
+                }
+              >
+                <Lock className="h-2.5 w-2.5 shrink-0" />
+                <span className="hidden sm:inline">Protected</span>
+              </span>
+            )}
+          </span>
 
           {!isDeleted && message.expires_at && (
             <span
@@ -1089,7 +1106,7 @@ function MessageBubbleComponent({
               exit={{ opacity: 0, scale: 0.92, y: 6 }}
               transition={{ duration: 0.15 }}
               onClick={(e) => e.stopPropagation()}
-              className="mb-2 z-30 w-64 rounded-2xl border border-[#E5E1F6] bg-white/98 p-2 shadow-2xl backdrop-blur-md dark:border-[#2F2B46] dark:bg-[#1B192B]/98"
+              className="mb-2 z-30 w-[min(16rem,calc(100vw-2.5rem))] max-w-full rounded-2xl border border-[#E5E1F6] bg-white/98 p-2 shadow-2xl backdrop-blur-md dark:border-[#2F2B46] dark:bg-[#1B192B]/98"
             >
               {/* Quick Emoji Bar inside Hold Menu */}
               {!isDeleted && onToggleReaction && (
@@ -1311,7 +1328,7 @@ function MessageBubbleComponent({
 
         {/* Dual Delete Options Modal Card ("Delete From Me" & "Delete From Everyone's") */}
         {showDeleteConfirm && (
-          <div className="mb-2 w-full min-w-[15.3125rem] sm:min-w-[17.1875rem] rounded-2xl border border-red-200 bg-white p-3.5 shadow-xl dark:border-red-900/60 dark:bg-[#1B1929] text-xs z-30">
+          <div className="mb-2 w-[min(17.1875rem,calc(100vw-3rem))] max-w-full rounded-2xl border border-red-200 bg-white p-3.5 shadow-xl dark:border-red-900/60 dark:bg-[#1B1929] text-xs z-30">
             <div className="flex items-center justify-between mb-1.5">
               <p className="font-bold text-[#1D1B2B] dark:text-white">
                 Delete message?
@@ -1399,7 +1416,16 @@ function MessageBubbleComponent({
 
         {/* Signature Message Bubble Card (Harmonized Sent Gradient & Clean Received Surface) */}
         <div
-          className={`relative rounded-2xl px-4 py-2.5 text-[0.78125rem] leading-relaxed transition-all ${
+          className={`relative min-w-0 max-w-full overflow-hidden rounded-2xl text-[0.8125rem] sm:text-[0.84375rem] leading-relaxed transition-colors ${
+            hasAttachments &&
+            !isDeleted &&
+            !isEditing &&
+            !message.content &&
+            !message.reply_to &&
+            !message.is_forwarded
+              ? 'p-1.5 sm:p-2'
+              : 'px-3 py-2 sm:px-4 sm:py-2.5'
+          } ${
             isDeleted
               ? 'border border-slate-200 bg-slate-100/80 text-slate-500 dark:border-slate-700/70 dark:bg-slate-800/60 dark:text-slate-400 reading:border-[#DFD1B9] reading:bg-[#F2E9D8] reading:text-[#86725B]'
               : isCurrentUser
@@ -1439,7 +1465,7 @@ function MessageBubbleComponent({
                   onJumpToMessage?.(message.reply_to!.id);
                 }
               }}
-              className={`mb-2 cursor-pointer rounded-xl border px-3 py-1.5 text-[0.6875rem] transition-colors select-none ${
+              className={`mb-2 min-w-0 max-w-full overflow-hidden cursor-pointer rounded-xl border px-3 py-1.5 text-[0.6875rem] transition-colors select-none text-left ${
                 isCurrentUser
                   ? 'border-white/20 bg-white/12 text-white/90 hover:bg-white/20'
                   : 'border-slate-200/80 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900/60 dark:text-slate-200 dark:hover:bg-slate-900/90'
@@ -1447,17 +1473,17 @@ function MessageBubbleComponent({
               title="Click to view quoted message"
             >
               <div
-                className={`flex items-center gap-1 font-semibold text-[0.65625rem] ${
+                className={`flex items-center gap-1 min-w-0 font-semibold text-[0.65625rem] ${
                   isCurrentUser
                     ? 'text-[#D9F99D]'
                     : 'text-violet-600 dark:text-violet-300'
                 }`}
               >
-                <CornerDownRight className="h-2.5 w-2.5" />
-                <span>{message.reply_to.sender_name || 'Encrypted User'}</span>
+                <CornerDownRight className="h-2.5 w-2.5 shrink-0" />
+                <span className="truncate">{message.reply_to.sender_name || 'Protected User'}</span>
               </div>
               <p
-                className={`line-clamp-2 mt-0.5 ${
+                className={`line-clamp-2 mt-0.5 break-words [overflow-wrap:anywhere] ${
                   isCurrentUser
                     ? 'text-white/80'
                     : 'text-slate-500 dark:text-slate-400'
@@ -1465,7 +1491,7 @@ function MessageBubbleComponent({
               >
                 {message.reply_to.deleted_at
                   ? "Deleted From Everyone's"
-                  : message.reply_to.content || '[Encrypted attachment]'}
+                  : message.reply_to.content || '[Protected attachment]'}
               </p>
             </div>
           )}
@@ -1484,11 +1510,12 @@ function MessageBubbleComponent({
               <span>Deleted From Everyone&apos;s</span>
             </span>
           ) : (
-            <div className="flex flex-col">
+            <div className="flex min-w-0 max-w-full flex-col">
               {hasAttachments && message.attachments && (
                 <AttachmentRenderer
                   attachments={message.attachments}
                   isCurrentUser={isCurrentUser}
+                  hasTextContent={Boolean(message.content)}
                 />
               )}
               {ephemeralStoryReaction ? (
@@ -1632,13 +1659,13 @@ function MessageBubbleComponent({
 
         {/* Failed send retry banner */}
         {isCurrentUser && isError && message.client_id && (
-          <div className="mt-1 flex items-center gap-2 text-[0.6875rem] text-red-600 dark:text-red-400">
-            <span>{message.error_message || 'Could not deliver.'}</span>
+          <div className="mt-1 flex max-w-full flex-wrap items-center justify-end gap-x-2 gap-y-0.5 text-right text-[0.6875rem] text-red-600 dark:text-red-400">
+            <span className="break-words [overflow-wrap:anywhere]">{message.error_message || 'Could not deliver.'}</span>
             {onRetry && (
               <button
                 type="button"
                 onClick={() => onRetry(message.client_id!)}
-                className="inline-flex items-center gap-1 font-semibold underline hover:text-red-700 dark:hover:text-red-300 transition-transform duration-150 active:scale-95 cursor-pointer"
+                className="inline-flex shrink-0 items-center gap-1 font-semibold underline hover:text-red-700 dark:hover:text-red-300 transition-transform duration-150 active:scale-95 cursor-pointer"
               >
                 <RotateCcw className="h-2.5 w-2.5" />
                 <span>Retry</span>
@@ -1647,11 +1674,11 @@ function MessageBubbleComponent({
           </div>
         )}
 
-        {/* Real-Time Hover Quick-Emoji Reaction & Action Toolbar */}
+        {/* Real-Time Hover Quick-Emoji Reaction & Action Toolbar (desktop hover; mobile uses hold menu + swipe) */}
         {!isDeleted && !isEditing && !isSending && !isError && (
           <div
-            className={`absolute -top-3 items-center gap-0.5 rounded-full border border-[#E6E3F4] bg-white/96 backdrop-blur-md px-1.5 py-0.5 shadow-lg dark:border-[#2F2C45] dark:bg-[#1D1B2D]/96 z-20 ${
-              showReactionPicker ? 'flex' : 'hidden group-hover:flex group-focus-within:flex'
+            className={`absolute -top-3 max-w-[calc(100vw-2rem)] items-center gap-0.5 rounded-full border border-[#E6E3F4] bg-white/96 backdrop-blur-md px-1.5 py-0.5 shadow-lg dark:border-[#2F2C45] dark:bg-[#1D1B2D]/96 z-20 ${
+              showReactionPicker ? 'flex' : 'hidden sm:group-hover:flex sm:group-focus-within:flex'
             } ${isCurrentUser ? 'right-1' : 'left-1'}`}
           >
             {/* Direct Hover Quick Emoji Reactions (One-Click Instant Real-Time Sync) */}

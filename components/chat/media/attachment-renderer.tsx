@@ -183,13 +183,15 @@ export const AttachmentRenderer = React.memo(function AttachmentRenderer({
   );
 
   return (
-    <div className={cn('flex flex-col gap-1.5 w-full', hasTextContent && 'mb-2')}>
+    <div className={cn('flex flex-col gap-1.5 w-full min-w-0 max-w-full', hasTextContent && 'mb-1.5')}>
       {/* 1. Image Grid / Single Image Preview */}
       {imageAttachments.length > 0 && (
         <div
           className={cn(
-            'grid gap-1.5 overflow-hidden rounded-xl',
-            imageAttachments.length === 1 ? 'grid-cols-1' : 'grid-cols-2'
+            'grid gap-1.5 overflow-hidden rounded-xl w-full min-w-0',
+            imageAttachments.length === 1
+              ? 'grid-cols-1 max-w-[17rem] sm:max-w-[22rem]'
+              : 'grid-cols-2 max-w-[18rem] sm:max-w-[24rem]'
           )}
         >
           {imageAttachments.map((img, index) => {
@@ -200,7 +202,7 @@ export const AttachmentRenderer = React.memo(function AttachmentRenderer({
             return (
               <div
                 key={img.id}
-                className={cn(isHeroSpan && 'col-span-2')}
+                className={cn('min-w-0', isHeroSpan && 'col-span-2')}
               >
                 <ImageAttachmentItem
                   attachment={img}
@@ -226,7 +228,7 @@ export const AttachmentRenderer = React.memo(function AttachmentRenderer({
       {videoAttachments.length > 0 && (
         <div
           className={cn(
-            'grid gap-1.5',
+            'grid gap-1.5 w-full min-w-0 max-w-[18rem] sm:max-w-[24rem]',
             videoAttachments.length === 1 ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'
           )}
         >
@@ -262,7 +264,7 @@ export const AttachmentRenderer = React.memo(function AttachmentRenderer({
 
       {/* 4. Document Cards */}
       {documentAttachments.length > 0 && (
-        <div className="flex flex-col gap-1.5">
+        <div className="flex flex-col gap-1.5 w-full min-w-0 max-w-[18rem] sm:max-w-[23rem]">
           {documentAttachments.map((doc) => {
             const isDownloading = downloadingId === doc.id;
             const mime = getMimeType(doc);
@@ -279,7 +281,7 @@ export const AttachmentRenderer = React.memo(function AttachmentRenderer({
                   }
                 }}
                 className={cn(
-                  'group/doc flex items-center gap-3 rounded-xl border p-2.5 transition-all cursor-pointer select-none',
+                  'group/doc flex w-full min-w-0 items-center gap-2.5 sm:gap-3 rounded-xl border p-2.5 transition-colors cursor-pointer select-none',
                   own
                     ? 'border-[#B8DC7C] bg-[#CEE998]/85 hover:bg-[#C6E58B] text-[#1D2D0C]'
                     : 'border-[#E6E3F4] bg-[#F7F6FC] hover:bg-[#EFEAFA] text-[#1D1B2B] dark:border-[#2C2942] dark:bg-[#232136] dark:hover:bg-[#2A2740] dark:text-[#F4F3FA]'
@@ -406,12 +408,16 @@ const ImageAttachmentItem = React.memo(function ImageAttachmentItem({
   return (
     <div
       className={cn(
-        'group/img relative overflow-hidden rounded-xl bg-black/10 dark:bg-white/5',
-        isSingle ? 'max-h-[19rem] min-h-[10.5rem] w-full' : 'aspect-square w-full'
+        'group/img relative overflow-hidden rounded-xl w-full min-w-0',
+        isSingle
+          ? imageLoaded
+            ? 'max-h-[20rem] sm:max-h-[22rem]'
+            : 'min-h-[11rem] bg-black/5 dark:bg-white/5'
+          : 'aspect-square bg-black/5 dark:bg-white/5'
       )}
     >
       {(isLoading || (!imageLoaded && !imageError && (!triedProxy || effectiveUrl))) && (
-        <div className="flex h-44 w-full items-center justify-center bg-black/5 dark:bg-white/5 animate-pulse">
+        <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center bg-black/5 dark:bg-white/5 animate-pulse">
           <Loader2 className="h-5 w-5 animate-spin text-[#7A68F0]" />
         </div>
       )}
@@ -433,6 +439,8 @@ const ImageAttachmentItem = React.memo(function ImageAttachmentItem({
             width={720}
             height={540}
             unoptimized
+            loading="lazy"
+            decoding="async"
             referrerPolicy="no-referrer"
             onClick={() => onOpenLightbox(effectiveUrl)}
             onLoad={() => setImageLoaded(true)}
@@ -444,9 +452,11 @@ const ImageAttachmentItem = React.memo(function ImageAttachmentItem({
               }
             }}
             className={cn(
-              'w-full cursor-pointer object-cover transition-all duration-300 group-hover/img:scale-[1.02]',
-              isSingle ? 'max-h-[19rem] w-full' : 'h-full w-full',
-              imageLoaded ? 'opacity-100' : 'opacity-0 h-0'
+              'block cursor-pointer transition-[opacity,transform] duration-200 group-hover/img:scale-[1.02]',
+              isSingle
+                ? 'w-full h-auto max-h-[20rem] sm:max-h-[22rem] object-cover'
+                : 'h-full w-full object-cover',
+              imageLoaded ? 'opacity-100' : 'opacity-0'
             )}
           />
 
@@ -534,7 +544,7 @@ const VideoAttachmentItem = React.memo(function VideoAttachmentItem({
   const effectiveUrl = proxyBlobUrl || signedUrl;
 
   return (
-    <div className="overflow-hidden rounded-xl border border-black/10 bg-black/90 dark:border-white/10">
+    <div className="w-full min-w-0 overflow-hidden rounded-xl border border-black/10 bg-black/90 dark:border-white/10">
       {isLoading && !effectiveUrl ? (
         <div className="flex h-40 w-full items-center justify-center">
           <Loader2 className="h-6 w-6 animate-spin text-white/60" />
@@ -543,13 +553,14 @@ const VideoAttachmentItem = React.memo(function VideoAttachmentItem({
         <video
           src={effectiveUrl}
           controls
+          playsInline
           preload="metadata"
           onError={() => {
             if (!triedProxyRef.current) {
               triggerProxyFallback();
             }
           }}
-          className="max-h-[17.5rem] w-full rounded-t-xl bg-black object-contain"
+          className="block max-h-[17.5rem] w-full rounded-t-xl bg-black object-contain"
         />
       ) : (
         <div className="flex h-36 w-full items-center justify-center text-xs text-white/60">
@@ -558,17 +569,17 @@ const VideoAttachmentItem = React.memo(function VideoAttachmentItem({
       )}
       <div
         className={cn(
-          'flex items-center justify-between px-3 py-1.5 text-xs',
+          'flex min-w-0 items-center justify-between gap-2 px-3 py-1.5 text-xs',
           isOwnMessage
             ? 'bg-[#CBE896] text-[#1D2D0C]'
             : 'bg-[#1D1B2B] text-white/90'
         )}
       >
-        <span className="truncate font-medium max-w-[75%]">{attachment.file_name}</span>
+        <span className="min-w-0 flex-1 truncate font-medium">{attachment.file_name}</span>
         <button
           type="button"
           onClick={onDownload}
-          className="flex items-center gap-1 font-mono text-[0.6875rem] opacity-80 hover:opacity-100"
+          className="flex shrink-0 items-center gap-1 font-mono text-[0.6875rem] opacity-80 hover:opacity-100"
         >
           <Download className="h-3 w-3" />
           <span>{formatFileSize(attachment.file_size)}</span>
@@ -787,7 +798,7 @@ const VoiceAudioPlayer = React.memo(function VoiceAudioPlayer({
   return (
     <div
       className={cn(
-        'flex w-full min-w-[15.5rem] max-w-[23.5rem] items-center gap-[0.65rem] rounded-[1rem] border px-[0.75rem] py-[0.625rem] transition-all shadow-2xs',
+        'flex w-[min(20.5rem,calc(100vw-5.75rem))] sm:w-[21.5rem] max-w-full min-w-0 items-center gap-2 sm:gap-[0.65rem] rounded-[1rem] border px-2.5 sm:px-[0.75rem] py-[0.625rem] transition-colors shadow-2xs',
         isOwnMessage
           ? 'border-[#B8DC7C] bg-gradient-to-r from-[#D5F0A1]/95 via-[#CCE895]/95 to-[#D5F0A1]/95 text-[#1D2D0C]'
           : 'border-[#E6E3F4] bg-gradient-to-r from-[#F9F8FE] via-[#F3F1FC] to-[#F9F8FE] text-[#1D1B2B] dark:border-[#322E4D] dark:from-[#211E34] dark:via-[#27243D] dark:to-[#211E34] dark:text-[#F4F3FA] reading:border-[#D9C8AD] reading:from-[#F6EFE2] reading:via-[#EFE5D4] reading:to-[#F6EFE2] reading:text-[#3A2B1C]'
@@ -966,7 +977,7 @@ const VoiceAudioPlayer = React.memo(function VoiceAudioPlayer({
                 key={idx}
                 style={{ height: `${Math.max(16, dynamicHeight)}%` }}
                 className={cn(
-                  'flex-1 max-w-[0.2rem] rounded-full transition-all duration-100',
+                  'flex-1 max-w-[0.2rem] rounded-full transition-[background-color,height] duration-100',
                   isOwnMessage
                     ? isPlayed
                       ? 'bg-[#1D2D0C]'

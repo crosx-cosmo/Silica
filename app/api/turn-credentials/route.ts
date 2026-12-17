@@ -136,13 +136,13 @@ export async function GET(req: NextRequest) {
       ttl: SHORT_LIVED_TTL_SECONDS,
       provider: 'stun-only',
     });
-  } catch (err) {
+  } catch {
     return NextResponse.json(
       {
         iceServers: DEFAULT_STUN_SERVERS,
         ttl: SHORT_LIVED_TTL_SECONDS,
         provider: 'stun-only',
-        warning: err instanceof Error ? err.message : 'TURN fetch fallback',
+        warning: 'Fallback STUN configuration active',
       },
       { status: 200 }
     );

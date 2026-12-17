@@ -146,6 +146,78 @@ export class FirestoreRulesEvaluator {
   canModerateReportOrBan(auth: MockAuthContext | null): boolean {
     return this.isAdmin(auth);
   }
+
+  canUpdateFriendship(
+    auth: MockAuthContext | null,
+    existing: { status: 'pending' | 'accepted' | 'blocked'; requesterId: string; receiverId: string; participants: string[] },
+    incoming: { status: 'pending' | 'accepted' | 'blocked'; requesterId: string; receiverId: string; participants: string[]; affectedKeys: string[] }
+  ): boolean {
+    if (!this.isVerifiedUser(auth)) return false;
+    if (!existing.participants.includes(auth.uid)) return false;
+    if (incoming.status === 'blocked') {
+      return incoming.requesterId === auth.uid && existing.participants.includes(incoming.receiverId) && incoming.requesterId !== incoming.receiverId;
+    }
+    if (existing.status === 'blocked' && existing.requesterId === auth.uid && incoming.status === 'accepted') {
+      return true;
+    }
+    if (
+      existing.status === 'pending' &&
+      existing.receiverId === auth.uid &&
+      incoming.requesterId === existing.requesterId &&
+      incoming.receiverId === existing.receiverId &&
+      incoming.status === 'accepted'
+    ) {
+      return true;
+    }
+    if (
+      existing.status === 'pending' &&
+      existing.requesterId === auth.uid &&
+      incoming.requesterId === existing.requesterId &&
+      incoming.receiverId === existing.receiverId &&
+      incoming.status === 'pending' &&
+      incoming.affectedKeys.every((k) => k === 'previousStatus' || k === 'updatedAt')
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  canUpdateHiddenBy(
+    auth: MockAuthContext | null,
+    existingHiddenBy: string[],
+    incomingHiddenBy: string[]
+  ): boolean {
+    if (!this.isVerifiedUser(auth)) return false;
+    if (!incomingHiddenBy.includes(auth.uid) || incomingHiddenBy.length > 20) return false;
+    const existingWithoutSelf = existingHiddenBy.filter((id) => id !== auth.uid);
+    const incomingWithoutSelf = incomingHiddenBy.filter((id) => id !== auth.uid);
+    return (
+      incomingWithoutSelf.length === existingWithoutSelf.length &&
+      existingWithoutSelf.every((id) => incomingWithoutSelf.includes(id))
+    );
+  }
+
+  canPurgeOldMedia(
+    auth: MockAuthContext | null,
+    createdAtMs: number,
+    nowMs: number
+  ): boolean {
+    if (!this.isVerifiedUser(auth)) return false;
+    return nowMs >= createdAtMs + 30 * 24 * 60 * 60 * 1000;
+  }
+
+  canHijackCall(
+    auth: MockAuthContext | null,
+    existing: { status: 'ringing' | 'accepted' | 'declined' | 'ended'; participants: string[] },
+    incomingCallerId: string
+  ): boolean {
+    if (!this.isVerifiedUser(auth)) return false;
+    if (existing.participants.includes(auth.uid)) return true;
+    return (
+      (existing.status === 'ended' || existing.status === 'declined') &&
+      incomingCallerId === auth.uid
+    );
+  }
 }
 
 export function runFirestoreRulesTestSuite(): void {
@@ -170,6 +242,15 @@ export function runFirestoreRulesTestSuite(): void {
   }
   if (!rulesSource.includes('request.auth.token.email_verified == true')) {
     throw new Error('isAdmin() and isVerifiedUser() must require request.auth.token.email_verified == true');
+  }
+  if (!rulesSource.includes("existing().createdAt + duration.value(30, 'd')")) {
+    throw new Error('isMediaPurgedForStorage must enforce 30-day minimum age');
+  }
+  if (!rulesSource.includes("existing().status in ['ended', 'declined']")) {
+    throw new Error('/calls update must block hijacking active ringing/accepted calls');
+  }
+  if (!rulesSource.includes("incoming().keys().hasAll([\n            'conversationId',\n            'epoch',\n            'participants',\n            'createdByUid',\n            'createdByDeviceId',\n            'wrappedKeys',\n            'updatedAt'\n          ])")) {
+    throw new Error('/keys subcollection must enforce complete E2EE key bundle schema');
   }
 
   const evaluator = new FirestoreRulesEvaluator();
@@ -263,6 +344,51 @@ export function runFirestoreRulesTestSuite(): void {
   }
   if (evaluator.canModerateReportOrBan(bobMember)) {
     throw new Error('FAIL: Regular user Bob was allowed to moderate reports/bans');
+  }
+
+  // Test 4: Requester cannot self-accept a pending friend request; only receiver can accept
+  const pendingFriendship = {
+    status: 'pending' as const,
+    requesterId: 'user_alice',
+    receiverId: 'user_bob',
+    participants: ['user_alice', 'user_bob'],
+  };
+  if (
+    evaluator.canUpdateFriendship(aliceMember, pendingFriendship, {
+      ...pendingFriendship,
+      status: 'accepted',
+      affectedKeys: ['status', 'updatedAt'],
+    })
+  ) {
+    throw new Error('FAIL: Requester was allowed to self-accept a pending friend request');
+  }
+  if (
+    !evaluator.canUpdateFriendship(bobMember, pendingFriendship, {
+      ...pendingFriendship,
+      status: 'accepted',
+      affectedKeys: ['status', 'updatedAt'],
+    })
+  ) {
+    throw new Error('FAIL: Receiver was denied accepting a pending friend request');
+  }
+
+  // Test 5: hiddenBy cannot be used to hide a message for another participant
+  if (evaluator.canUpdateHiddenBy(aliceMember, [], ['user_alice', 'user_bob'])) {
+    throw new Error('FAIL: Participant was allowed to insert another UID into hiddenBy');
+  }
+  if (!evaluator.canUpdateHiddenBy(aliceMember, ['user_bob'], ['user_bob', 'user_alice'])) {
+    throw new Error('FAIL: Participant was denied adding only own UID to hiddenBy');
+  }
+
+  // Test 6: 30-day storage purge cannot run prematurely on recent messages
+  const nowMs = Date.UTC(2026, 11, 16);
+  if (evaluator.canPurgeOldMedia(aliceMember, nowMs - 2 * 24 * 60 * 60 * 1000, nowMs)) {
+    throw new Error('FAIL: Premature media purge under 30 days was allowed');
+  }
+
+  // Test 7: Non-participant cannot hijack an active ringing/accepted call
+  if (evaluator.canHijackCall(malloryNonMember, { status: 'ringing', participants: ['user_alice', 'user_bob'] }, 'user_mallory')) {
+    throw new Error('FAIL: Outside caller was allowed to hijack active ringing call');
   }
 }
 

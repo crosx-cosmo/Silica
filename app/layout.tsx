@@ -298,7 +298,9 @@ export default function RootLayout({
         <link rel="apple-touch-icon" href={OFFICIAL_BIRD_LOGO} />
         <script
           type="application/ld+json"
-          dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLdSchema) }}
+          dangerouslySetInnerHTML={{
+            __html: JSON.stringify(jsonLdSchema).replace(/</g, '\\u003c'),
+          }}
         />
       </head>
       <body

@@ -456,6 +456,15 @@ const BLOCKED_EXECUTABLE_EXTENSIONS = new Set([
   'asp',
   'aspx',
   'cgi',
+  'svg',
+  'svgz',
+  'html',
+  'htm',
+  'xhtml',
+  'mhtml',
+  'js',
+  'mjs',
+  'cjs',
 ]);
 
 const EXTENSION_TO_MIME_MAP: Record<string, string> = {
@@ -465,7 +474,6 @@ const EXTENSION_TO_MIME_MAP: Record<string, string> = {
   webp: 'image/webp',
   gif: 'image/gif',
   bmp: 'image/bmp',
-  svg: 'image/svg+xml',
   avif: 'image/avif',
   heic: 'image/heic',
   heif: 'image/heif',
@@ -540,7 +548,6 @@ export const ALLOWED_SERVER_MIME_TYPES = new Set([
   'image/webp',
   'image/gif',
   'image/bmp',
-  'image/svg+xml',
   'image/avif',
   'image/heic',
   'image/heif',
@@ -630,13 +637,49 @@ export function validateServerUploadFile(
 
   const normalizedMime = inferServerMimeType(fileName, mimeType);
 
+  const BLOCKED_ACTIVE_WEB_MIMES = new Set([
+    'image/svg+xml',
+    'text/html',
+    'application/xhtml+xml',
+    'text/javascript',
+    'application/javascript',
+    'application/x-javascript',
+    'text/ecmascript',
+    'application/ecmascript',
+  ]);
+
+  if (BLOCKED_ACTIVE_WEB_MIMES.has(normalizedMime)) {
+    return {
+      valid: false,
+      error: 'Active web or SVG scriptable files are not permitted for security reasons.',
+    };
+  }
+
+  // Defense-in-depth: block disguised HTML/SVG payloads uploaded with an image MIME type
+  if (normalizedMime.startsWith('image/')) {
+    const headerAscii = Buffer.from(headerBytes)
+      .toString('utf8')
+      .trimStart()
+      .toLowerCase();
+    if (
+      headerAscii.startsWith('<svg') ||
+      headerAscii.startsWith('<?xml') ||
+      headerAscii.startsWith('<!doctype') ||
+      headerAscii.startsWith('<html') ||
+      headerAscii.startsWith('<script')
+    ) {
+      return {
+        valid: false,
+        error: 'SVG and active markup payloads are not permitted as image uploads.',
+      };
+    }
+  }
+
   const isAllowedCategory =
     ALLOWED_SERVER_MIME_TYPES.has(normalizedMime) ||
-    normalizedMime.startsWith('image/') ||
+    (normalizedMime.startsWith('image/') && normalizedMime !== 'image/svg+xml') ||
     normalizedMime.startsWith('video/') ||
-    normalizedMime.startsWith('audio/') ||
-    normalizedMime.startsWith('text/') ||
-    normalizedMime.startsWith('application/');
+    normalizedMime.startsWith('audio/');
 
   if (!isAllowedCategory) {
     return {

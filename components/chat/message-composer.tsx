@@ -438,7 +438,7 @@ export function MessageComposer({
   }
 
   return (
-    <div className="relative z-30 bg-white/70 dark:bg-slate-900/80 reading:bg-[#F4EEDD]/90 backdrop-blur-md px-3.5 py-2.5 border-t border-slate-200/80 dark:border-slate-800">
+    <div className="relative z-30 w-full max-w-full bg-white/75 dark:bg-slate-900/85 reading:bg-[#F4EEDD]/92 backdrop-blur-md px-2.5 sm:px-3.5 py-2 sm:py-2.5 border-t border-slate-200/80 dark:border-slate-800">
       {/* Accessible sr-only File Inputs linked via native <label htmlFor> triggers */}
       <input
         id={photoOnlyInputId}
@@ -507,13 +507,13 @@ export function MessageComposer({
               <CornerDownRight className="h-3 w-3" />
               <span>
                 Replying to{' '}
-                {replyingTo.sender_profile?.display_name || 'Encrypted User'}
+                {replyingTo.sender_profile?.display_name || 'Protected User'}
               </span>
             </div>
             <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300 truncate">
               {replyingTo.deleted_at
                 ? 'This message was deleted'
-                : replyingTo.content || '[Encrypted attachment]'}
+                : replyingTo.content || '[Protected attachment]'}
             </p>
           </div>
           <button
@@ -668,7 +668,7 @@ export function MessageComposer({
 
       {/* Searchable All-Emoji Picker Popover */}
       {showEmojiPicker && (
-        <div className="absolute bottom-[4.25rem] right-4 z-40">
+        <div className="absolute bottom-[4.25rem] right-2 sm:right-4 z-40 max-w-[calc(100vw-1rem)]">
           <FullEmojiCatalog
             theme="auto"
             onSelect={handleInsertEmoji}
@@ -678,8 +678,8 @@ export function MessageComposer({
       )}
 
       {/* Frosted Glass Message Composer Bar */}
-      <form onSubmit={handleSubmit} className="flex items-center gap-2.5">
-        <div className="relative flex flex-1 items-center gap-1.5 bg-white/80 dark:bg-slate-900/80 backdrop-blur-md border border-slate-200 dark:border-slate-800 shadow-lg rounded-full px-4 py-1.5 transition-colors focus-within:border-violet-500/60 dark:focus-within:border-violet-400/60">
+      <form onSubmit={handleSubmit} className="flex w-full min-w-0 items-center gap-2 sm:gap-2.5">
+        <div className="relative flex flex-1 min-w-0 items-center gap-1 sm:gap-1.5 bg-white/85 dark:bg-slate-900/85 backdrop-blur-md border border-slate-200 dark:border-slate-800 shadow-lg rounded-full px-2.5 sm:px-4 py-1.5 transition-colors focus-within:border-violet-500/60 dark:focus-within:border-violet-400/60">
           {/* Attachment Menu Popup */}
           <div className="relative" ref={menuRef}>
             <button

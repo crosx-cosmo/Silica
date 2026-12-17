@@ -51,7 +51,7 @@ export function TurnstileWidget({ onVerify, actionKey }: TurnstileWidgetProps) {
         window.turnstile.remove(widgetIdRef.current);
         widgetIdRef.current = null;
       }
-      containerRef.current.innerHTML = '';
+      containerRef.current.replaceChildren();
       const id = window.turnstile.render(containerRef.current, {
         sitekey: siteKey,
         theme: 'auto',

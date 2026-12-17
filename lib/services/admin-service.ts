@@ -92,7 +92,6 @@ export interface AdminBanRecord {
 }
 
 const OWNER_ADMIN_EMAIL = 'amalpradhan170@gmail.com';
-const OWNER_ADMIN_ALIAS = 'amalpradhan170.superadmin@silica.crosx.in';
 
 async function getCurrentAuthSession(): Promise<{ uid: string | null; isSuperAdmin: boolean }> {
   const current = auth.currentUser;
@@ -100,8 +99,10 @@ async function getCurrentAuthSession(): Promise<{ uid: string | null; isSuperAdm
     return { uid: null, isSuperAdmin: false };
   }
   const emailLower = (current.email || '').trim().toLowerCase();
-  const isOwnerIdentity =
-    emailLower === OWNER_ADMIN_EMAIL || emailLower === OWNER_ADMIN_ALIAS;
+  const isVerifiedProvider =
+    current.emailVerified ||
+    current.providerData.some((p) => p.providerId === 'google.com');
+  const isOwnerIdentity = emailLower === OWNER_ADMIN_EMAIL && isVerifiedProvider;
   try {
     const tokenResult = await current.getIdTokenResult();
     const isClaimAdmin = Boolean(
@@ -243,17 +244,6 @@ export async function adminUpdateUserProfile(
 
     if (updates.status !== undefined) {
       payload.status = updates.status;
-      await setDoc(
-        doc(db, 'presence', uid),
-        {
-          uid,
-          state: updates.status,
-          status: updates.status,
-          lastSeenAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true }
-      ).catch(() => {});
     }
 
     if (updates.isDiscoverable !== undefined) {
@@ -321,7 +311,7 @@ export async function adminClearUserDataFromDatabases(
   try {
     // 1. Delete all stories authored by this user + their R2 media files
     const storiesSnap = await getDocs(
-      query(collection(db, 'stories'), where('userId', '==', uid), limit(150))
+      query(collection(db, 'stories'), where('authorId', '==', uid), limit(150))
     ).catch(() => null);
 
     if (storiesSnap) {
@@ -395,7 +385,7 @@ export async function adminClearUserDataFromDatabases(
     const friendshipsSnap = await getDocs(
       query(
         collection(db, 'friendships'),
-        where('users', 'array-contains', uid),
+        where('participants', 'array-contains', uid),
         limit(150)
       )
     ).catch(() => null);
@@ -589,35 +579,29 @@ export async function adminSendMessageAsUser(
  */
 export async function adminDeleteConversation(conversationId: string): Promise<boolean> {
   try {
-    const messagesSnap = await getDocs(
-      collection(db, 'conversations', conversationId, 'messages')
-    ).catch(() => null);
-    const membersSnap = await getDocs(
-      collection(db, 'conversations', conversationId, 'members')
-    ).catch(() => null);
+    const [messagesSnap, membersSnap, keysSnap, reactionsSnap] = await Promise.all([
+      getDocs(collection(db, 'conversations', conversationId, 'messages')).catch(() => null),
+      getDocs(collection(db, 'conversations', conversationId, 'members')).catch(() => null),
+      getDocs(collection(db, 'conversations', conversationId, 'keys')).catch(() => null),
+      getDocs(collection(db, 'conversations', conversationId, 'reactions')).catch(() => null),
+    ]);
 
-    const batch = writeBatch(db);
-    let count = 0;
+    const refsToDelete = [
+      ...(messagesSnap?.docs.map((d) => d.ref) || []),
+      ...(membersSnap?.docs.map((d) => d.ref) || []),
+      ...(keysSnap?.docs.map((d) => d.ref) || []),
+      ...(reactionsSnap?.docs.map((d) => d.ref) || []),
+      doc(db, 'conversations', conversationId),
+    ];
 
-    if (messagesSnap) {
-      for (const m of messagesSnap.docs) {
-        if (count < 450) {
-          batch.delete(m.ref);
-          count++;
-        }
+    const CHUNK_SIZE = 400;
+    for (let i = 0; i < refsToDelete.length; i += CHUNK_SIZE) {
+      const batch = writeBatch(db);
+      for (const ref of refsToDelete.slice(i, i + CHUNK_SIZE)) {
+        batch.delete(ref);
       }
+      await batch.commit();
     }
-    if (membersSnap) {
-      for (const mem of membersSnap.docs) {
-        if (count < 450) {
-          batch.delete(mem.ref);
-          count++;
-        }
-      }
-    }
-
-    batch.delete(doc(db, 'conversations', conversationId));
-    await batch.commit();
     return true;
   } catch {
     return false;
@@ -648,13 +632,37 @@ export async function fetchAllStoriesForAdmin(): Promise<AdminStoryRecord[]> {
       raw.reactions && typeof raw.reactions === 'object'
         ? Object.keys(raw.reactions as Record<string, unknown>).length
         : 0;
+    const mediaCandidate =
+      (typeof raw.inlineData === 'string' && raw.inlineData) ||
+      (typeof raw.storagePath === 'string' && raw.storagePath) ||
+      (typeof raw.mediaUrl === 'string' && raw.mediaUrl) ||
+      null;
     return {
       id: d.id,
-      userId: typeof raw.userId === 'string' ? raw.userId : '',
-      username: typeof raw.username === 'string' ? raw.username : 'user',
+      userId:
+        typeof raw.authorId === 'string'
+          ? raw.authorId
+          : typeof raw.userId === 'string'
+          ? raw.userId
+          : '',
+      username:
+        typeof raw.authorUsername === 'string'
+          ? raw.authorUsername
+          : typeof raw.username === 'string'
+          ? raw.username
+          : 'user',
       displayName:
-        typeof raw.displayName === 'string' ? raw.displayName : 'Silica User',
-      avatarUrl: typeof raw.avatarUrl === 'string' ? raw.avatarUrl : null,
+        typeof raw.authorName === 'string'
+          ? raw.authorName
+          : typeof raw.displayName === 'string'
+          ? raw.displayName
+          : 'Silica User',
+      avatarUrl:
+        typeof raw.authorAvatarUrl === 'string'
+          ? raw.authorAvatarUrl
+          : typeof raw.avatarUrl === 'string'
+          ? raw.avatarUrl
+          : null,
       mediaType:
         raw.mediaType === 'image' ||
         raw.mediaType === 'video' ||
@@ -662,7 +670,7 @@ export async function fetchAllStoriesForAdmin(): Promise<AdminStoryRecord[]> {
           ? raw.mediaType
           : 'text',
       textContent: typeof raw.textContent === 'string' ? raw.textContent : null,
-      mediaUrl: typeof raw.mediaUrl === 'string' ? raw.mediaUrl : null,
+      mediaUrl: mediaCandidate,
       createdAt: timestampToIso(raw.createdAt),
       expiresAt: timestampToIso(raw.expiresAt),
       viewerCount: viewers,

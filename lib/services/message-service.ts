@@ -45,6 +45,21 @@ import {
   isE2eeV2Payload,
 } from '@/lib/crypto/e2ee-service';
 import { parseEphemeralStoryReactionContent } from '@/lib/services/story-service';
+import { sanitizeSafeMediaUrl } from '@/lib/utils';
+
+const SAFE_INLINE_MEDIA_DATA_RE =
+  /^data:(?:image\/(?:png|jpeg|jpg|webp|gif|avif|bmp)|audio\/(?:webm|mp4|ogg|mpeg|wav|aac|flac)|video\/(?:mp4|webm|ogg|quicktime));(?:codecs=[^;]+;)?base64,[a-zA-Z0-9+/=\s]+$/i;
+
+function sanitizeInlineDataUri(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const safeImage = sanitizeSafeMediaUrl(trimmed);
+  if (safeImage && safeImage.startsWith('data:image/')) {
+    return safeImage;
+  }
+  return SAFE_INLINE_MEDIA_DATA_RE.test(trimmed) ? trimmed : null;
+}
 
 export { firestoreTimestampToIso };
 export const MAX_MESSAGE_LENGTH = 2800;
@@ -126,10 +141,7 @@ export function mapFirestoreMessageDoc(
     : [];
 
   const mappedAttachments: MessageAttachment[] = rawAttachments.map((att, idx) => {
-    const inlineData =
-      typeof att.inlineData === 'string' && att.inlineData.startsWith('data:')
-        ? att.inlineData
-        : null;
+    const inlineData = sanitizeInlineDataUri(att.inlineData);
     const storagePath = String(att.storagePath || '');
     const encryptedFileKey =
       typeof att.encryptedFileKey === 'string' && att.encryptedFileKey
@@ -362,14 +374,14 @@ export async function sendMessage(
       baseAtt.isEncrypted = true;
     }
 
+    const safeInline = sanitizeInlineDataUri(att.inlineData);
     if (
-      att.inlineData &&
-      att.inlineData.startsWith('data:') &&
-      att.inlineData.length <= 850000 &&
-      cumulativeInlineChars + att.inlineData.length <= MAX_DOC_INLINE_CHARS
+      safeInline &&
+      safeInline.length <= 850000 &&
+      cumulativeInlineChars + safeInline.length <= MAX_DOC_INLINE_CHARS
     ) {
-      baseAtt.inlineData = att.inlineData;
-      cumulativeInlineChars += att.inlineData.length;
+      baseAtt.inlineData = safeInline;
+      cumulativeInlineChars += safeInline.length;
     }
 
     return baseAtt;
@@ -447,32 +459,50 @@ export async function sendMessage(
     try {
       await setDoc(newMsgRef, docPayload);
     } catch (firstWriteErr: unknown) {
-      // If the parent DM conversation doc wasn't created yet or had a different participant array ordering,
-      // sync/bootstrap the parent conversation doc and retry the message write once.
+      // Recover cleanly from participant mismatch, uncreated DM doc, or stale deleted replyToMessageId
       const convRef = doc(db, 'conversations', conversationId);
       const convSnap = await getDoc(convRef).catch(() => null);
       if (convSnap && convSnap.exists()) {
         const convData = convSnap.data() as Record<string, unknown>;
         if (Array.isArray(convData.participants) && convData.participants.length > 0) {
-          docPayload.participants = convData.participants.map(String);
+          docPayload.participants = Array.from(
+            new Set(convData.participants.map(String).filter(Boolean))
+          );
         }
-        await setDoc(newMsgRef, docPayload);
-      } else if (conversationId.startsWith('dm_') && participants.length === 2) {
-        const sortedPair = [...participants].sort();
-        await setDoc(convRef, {
-          type: 'direct',
-          participantA: sortedPair[0],
-          participantB: sortedPair[1],
-          participants: sortedPair,
-          createdBy: senderId,
-          lastMessageText: '',
-          lastMessageSenderId: senderId,
-          lastMessageAt: serverTimestamp(),
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        docPayload.participants = sortedPair;
-        await setDoc(newMsgRef, docPayload);
+        try {
+          await setDoc(newMsgRef, docPayload);
+        } catch (secondErr: unknown) {
+          if (docPayload.replyToMessageId) {
+            docPayload.replyToMessageId = '';
+            docPayload.replySenderName = '';
+            docPayload.replyExcerpt = '';
+            await setDoc(newMsgRef, docPayload);
+          } else {
+            throw secondErr;
+          }
+        }
+      } else if (conversationId.startsWith('dm_') && participants.length >= 2) {
+        const sortedPair = Array.from(new Set(participants.map(String).filter(Boolean)))
+          .sort()
+          .slice(0, 2);
+        if (sortedPair.length === 2) {
+          await setDoc(convRef, {
+            type: 'direct',
+            participantA: sortedPair[0],
+            participantB: sortedPair[1],
+            participants: sortedPair,
+            createdBy: senderId,
+            lastMessageText: '',
+            lastMessageSenderId: senderId,
+            lastMessageAt: serverTimestamp(),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          docPayload.participants = sortedPair;
+          await setDoc(newMsgRef, docPayload);
+        } else {
+          throw firstWriteErr;
+        }
       } else {
         throw firstWriteErr;
       }

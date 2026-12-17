@@ -13,6 +13,7 @@ import {
   getDoc,
 } from 'firebase/firestore';
 import { auth, db } from '@/lib/firebase/client';
+import { sanitizeSafeMediaUrl } from '@/lib/utils';
 
 let cachedRelayToken = '';
 let cachedRelayTokenExp = 0;
@@ -416,6 +417,30 @@ export function getSharedCallAudioContext(): AudioContext | null {
   return unlockCallAudioOutput();
 }
 
+export function releaseCallAudioOutput(): void {
+  if (keepAliveOscillator) {
+    try {
+      keepAliveOscillator.stop();
+      keepAliveOscillator.disconnect();
+    } catch {
+      // Ignore already-stopped oscillator
+    }
+    keepAliveOscillator = null;
+  }
+  if (sharedVoiceMasterInputNode) {
+    try {
+      sharedVoiceMasterInputNode.disconnect();
+    } catch {
+      // Ignore
+    }
+    sharedVoiceMasterInputNode = null;
+  }
+  if (sharedCallAudioCtx && sharedCallAudioCtx.state !== 'closed') {
+    sharedCallAudioCtx.close().catch(() => {});
+  }
+  sharedCallAudioCtx = null;
+}
+
 function parseTimestampMs(val: unknown): number {
   if (!val) return Date.now();
   if (typeof val === 'number') return val;
@@ -508,7 +533,7 @@ export async function preRingOutgoingCallSession(params: {
   const callId = buildCallDocId(params.conversationId);
   const callRef = doc(db, 'calls', callId);
 
-  const rawAvatar = (params.callerAvatar || '').trim();
+  const rawAvatar = sanitizeSafeMediaUrl(params.callerAvatar) || '';
   const safeAvatar =
     rawAvatar.startsWith('data:') && rawAvatar.length > 1800
       ? ''
@@ -587,7 +612,7 @@ export async function initiateOutgoingCallSession(params: {
     return { callId };
   } catch {
     // Fallback if preRing document hadn't been created yet
-    const rawAvatar = (params.callerAvatar || '').trim();
+    const rawAvatar = sanitizeSafeMediaUrl(params.callerAvatar) || '';
     const safeAvatar =
       rawAvatar.startsWith('data:') && rawAvatar.length > 1800
         ? ''
@@ -905,10 +930,9 @@ export function subscribeToRemoteRelayMedia(params: {
 
   let latestVideoSeq = 0;
   let latestAudioSeq = 0;
-  let lastFirestorePushAtMs = 0;
   let active = true;
 
-  const deliverVideo = (frame: unknown, seq: unknown, fromFirestore = false) => {
+  const deliverVideo = (frame: unknown, seq: unknown, _fromFirestore = false) => {
     if (
       !active ||
       typeof frame !== 'string' ||
@@ -919,13 +943,10 @@ export function subscribeToRemoteRelayMedia(params: {
       return;
     }
     latestVideoSeq = seq;
-    if (fromFirestore) {
-      lastFirestorePushAtMs = Date.now();
-    }
     params.onVideoFrame(frame, seq);
   };
 
-  const deliverAudio = (chunk: unknown, seq: unknown, fromFirestore = false) => {
+  const deliverAudio = (chunk: unknown, seq: unknown, _fromFirestore = false) => {
     if (
       !active ||
       typeof chunk !== 'string' ||
@@ -936,9 +957,6 @@ export function subscribeToRemoteRelayMedia(params: {
       return;
     }
     latestAudioSeq = seq;
-    if (fromFirestore) {
-      lastFirestorePushAtMs = Date.now();
-    }
     params.onAudioChunk(chunk, seq);
   };
 
