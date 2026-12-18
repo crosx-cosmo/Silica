@@ -1,6 +1,7 @@
 'use client';
 
 import * as React from 'react';
+import dynamic from 'next/dynamic';
 import { MAX_MESSAGE_LENGTH } from '@/lib/services/message-service';
 import type { ExtendedMessage, NewAttachmentPayload, StagedMediaFile } from '@/types/chat.types';
 import {
@@ -25,10 +26,17 @@ import {
   formatFileSize,
   isAudioRecordingSupported,
 } from '@/lib/services/attachment-service';
-import { VoiceRecorder } from '@/components/chat/media/voice-recorder';
-import { FullEmojiCatalog } from '@/components/chat/emoji-reaction-picker';
 import { playMessageSentSfx } from '@/lib/services/sound-fx';
 import { toast } from 'sonner';
+
+const VoiceRecorder = dynamic(
+  () => import('@/components/chat/media/voice-recorder').then((m) => m.VoiceRecorder),
+  { ssr: false }
+);
+const FullEmojiCatalog = dynamic(
+  () => import('@/components/chat/emoji-reaction-picker').then((m) => m.FullEmojiCatalog),
+  { ssr: false }
+);
 
 export interface MessageComposerHandle {
   stageFiles: (files: File[]) => void;

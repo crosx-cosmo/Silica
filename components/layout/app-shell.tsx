@@ -6,19 +6,58 @@ import { SidebarNav } from './sidebar-nav';
 import { Header } from './header';
 import { ConversationList } from '@/components/chat/conversation-list';
 import { EmptyChatState } from '@/components/chat/empty-chat-state';
-import { ActiveConversationView } from '@/components/chat/active-conversation-view';
-import { ConversationDetailsPanel } from '@/components/chat/conversation-details-panel';
-import { ContactsView } from '@/components/chat/contacts-view';
-import { UserSearchDialog } from '@/components/chat/user-search-dialog';
-import { CreateGroupDialog } from '@/components/chat/create-group-dialog';
-import { StoriesTray } from '@/components/stories/stories-tray';
-import { AuthContainer } from '@/components/auth/auth-container';
-import { SilicaLandingPage } from '@/components/landing/silica-landing-page';
-import { BiometricVaultGate } from '@/components/auth/biometric-vault-gate';
-import { ProfileSetupDialog } from '@/components/auth/profile-setup-dialog';
-import { ContactProfileModal } from '@/components/profile/contact-profile-modal';
-import { AboutCreditsCard } from '@/components/profile/about-credits-card';
 import { SilicaLogo } from '@/components/ui/silica-logo';
+
+const SilicaLandingPage = dynamic(
+  () => import('@/components/landing/silica-landing-page').then((m) => m.SilicaLandingPage)
+);
+const StoriesTray = dynamic(
+  () => import('@/components/stories/stories-tray').then((m) => m.StoriesTray),
+  { ssr: false }
+);
+const AuthContainer = dynamic(
+  () => import('@/components/auth/auth-container').then((m) => m.AuthContainer),
+  { ssr: false }
+);
+const ActiveConversationView = dynamic(
+  () => import('@/components/chat/active-conversation-view').then((m) => m.ActiveConversationView),
+  { ssr: false }
+);
+const ConversationDetailsPanel = dynamic(
+  () =>
+    import('@/components/chat/conversation-details-panel').then(
+      (m) => m.ConversationDetailsPanel
+    ),
+  { ssr: false }
+);
+const ContactsView = dynamic(
+  () => import('@/components/chat/contacts-view').then((m) => m.ContactsView),
+  { ssr: false }
+);
+const UserSearchDialog = dynamic(
+  () => import('@/components/chat/user-search-dialog').then((m) => m.UserSearchDialog),
+  { ssr: false }
+);
+const CreateGroupDialog = dynamic(
+  () => import('@/components/chat/create-group-dialog').then((m) => m.CreateGroupDialog),
+  { ssr: false }
+);
+const BiometricVaultGate = dynamic(
+  () => import('@/components/auth/biometric-vault-gate').then((m) => m.BiometricVaultGate),
+  { ssr: false }
+);
+const ProfileSetupDialog = dynamic(
+  () => import('@/components/auth/profile-setup-dialog').then((m) => m.ProfileSetupDialog),
+  { ssr: false }
+);
+const ContactProfileModal = dynamic(
+  () => import('@/components/profile/contact-profile-modal').then((m) => m.ContactProfileModal),
+  { ssr: false }
+);
+const AboutCreditsCard = dynamic(
+  () => import('@/components/profile/about-credits-card').then((m) => m.AboutCreditsCard),
+  { ssr: false }
+);
 
 const AddStoryDialog = dynamic(
   () => import('@/components/stories/add-story-dialog').then((m) => m.AddStoryDialog),
@@ -92,7 +131,11 @@ import {
   updateCallSessionStatus,
   type CallSessionDoc,
 } from '@/lib/services/call-service';
-import { IncomingCallBanner } from '@/components/chat/call/incoming-call-banner';
+const IncomingCallBanner = dynamic(
+  () =>
+    import('@/components/chat/call/incoming-call-banner').then((m) => m.IncomingCallBanner),
+  { ssr: false }
+);
 import { getSortedParticipants } from '@/lib/firebase/client';
 import {
   NOTIFICATION_SOUNDS,
@@ -2195,7 +2238,7 @@ export function AppShell() {
                     <span className="flex items-center gap-2.5 font-medium text-[#1D1B2B] dark:text-white">
                       <Radio
                         className={`h-4 w-4 ${
-                          ownStatus === 'online' ? 'text-[#A855F7]' : 'text-[#8D89A3]'
+                          ownStatus === 'online' ? 'text-emerald-500' : 'text-[#8D89A3]'
                         }`}
                       />
                       <span>Presence Status</span>
@@ -2204,14 +2247,14 @@ export function AppShell() {
                       <span
                         className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[0.625rem] font-semibold ${
                           ownStatus === 'online'
-                            ? 'bg-[#FAF5FF] text-[#7E22CE] dark:bg-[#2A1B3D] dark:text-[#E9D5FF]'
+                            ? 'bg-emerald-500/12 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
                             : 'bg-[#EFEFF5] text-[#6B6780] dark:bg-[#262438] dark:text-[#A4A0BC]'
                         }`}
                       >
                         <span
                           className={`h-1.5 w-1.5 rounded-full ${
                             ownStatus === 'online'
-                              ? 'bg-[#A855F7] shadow-[0_0_8px_2px_rgba(168,85,247,0.85)]'
+                              ? 'bg-emerald-500 shadow-[0_0_8px_2px_rgba(16,185,129,0.65)]'
                               : 'bg-[#9E9AB5]'
                           }`}
                         />

@@ -1,6 +1,7 @@
 'use client';
 
 import * as React from 'react';
+import dynamic from 'next/dynamic';
 import {
   PhoneOff,
   Mic,
@@ -28,7 +29,14 @@ import {
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Avatar } from '@/components/ui/avatar';
-import { WebRtcDiagnosticsOverlay } from '@/components/chat/call/webrtc-diagnostics-overlay';
+
+const WebRtcDiagnosticsOverlay = dynamic(
+  () =>
+    import('@/components/chat/call/webrtc-diagnostics-overlay').then(
+      (m) => m.WebRtcDiagnosticsOverlay
+    ),
+  { ssr: false }
+);
 import { generateConversationSafetyFingerprint } from '@/lib/crypto/e2ee-service';
 import {
   VIDEO_FACE_FILTERS,

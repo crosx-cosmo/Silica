@@ -33,7 +33,7 @@ const STORY_ACTS: StoryAct[] = [
     id: 0,
     chapter: '01',
     label: 'The Crossing',
-    imageSrc: '/assets/404/scene-1-meet.jpg',
+    imageSrc: '/assets/404/scene-1-meet.webp',
     imageAlt:
       'Cute anime boy carrying a red rose walking toward a beautiful anime girl along a golden-hour cherry blossom promenade',
     subtitle:
@@ -47,7 +47,7 @@ const STORY_ACTS: StoryAct[] = [
     id: 1,
     chapter: '02',
     label: 'The Proposal',
-    imageSrc: '/assets/404/scene-2-propose.jpg',
+    imageSrc: '/assets/404/scene-2-propose.webp',
     imageAlt:
       'Cute anime boy kneeling down on one knee offering a bright red rose like a movie hero to a shocked anime girl',
     subtitle:
@@ -61,7 +61,7 @@ const STORY_ACTS: StoryAct[] = [
     id: 2,
     chapter: '03',
     label: 'The Shoe Slap',
-    imageSrc: '/assets/404/scene-3-slap.jpg',
+    imageSrc: '/assets/404/scene-3-slap.webp',
     imageAlt:
       'Blushing anime girl pulling off her red shoe and swinging it dramatically across the kneeling boy cheek as petals fly',
     subtitle:
@@ -75,7 +75,7 @@ const STORY_ACTS: StoryAct[] = [
     id: 3,
     chapter: '04',
     label: 'Knocked Out',
-    imageSrc: '/assets/404/scene-4-fainted.jpg',
+    imageSrc: '/assets/404/scene-4-fainted.webp',
     imageAlt:
       'Cute anime boy lying knocked out and dizzy with spiral eyes holding his red rose while the beautiful anime girl walks into the sunset',
     subtitle:

@@ -11,7 +11,6 @@ import {
   type SeenByUserEntry,
 } from '@/components/chat/message-bubble';
 import { MessageComposer, type MessageComposerHandle } from '@/components/chat/message-composer';
-import { ConversationDetailsPanel } from '@/components/chat/conversation-details-panel';
 import { Avatar } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
 import { ThemeToggle } from '@/components/ui/theme-toggle';
@@ -28,9 +27,19 @@ import {
   useConversationChatTheme,
 } from '@/lib/services/chat-theme-service';
 import type { OnlineCallMode } from '@/components/chat/call/online-call-modal';
-import { ContactProfileModal } from '@/components/profile/contact-profile-modal';
 import { AdminBadge, isAdminUserProfile } from '@/components/ui/admin-badge';
 
+const ConversationDetailsPanel = dynamic(
+  () =>
+    import('@/components/chat/conversation-details-panel').then(
+      (m) => m.ConversationDetailsPanel
+    ),
+  { ssr: false }
+);
+const ContactProfileModal = dynamic(
+  () => import('@/components/profile/contact-profile-modal').then((m) => m.ContactProfileModal),
+  { ssr: false }
+);
 const ChatThemePickerModal = dynamic(
   () => import('@/components/chat/chat-theme-picker-modal').then((m) => m.ChatThemePickerModal),
   { ssr: false }

@@ -35,7 +35,10 @@ import {
 } from '@/lib/services/user-service';
 import {
   decryptTextForConversation,
+  ensureConversationKeysSynced,
+  isE2eePayload,
   rotateConversationKey,
+  unwrapConversationKeyBundleDoc,
 } from '@/lib/crypto/e2ee-service';
 import { addLocallyHiddenMessageId } from '@/lib/services/message-service';
 import { sanitizeSafeMediaUrl } from '@/lib/utils';
@@ -302,7 +305,7 @@ export async function createOrGetDirectConversation(
           )
         )
       );
-      void rotateConversationKey(conversationId, participantsPair);
+      await ensureConversationKeysSynced(conversationId, participantsPair);
     } else {
       // Conversation already exists: ONLY update currentUserId's member doc so we NEVER overwrite the recipient's lastReadAt!
       await setDoc(
@@ -317,6 +320,7 @@ export async function createOrGetDirectConversation(
         },
         { merge: true }
       ).catch(() => {});
+      await ensureConversationKeysSynced(conversationId, participantsPair);
     }
 
     return { conversationId };
@@ -424,6 +428,8 @@ export async function createGroupConversation(params: {
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
+
+    await rotateConversationKey(conversationId, participants);
 
     return { conversationId };
   } catch (err: unknown) {
@@ -763,6 +769,8 @@ export async function joinGroupViaInviteLink(params: {
       systemNotice: `🔗 ${joinerName} joined using this group's invite link`,
     });
 
+    await ensureConversationKeysSynced(cleanId, nextParticipants);
+
     return { success: true, conversationId: cleanId };
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : 'Failed to join group via invite link.';
@@ -939,6 +947,8 @@ export async function addGroupMembers(
       });
     }
 
+    await rotateConversationKey(conversationId, nextParticipants);
+
     return { success: true };
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : 'Failed to add members to group.';
@@ -1007,6 +1017,8 @@ export async function removeGroupMember(
         systemNotice: `➖ ${actor} removed ${removedName}`,
       });
     }
+
+    await rotateConversationKey(conversationId, nextParticipants);
 
     return { success: true };
   } catch (err: unknown) {
@@ -1427,6 +1439,8 @@ export function subscribeUserConversations(
 
   let latestRawDocs: Array<{ id: string; data: Record<string, unknown> }> = [];
   const memberUnsubsByConv = new Map<string, Unsubscribe>();
+  const keyUnsubsByConv = new Map<string, Unsubscribe>();
+  const syncedConvOnSession = new Set<string>();
   let isActive = true;
   let rebuildTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -1453,7 +1467,7 @@ export function subscribeUserConversations(
       latestRawDocs = rawDocs;
 
       // Maintain real-time listeners on /members for conversations where currentUserId sent the last message
-      // so the Chat List read receipt updates the instant an offline recipient comes online and views the chat
+      // and on /keys/latest for encrypted conversations so chat previews unlock in real time
       const activeIds = new Set(rawDocs.map((d) => d.id));
       for (const [convId, unsub] of memberUnsubsByConv.entries()) {
         if (!activeIds.has(convId)) {
@@ -1461,9 +1475,20 @@ export function subscribeUserConversations(
           memberUnsubsByConv.delete(convId);
         }
       }
+      for (const [convId, unsub] of keyUnsubsByConv.entries()) {
+        if (!activeIds.has(convId)) {
+          unsub();
+          keyUnsubsByConv.delete(convId);
+        }
+      }
 
       rawDocs.slice(0, 25).forEach(({ id, data }) => {
         const lastSenderId = String(data.lastMessageSenderId || '');
+        const lastText = String(data.lastMessageText || '');
+        const participants = Array.isArray(data.participants)
+          ? (data.participants as unknown[]).map(String).filter(Boolean)
+          : [];
+
         if (lastSenderId === currentUserId && !memberUnsubsByConv.has(id)) {
           const membersQ = query(
             collection(db, 'conversations', id, 'members'),
@@ -1482,6 +1507,35 @@ export function subscribeUserConversations(
             () => {}
           );
           memberUnsubsByConv.set(id, unsubMem);
+        }
+
+        if (isE2eePayload(lastText) && !keyUnsubsByConv.has(id) && keyUnsubsByConv.size < 15) {
+          const latestKeyRef = doc(db, 'conversations', id, 'keys', 'latest');
+          const unsubKey = onSnapshot(
+            latestKeyRef,
+            (keySnap) => {
+              if (!isActive || !keySnap.exists()) return;
+              void unwrapConversationKeyBundleDoc(
+                id,
+                keySnap.data() as Record<string, unknown>
+              ).then((didUpdate) => {
+                if (didUpdate && isActive) {
+                  scheduleRebuild();
+                }
+              });
+            },
+            () => {}
+          );
+          keyUnsubsByConv.set(id, unsubKey);
+        }
+
+        if (
+          isE2eePayload(lastText) &&
+          !syncedConvOnSession.has(id) &&
+          syncedConvOnSession.size < 12
+        ) {
+          syncedConvOnSession.add(id);
+          void ensureConversationKeysSynced(id, participants.length > 0 ? participants : undefined);
         }
       });
 
@@ -1502,8 +1556,12 @@ export function subscribeUserConversations(
   const handleLocalDeleted = () => {
     scheduleRebuild();
   };
+  const handleKeysUpdated = () => {
+    scheduleRebuild();
+  };
   if (typeof window !== 'undefined') {
     window.addEventListener('silica:conversation-deleted', handleLocalDeleted);
+    window.addEventListener('silica:e2ee-keys-updated', handleKeysUpdated);
   }
 
   return () => {
@@ -1511,12 +1569,17 @@ export function subscribeUserConversations(
     if (rebuildTimer) clearTimeout(rebuildTimer);
     if (typeof window !== 'undefined') {
       window.removeEventListener('silica:conversation-deleted', handleLocalDeleted);
+      window.removeEventListener('silica:e2ee-keys-updated', handleKeysUpdated);
     }
     unsubConversations();
     for (const unsub of memberUnsubsByConv.values()) {
       unsub();
     }
     memberUnsubsByConv.clear();
+    for (const unsub of keyUnsubsByConv.values()) {
+      unsub();
+    }
+    keyUnsubsByConv.clear();
   };
 }
 

@@ -97,6 +97,7 @@ interface StoredConversationKeyRecord {
 interface WrappedDeviceKeyEntry {
   targetUid: string;
   targetDeviceId: string;
+  targetThumbprint?: string;
   senderUid: string;
   senderDeviceId: string;
   senderPublicKeyJwk: JsonWebKey;
@@ -108,6 +109,7 @@ interface WrappedDeviceKeyEntry {
 interface FirestoreKeyBundleDoc {
   conversationId: string;
   epoch: number;
+  participants?: string[];
   createdByUid: string;
   createdByDeviceId: string;
   wrappedKeys: Record<string, WrappedDeviceKeyEntry>;
@@ -117,10 +119,39 @@ interface FirestoreKeyBundleDoc {
 const conversationKeyMemCache = new Map<string, { epoch: number; key: CryptoKey; rawBytes: Uint8Array }>();
 const conversationEpochKeyMemCache = new Map<string, CryptoKey>();
 const conversationKeyInflight = new Map<string, Promise<{ epoch: number; key: CryptoKey; rawBytes: Uint8Array } | null>>();
+const decryptKeyInflight = new Map<string, Promise<{ epoch: number; key: CryptoKey; rawBytes: Uint8Array } | null>>();
+const rotateKeyInflight = new Map<string, Promise<{ epoch: number; key: CryptoKey; rawBytes: Uint8Array } | null>>();
+const syncKeysInflight = new Map<string, Promise<void>>();
+const publishDeviceInflight = new Map<string, Promise<PublishedDevicePublicKey | null>>();
 const legacyV1KeyCache = new Map<string, Promise<CryptoKey>>();
 const decryptedPlaintextCache = new Map<string, DecryptedPayloadResult>();
+const unpublishedConversationEpochs = new Set<string>();
+const syncedWrapSignatures = new Map<string, { sig: string; syncedAt: number }>();
+const conversationLastSyncAt = new Map<string, number>();
 const MAX_PLAINTEXT_CACHE_SIZE = 2500;
-let publishedDeviceSessionUid: string | null = null;
+const WRAP_SYNC_TTL_MS = 25_000;
+let publishedDeviceSignature: string | null = null;
+let ephemeralDeviceIdFallback: string | null = null;
+
+function notifyConversationKeysUpdated(conversationId: string): void {
+  if (typeof window === 'undefined' || !conversationId) return;
+  window.dispatchEvent(
+    new CustomEvent('silica:e2ee-keys-updated', {
+      detail: { conversationId },
+    })
+  );
+}
+
+export function invalidateConversationWrapSyncCache(conversationId: string): void {
+  if (!conversationId) return;
+  conversationLastSyncAt.delete(conversationId);
+  const prefix = `${conversationId}::`;
+  for (const key of syncedWrapSignatures.keys()) {
+    if (key.startsWith(prefix)) {
+      syncedWrapSignatures.delete(key);
+    }
+  }
+}
 
 function getSubtleCrypto(): SubtleCrypto | null {
   if (typeof globalThis !== 'undefined' && globalThis.crypto && globalThis.crypto.subtle) {
@@ -163,21 +194,46 @@ export function isE2eePayload(value: string | null | undefined): boolean {
   return isE2eeV2Payload(value) || isE2eeV1Payload(value);
 }
 
+function generateFreshDeviceId(): string {
+  const randomBytes = new Uint8Array(10);
+  globalThis.crypto.getRandomValues(randomBytes);
+  const hex = Array.from(randomBytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  return `dev_${hex}`;
+}
+
+function rotateLocalDeviceId(): string {
+  const newId = generateFreshDeviceId();
+  ephemeralDeviceIdFallback = newId;
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(E2EE_DEVICE_ID_STORAGE_KEY, newId);
+    } catch {
+      // Ignore storage quota errors
+    }
+  }
+  publishedDeviceSignature = null;
+  return newId;
+}
+
 export function getLocalDeviceId(): string {
   if (typeof window === 'undefined') return 'server_dev';
   try {
     const existing = window.localStorage.getItem(E2EE_DEVICE_ID_STORAGE_KEY);
-    if (existing && existing.length >= 8) return existing;
-    const randomBytes = new Uint8Array(10);
-    globalThis.crypto.getRandomValues(randomBytes);
-    const hex = Array.from(randomBytes)
-      .map((b) => b.toString(16).padStart(2, '0'))
-      .join('');
-    const newId = `dev_${hex}`;
+    if (existing && existing.length >= 8) {
+      ephemeralDeviceIdFallback = existing;
+      return existing;
+    }
+    const newId = generateFreshDeviceId();
     window.localStorage.setItem(E2EE_DEVICE_ID_STORAGE_KEY, newId);
+    ephemeralDeviceIdFallback = newId;
     return newId;
   } catch {
-    return 'dev_ephemeral';
+    if (!ephemeralDeviceIdFallback) {
+      ephemeralDeviceIdFallback = generateFreshDeviceId();
+    }
+    return ephemeralDeviceIdFallback;
   }
 }
 
@@ -245,6 +301,39 @@ async function idbGet<T>(storeName: string, key: string): Promise<T | null> {
   });
 }
 
+async function idbGetAllConversationEpochs(
+  conversationId: string
+): Promise<StoredConversationKeyRecord[]> {
+  const idb = await openKeystoreDb();
+  if (!idb) return [];
+  return new Promise((resolve) => {
+    try {
+      const tx = idb.transaction(IDB_CONV_KEYS_STORE, 'readonly');
+      const store = tx.objectStore(IDB_CONV_KEYS_STORE);
+      const req = store.getAll();
+      req.onsuccess = () => {
+        const all = Array.isArray(req.result)
+          ? (req.result as StoredConversationKeyRecord[])
+          : [];
+        resolve(
+          all.filter(
+            (r) =>
+              r &&
+              r.conversationId === conversationId &&
+              r.cacheKey !== `${conversationId}::latest` &&
+              Number.isFinite(Number(r.epoch)) &&
+              Number(r.epoch) >= 1 &&
+              Boolean(r.rawKeyBytesB64)
+          )
+        );
+      };
+      req.onerror = () => resolve([]);
+    } catch {
+      resolve([]);
+    }
+  });
+}
+
 async function idbPut<T>(storeName: string, value: T): Promise<void> {
   const idb = await openKeystoreDb();
   if (!idb) return;
@@ -262,6 +351,7 @@ async function idbPut<T>(storeName: string, value: T): Promise<void> {
 }
 
 let inMemoryDeviceKeyRecord: StoredDeviceKeyRecord | null = null;
+const localDeviceKeyInflight = new Map<string, Promise<StoredDeviceKeyRecord | null>>();
 
 /**
  * Loads or generates the current device's ECDH P-256 key pair.
@@ -273,8 +363,8 @@ export async function getOrCreateLocalDeviceKeyPair(
   const subtle = getSubtleCrypto();
   if (!subtle || !uid) return null;
 
-  const deviceId = getLocalDeviceId();
-  const uidDeviceKey = `${uid}::${deviceId}`;
+  let deviceId = getLocalDeviceId();
+  const initialUidDeviceKey = `${uid}::${deviceId}`;
 
   if (
     inMemoryDeviceKeyRecord &&
@@ -284,39 +374,59 @@ export async function getOrCreateLocalDeviceKeyPair(
     return inMemoryDeviceKeyRecord;
   }
 
-  const stored = await idbGet<StoredDeviceKeyRecord & { uidDeviceKey: string }>(
-    IDB_DEVICE_STORE,
-    uidDeviceKey
-  );
-  if (stored && stored.privateKey && stored.publicKeyJwk) {
-    inMemoryDeviceKeyRecord = stored;
-    return stored;
+  const inflight = localDeviceKeyInflight.get(uid);
+  if (inflight) return inflight;
+
+  const promise = (async (): Promise<StoredDeviceKeyRecord | null> => {
+    const stored = await idbGet<StoredDeviceKeyRecord & { uidDeviceKey: string }>(
+      IDB_DEVICE_STORE,
+      initialUidDeviceKey
+    );
+    if (stored && stored.privateKey && stored.publicKeyJwk) {
+      inMemoryDeviceKeyRecord = stored;
+      return stored;
+    }
+
+    // If IndexedDB had no record for this uid+deviceId, rotate to a fresh deviceId so
+    // peers never assume an old wrapped key under a wiped browser's deviceId is still decryptable.
+    const idb = await openKeystoreDb();
+    if (idb) {
+      deviceId = rotateLocalDeviceId();
+    }
+    const uidDeviceKey = `${uid}::${deviceId}`;
+
+    // Generate a non-extractable ECDH P-256 key pair
+    const keyPair = await subtle.generateKey(
+      {
+        name: 'ECDH',
+        namedCurve: 'P-256',
+      },
+      false, // NON-EXTRACTABLE private key
+      ['deriveKey', 'deriveBits']
+    );
+
+    const publicKeyJwk = await subtle.exportKey('jwk', keyPair.publicKey);
+    const record: StoredDeviceKeyRecord & { uidDeviceKey: string } = {
+      uidDeviceKey,
+      deviceId,
+      uid,
+      privateKey: keyPair.privateKey,
+      publicKey: keyPair.publicKey,
+      publicKeyJwk,
+      createdAt: Date.now(),
+    };
+
+    await idbPut(IDB_DEVICE_STORE, record);
+    inMemoryDeviceKeyRecord = record;
+    return record;
+  })();
+
+  localDeviceKeyInflight.set(uid, promise);
+  try {
+    return await promise;
+  } finally {
+    localDeviceKeyInflight.delete(uid);
   }
-
-  // Generate a non-extractable ECDH P-256 key pair
-  const keyPair = await subtle.generateKey(
-    {
-      name: 'ECDH',
-      namedCurve: 'P-256',
-    },
-    false, // NON-EXTRACTABLE private key
-    ['deriveKey', 'deriveBits']
-  );
-
-  const publicKeyJwk = await subtle.exportKey('jwk', keyPair.publicKey);
-  const record: StoredDeviceKeyRecord & { uidDeviceKey: string } = {
-    uidDeviceKey,
-    deviceId,
-    uid,
-    privateKey: keyPair.privateKey,
-    publicKey: keyPair.publicKey,
-    publicKeyJwk,
-    createdAt: Date.now(),
-  };
-
-  await idbPut(IDB_DEVICE_STORE, record);
-  inMemoryDeviceKeyRecord = record;
-  return record;
 }
 
 export async function computePublicKeyThumbprint(jwk: JsonWebKey): Promise<string> {
@@ -337,49 +447,63 @@ export async function computePublicKeyThumbprint(jwk: JsonWebKey): Promise<strin
 
 /**
  * Publishes ONLY the device's ECDH P-256 public key to `publicProfiles/{uid}/devices/{deviceId}`.
+ * Deduplicates concurrent calls so callers awaiting publication are guaranteed the write finished.
  */
 export async function ensureDeviceKeyPairPublished(uid?: string): Promise<PublishedDevicePublicKey | null> {
   const effectiveUid = uid || auth.currentUser?.uid || '';
   if (!effectiveUid) return null;
 
-  try {
-    const record = await getOrCreateLocalDeviceKeyPair(effectiveUid);
-    if (!record) return null;
+  const inflight = publishDeviceInflight.get(effectiveUid);
+  if (inflight) return inflight;
 
-    const thumbprint = await computePublicKeyThumbprint(record.publicKeyJwk);
+  const promise = (async (): Promise<PublishedDevicePublicKey | null> => {
+    try {
+      const record = await getOrCreateLocalDeviceKeyPair(effectiveUid);
+      if (!record) return null;
 
-    if (publishedDeviceSessionUid !== `${effectiveUid}::${record.deviceId}`) {
-      const deviceRef = doc(db, 'publicProfiles', effectiveUid, 'devices', record.deviceId);
-      await setDoc(
-        deviceRef,
-        {
-          deviceId: record.deviceId,
-          userId: effectiveUid,
-          uid: effectiveUid,
-          publicKeyJwk: {
-            kty: record.publicKeyJwk.kty || 'EC',
-            crv: record.publicKeyJwk.crv || 'P-256',
-            x: record.publicKeyJwk.x || '',
-            y: record.publicKeyJwk.y || '',
+      const thumbprint = await computePublicKeyThumbprint(record.publicKeyJwk);
+      const signature = `${effectiveUid}::${record.deviceId}::${thumbprint}`;
+
+      if (publishedDeviceSignature !== signature) {
+        const deviceRef = doc(db, 'publicProfiles', effectiveUid, 'devices', record.deviceId);
+        await setDoc(
+          deviceRef,
+          {
+            deviceId: record.deviceId,
+            userId: effectiveUid,
+            uid: effectiveUid,
+            publicKeyJwk: {
+              kty: record.publicKeyJwk.kty || 'EC',
+              crv: record.publicKeyJwk.crv || 'P-256',
+              x: record.publicKeyJwk.x || '',
+              y: record.publicKeyJwk.y || '',
+            },
+            algorithm: 'ECDH-P256',
+            thumbprint,
+            updatedAt: serverTimestamp(),
           },
-          algorithm: 'ECDH-P256',
-          thumbprint,
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true }
-      );
-      publishedDeviceSessionUid = `${effectiveUid}::${record.deviceId}`;
-    }
+          { merge: true }
+        );
+        publishedDeviceSignature = signature;
+      }
 
-    return {
-      deviceId: record.deviceId,
-      uid: effectiveUid,
-      publicKeyJwk: record.publicKeyJwk,
-      algorithm: 'ECDH-P256',
-      thumbprint,
-    };
-  } catch {
-    return null;
+      return {
+        deviceId: record.deviceId,
+        uid: effectiveUid,
+        publicKeyJwk: record.publicKeyJwk,
+        algorithm: 'ECDH-P256',
+        thumbprint,
+      };
+    } catch {
+      return null;
+    }
+  })();
+
+  publishDeviceInflight.set(effectiveUid, promise);
+  try {
+    return await promise;
+  } finally {
+    publishDeviceInflight.delete(effectiveUid);
   }
 }
 
@@ -507,6 +631,7 @@ async function wrapConversationKeyForDevice(
   return {
     targetUid: targetDevice.uid,
     targetDeviceId: targetDevice.deviceId,
+    targetThumbprint: targetDevice.thumbprint,
     senderUid: senderRecord.uid,
     senderDeviceId: senderRecord.deviceId,
     senderPublicKeyJwk: {
@@ -529,7 +654,9 @@ async function unwrapConversationKeyForLocalDevice(
   localRecord: StoredDeviceKeyRecord
 ): Promise<Uint8Array | null> {
   const subtle = getSubtleCrypto();
-  if (!subtle) return null;
+  if (!subtle || !entry?.senderPublicKeyJwk || !entry?.wrapIvB64 || !entry?.wrappedKeyB64) {
+    return null;
+  }
 
   try {
     const wrappingKey = await deriveEcdhWrappingKey(
@@ -583,27 +710,259 @@ async function resolveConversationParticipants(conversationId: string): Promise<
   return currentUid ? [currentUid] : [];
 }
 
-/**
- * Generates a brand-new random 256-bit AES-GCM conversation key, wraps it for every
- * participant device's ECDH P-256 public key, and stores ONLY the wrapped keys in Firestore.
- * Called on initial conversation encryption and whenever a group member is added or removed.
- */
-export async function rotateConversationKey(
+async function saveConversationKeyLocally(
   conversationId: string,
-  explicitParticipantUids?: string[]
-): Promise<{ epoch: number; key: CryptoKey; rawBytes: Uint8Array } | null> {
+  epoch: number,
+  rawKeyBytes: Uint8Array,
+  cryptoKey: CryptoKey,
+  updateLatestIfNewer = true
+): Promise<void> {
+  const epochCacheKey = `${conversationId}::${epoch}`;
+  conversationEpochKeyMemCache.set(epochCacheKey, cryptoKey);
+
+  const rawKeyBytesB64 = bytesToBase64(rawKeyBytes);
+  await idbPut<StoredConversationKeyRecord>(IDB_CONV_KEYS_STORE, {
+    cacheKey: epochCacheKey,
+    conversationId,
+    epoch,
+    rawKeyBytesB64,
+    createdAt: Date.now(),
+  });
+
+  if (updateLatestIfNewer) {
+    const existingMem = conversationKeyMemCache.get(conversationId);
+    if (!existingMem || epoch >= existingMem.epoch) {
+      conversationKeyMemCache.set(conversationId, { epoch, key: cryptoKey, rawBytes: rawKeyBytes });
+      await idbPut<StoredConversationKeyRecord>(IDB_CONV_KEYS_STORE, {
+        cacheKey: `${conversationId}::latest`,
+        conversationId,
+        epoch,
+        rawKeyBytesB64,
+        createdAt: Date.now(),
+      });
+    }
+  }
+}
+
+async function publishWrappedEpochToFirestore(params: {
+  conversationId: string;
+  epoch: number;
+  rawKeyBytes: Uint8Array;
+  localRecord: StoredDeviceKeyRecord;
+  currentUid: string;
+  participants: string[];
+  publishedDevices: PublishedDevicePublicKey[];
+}): Promise<boolean> {
+  const {
+    conversationId,
+    epoch,
+    rawKeyBytes,
+    localRecord,
+    currentUid,
+    participants,
+    publishedDevices,
+  } = params;
+
+  if (conversationId.startsWith('story_')) return true;
+
+  const effectiveParticipants = Array.from(new Set([...participants, currentUid].filter(Boolean)));
+  const epochTrackingKey = `${conversationId}::${epoch}`;
+
+  try {
+    const epochRef = doc(db, 'conversations', conversationId, 'keys', `epoch_${epoch}`);
+    const latestRef = doc(db, 'conversations', conversationId, 'keys', 'latest');
+
+    const [epochSnap, latestSnap] = await Promise.all([
+      getDoc(epochRef).catch(() => null),
+      getDoc(latestRef).catch(() => null),
+    ]);
+
+    const existingEpochData = epochSnap?.exists()
+      ? (epochSnap.data() as unknown as FirestoreKeyBundleDoc)
+      : null;
+    const existingWrapped: Record<string, WrappedDeviceKeyEntry> = {
+      ...(existingEpochData?.wrappedKeys || {}),
+    };
+
+    const localThumbprint = await computePublicKeyThumbprint(localRecord.publicKeyJwk);
+    const allTargetDevices: PublishedDevicePublicKey[] = [...publishedDevices];
+    if (!allTargetDevices.some((d) => d.deviceId === localRecord.deviceId)) {
+      allTargetDevices.push({
+        deviceId: localRecord.deviceId,
+        uid: currentUid,
+        publicKeyJwk: localRecord.publicKeyJwk,
+        algorithm: 'ECDH-P256',
+        thumbprint: localThumbprint,
+      });
+    }
+
+    const devicesNeedingWrap = allTargetDevices.filter((dev) => {
+      const existingEntry = existingWrapped[dev.deviceId];
+      if (!existingEntry || !existingEntry.wrappedKeyB64 || !existingEntry.wrapIvB64) {
+        return true;
+      }
+      if (existingEntry.targetThumbprint && existingEntry.targetThumbprint !== dev.thumbprint) {
+        return true;
+      }
+      return false;
+    });
+
+    const latestData = latestSnap?.exists()
+      ? (latestSnap.data() as unknown as FirestoreKeyBundleDoc)
+      : null;
+    const latestEpoch = Number(latestData?.epoch || 0);
+    const latestWrapped = latestData?.wrappedKeys || {};
+    const shouldUpdateLatest =
+      !latestData ||
+      latestEpoch < epoch ||
+      (latestEpoch === epoch &&
+        (devicesNeedingWrap.length > 0 ||
+          allTargetDevices.some((d) => !latestWrapped[d.deviceId])));
+
+    if (existingEpochData && devicesNeedingWrap.length === 0 && !shouldUpdateLatest) {
+      const sig = allTargetDevices
+        .map((d) => `${d.deviceId}:${d.thumbprint}`)
+        .sort()
+        .join(',');
+      syncedWrapSignatures.set(epochTrackingKey, { sig, syncedAt: Date.now() });
+      unpublishedConversationEpochs.delete(epochTrackingKey);
+      return true;
+    }
+
+    for (const dev of devicesNeedingWrap) {
+      try {
+        existingWrapped[dev.deviceId] = await wrapConversationKeyForDevice(
+          rawKeyBytes,
+          localRecord,
+          dev,
+          epoch
+        );
+      } catch {
+        // Ignore individual invalid device JWK
+      }
+    }
+
+    if (Object.keys(existingWrapped).length === 0) {
+      unpublishedConversationEpochs.add(epochTrackingKey);
+      return false;
+    }
+
+    const epochPayload = {
+      conversationId,
+      epoch: Math.max(1, Math.floor(epoch)),
+      participants: effectiveParticipants,
+      createdByUid: existingEpochData?.createdByUid || currentUid,
+      createdByDeviceId: existingEpochData?.createdByDeviceId || localRecord.deviceId,
+      wrappedKeys: existingWrapped,
+      updatedAt: serverTimestamp(),
+    };
+
+    const writes: Promise<void>[] = [setDoc(epochRef, epochPayload)];
+    if (shouldUpdateLatest) {
+      const mergedLatestWrapped =
+        latestData && latestEpoch === epoch
+          ? { ...latestWrapped, ...existingWrapped }
+          : existingWrapped;
+      writes.push(
+        setDoc(latestRef, {
+          ...epochPayload,
+          createdByUid:
+            latestData && latestEpoch === epoch
+              ? latestData.createdByUid || epochPayload.createdByUid
+              : epochPayload.createdByUid,
+          createdByDeviceId:
+            latestData && latestEpoch === epoch
+              ? latestData.createdByDeviceId || epochPayload.createdByDeviceId
+              : epochPayload.createdByDeviceId,
+          wrappedKeys: mergedLatestWrapped,
+        })
+      );
+    }
+
+    await Promise.all(writes);
+
+    const sig = allTargetDevices
+      .map((d) => `${d.deviceId}:${d.thumbprint}`)
+      .sort()
+      .join(',');
+    syncedWrapSignatures.set(epochTrackingKey, { sig, syncedAt: Date.now() });
+    unpublishedConversationEpochs.delete(epochTrackingKey);
+    return true;
+  } catch {
+    unpublishedConversationEpochs.add(epochTrackingKey);
+    return false;
+  }
+}
+
+/**
+ * Unwraps an incoming Firestore `/keys/{keyId}` bundle document directly using the local device's
+ * ECDH private key, stores it in IndexedDB + memory cache, and notifies active UI listeners.
+ */
+export async function unwrapConversationKeyBundleDoc(
+  conversationId: string,
+  data: Record<string, unknown>
+): Promise<boolean> {
   const subtle = getSubtleCrypto();
   const currentUid = auth.currentUser?.uid || '';
-  if (!subtle || !currentUid || !conversationId) return null;
+  if (!subtle || !currentUid || !conversationId || !data) return false;
+
+  const epoch = Number(data.epoch || 0);
+  if (!Number.isFinite(epoch) || epoch < 1) return false;
 
   const localRecord = await getOrCreateLocalDeviceKeyPair(currentUid);
-  if (!localRecord) return null;
+  if (!localRecord) return false;
 
+  const wrappedMap = (data.wrappedKeys as Record<string, WrappedDeviceKeyEntry>) || {};
+  const myEntry = wrappedMap[localRecord.deviceId];
+  if (!myEntry) return false;
+
+  const epochCacheKey = `${conversationId}::${epoch}`;
+  const alreadyCachedKey = conversationEpochKeyMemCache.get(epochCacheKey);
+  if (alreadyCachedKey) {
+    const existingMem = conversationKeyMemCache.get(conversationId);
+    if (!existingMem || epoch > existingMem.epoch) {
+      const stored = await idbGet<StoredConversationKeyRecord>(
+        IDB_CONV_KEYS_STORE,
+        epochCacheKey
+      );
+      if (stored?.rawKeyBytesB64) {
+        const rawBytes = base64ToBytes(stored.rawKeyBytesB64);
+        await saveConversationKeyLocally(conversationId, epoch, rawBytes, alreadyCachedKey, true);
+        notifyConversationKeysUpdated(conversationId);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  const unwrappedBytes = await unwrapConversationKeyForLocalDevice(myEntry, localRecord);
+  if (!unwrappedBytes) return false;
+
+  const cryptoKey = await importRawConversationKey(unwrappedBytes);
+  await saveConversationKeyLocally(conversationId, epoch, unwrappedBytes, cryptoKey, true);
+  notifyConversationKeysUpdated(conversationId);
+  return true;
+}
+
+/**
+ * Wraps ALL locally cached epochs for `conversationId` for any participant devices that are
+ * missing wraps or changed their public key thumbprint, and retries any unpublished bundles.
+ */
+export async function syncAllKnownEpochsForConversation(
+  conversationId: string,
+  explicitParticipantUids?: string[],
+  force = false
+): Promise<void> {
+  const currentUid = auth.currentUser?.uid || '';
+  if (!currentUid || !conversationId || conversationId.startsWith('story_')) return;
+
+  const localRecord = await getOrCreateLocalDeviceKeyPair(currentUid);
+  if (!localRecord) return;
   await ensureDeviceKeyPairPublished(currentUid);
 
   const participantUids =
     explicitParticipantUids && explicitParticipantUids.length > 0
-      ? Array.from(new Set([...explicitParticipantUids, currentUid]))
+      ? Array.from(new Set([...explicitParticipantUids, currentUid].filter(Boolean)))
       : await resolveConversationParticipants(conversationId);
 
   const publishedDevices = await fetchParticipantDevicePublicKeys(participantUids);
@@ -618,189 +977,363 @@ export async function rotateConversationKey(
     });
   }
 
-  const rawKeyBytes = new Uint8Array(32);
-  globalThis.crypto.getRandomValues(rawKeyBytes);
-  const epoch = Date.now();
+  const deviceSig = publishedDevices
+    .map((d) => `${d.deviceId}:${d.thumbprint}`)
+    .sort()
+    .join(',');
 
-  const wrappedKeys: Record<string, WrappedDeviceKeyEntry> = {};
-  await Promise.all(
-    publishedDevices.map(async (targetDev) => {
-      try {
-        const entry = await wrapConversationKeyForDevice(
-          rawKeyBytes,
-          localRecord,
-          targetDev,
-          epoch
-        );
-        wrappedKeys[targetDev.deviceId] = entry;
-      } catch {
-        // Skip invalid peer JWK
-      }
-    })
-  );
-
-  const cryptoKey = await importRawConversationKey(rawKeyBytes);
-
-  // Persist locally in IndexedDB and in-memory cache
-  const cacheKey = `${conversationId}::${epoch}`;
-  await idbPut<StoredConversationKeyRecord>(IDB_CONV_KEYS_STORE, {
-    cacheKey,
-    conversationId,
-    epoch,
-    rawKeyBytesB64: bytesToBase64(rawKeyBytes),
-    createdAt: Date.now(),
-  });
-  await idbPut<StoredConversationKeyRecord>(IDB_CONV_KEYS_STORE, {
-    cacheKey: `${conversationId}::latest`,
-    conversationId,
-    epoch,
-    rawKeyBytesB64: bytesToBase64(rawKeyBytes),
-    createdAt: Date.now(),
-  });
-
-  conversationKeyMemCache.set(conversationId, { epoch, key: cryptoKey, rawBytes: rawKeyBytes });
-  conversationEpochKeyMemCache.set(cacheKey, cryptoKey);
-
-  // Persist wrapped keys to Firestore (never the raw key!)
-  if (!conversationId.startsWith('story_')) {
+  // Gather all locally known epochs for this conversation (IDB + in-memory latest)
+  const localRecords = new Map<number, Uint8Array>();
+  const idbEpochs = await idbGetAllConversationEpochs(conversationId);
+  for (const rec of idbEpochs) {
     try {
-      const bundlePayload = {
-        conversationId,
-        epoch,
-        participants: participantUids,
-        createdByUid: currentUid,
-        createdByDeviceId: localRecord.deviceId,
-        wrappedKeys,
-        updatedAt: serverTimestamp(),
-      };
-      await Promise.all([
-        setDoc(doc(db, 'conversations', conversationId, 'keys', `epoch_${epoch}`), bundlePayload),
-        setDoc(doc(db, 'conversations', conversationId, 'keys', 'latest'), bundlePayload),
-      ]);
+      const ep = Number(rec.epoch);
+      if (ep >= 1 && rec.rawKeyBytesB64) {
+        localRecords.set(ep, base64ToBytes(rec.rawKeyBytesB64));
+      }
     } catch {
-      // Non-fatal if conversation doc is still being created
+      // Skip corrupt record
     }
   }
 
-  return { epoch, key: cryptoKey, rawBytes: rawKeyBytes };
+  const memLatest = conversationKeyMemCache.get(conversationId);
+  if (memLatest && memLatest.rawBytes.byteLength > 0) {
+    localRecords.set(memLatest.epoch, memLatest.rawBytes);
+  } else {
+    const idbLatest = await idbGet<StoredConversationKeyRecord>(
+      IDB_CONV_KEYS_STORE,
+      `${conversationId}::latest`
+    );
+    if (idbLatest?.rawKeyBytesB64 && idbLatest.epoch >= 1) {
+      localRecords.set(idbLatest.epoch, base64ToBytes(idbLatest.rawKeyBytesB64));
+    }
+  }
+
+  if (localRecords.size === 0) return;
+
+  const now = Date.now();
+  await Promise.all(
+    Array.from(localRecords.entries()).map(async ([epoch, rawBytes]) => {
+      const trackKey = `${conversationId}::${epoch}`;
+      const prevSync = syncedWrapSignatures.get(trackKey);
+      const needsRetry = unpublishedConversationEpochs.has(trackKey);
+      if (
+        !force &&
+        !needsRetry &&
+        prevSync &&
+        prevSync.sig === deviceSig &&
+        now - prevSync.syncedAt < WRAP_SYNC_TTL_MS
+      ) {
+        return;
+      }
+
+      await publishWrappedEpochToFirestore({
+        conversationId,
+        epoch,
+        rawKeyBytes: rawBytes,
+        localRecord,
+        currentUid,
+        participants: participantUids,
+        publishedDevices,
+      });
+    })
+  );
 }
 
 /**
- * Retrieves and unwraps the conversation AES-256-GCM key for a specific epoch (or latest epoch).
- * If a peer participant added a new device that wasn't wrapped yet, any participant device that
- * holds the unwrapped key opportunistically wraps it for the new device's public key.
+ * Ensures the current device keypair is published, unwraps any existing `keys/latest` bundle
+ * from Firestore, pushes wraps for any new/unwrapped participant devices across all known epochs,
+ * and initializes an initial key bundle if the conversation has none yet.
  */
-async function getOrCreateWrappedConversationKey(
+export async function ensureConversationKeysSynced(
   conversationId: string,
-  targetEpoch?: number
+  explicitParticipantUids?: string[]
+): Promise<void> {
+  const subtle = getSubtleCrypto();
+  const currentUid = auth.currentUser?.uid || '';
+  if (!subtle || !currentUid || !conversationId) return;
+
+  const existingInflight = syncKeysInflight.get(conversationId);
+  if (existingInflight) return existingInflight;
+
+  const promise = (async () => {
+    try {
+      const localRecord = await getOrCreateLocalDeviceKeyPair(currentUid);
+      if (!localRecord) return;
+      await ensureDeviceKeyPairPublished(currentUid);
+
+      const participantUids =
+        explicitParticipantUids && explicitParticipantUids.length > 0
+          ? Array.from(new Set([...explicitParticipantUids, currentUid].filter(Boolean)))
+          : await resolveConversationParticipants(conversationId);
+
+      // Hydrate latest from IDB if not in memory yet
+      if (!conversationKeyMemCache.has(conversationId)) {
+        const storedLatest = await idbGet<StoredConversationKeyRecord>(
+          IDB_CONV_KEYS_STORE,
+          `${conversationId}::latest`
+        );
+        if (storedLatest?.rawKeyBytesB64 && storedLatest.epoch >= 1) {
+          const rawBytes = base64ToBytes(storedLatest.rawKeyBytesB64);
+          const cryptoKey = await importRawConversationKey(rawBytes);
+          conversationKeyMemCache.set(conversationId, {
+            epoch: storedLatest.epoch,
+            key: cryptoKey,
+            rawBytes,
+          });
+          conversationEpochKeyMemCache.set(
+            `${conversationId}::${storedLatest.epoch}`,
+            cryptoKey
+          );
+        }
+      }
+
+      if (!conversationId.startsWith('story_')) {
+        // Check Firestore `keys/latest` so we converge on any newer epoch created by a peer
+        const latestSnap = await getDoc(
+          doc(db, 'conversations', conversationId, 'keys', 'latest')
+        ).catch(() => null);
+
+        if (latestSnap && latestSnap.exists()) {
+          await unwrapConversationKeyBundleDoc(
+            conversationId,
+            latestSnap.data() as Record<string, unknown>
+          );
+        }
+
+        // Sync any unpublished epochs or missing participant device wraps
+        await syncAllKnownEpochsForConversation(conversationId, participantUids, false);
+
+        // If neither local cache nor Firestore had a usable key, mint & publish an initial key
+        if (!conversationKeyMemCache.has(conversationId)) {
+          await rotateConversationKey(conversationId, participantUids);
+        }
+      } else if (!conversationKeyMemCache.has(conversationId)) {
+        await rotateConversationKey(conversationId, participantUids);
+      }
+
+      conversationLastSyncAt.set(conversationId, Date.now());
+    } catch {
+      // Non-fatal; callers handle null gracefully
+    }
+  })();
+
+  syncKeysInflight.set(conversationId, promise);
+  try {
+    await promise;
+  } finally {
+    syncKeysInflight.delete(conversationId);
+  }
+}
+
+/**
+ * Generates a brand-new random 256-bit AES-GCM conversation key, wraps it for every
+ * participant device's ECDH P-256 public key, and stores ONLY the wrapped keys in Firestore.
+ * Called on initial conversation encryption and whenever a group member is added or removed.
+ */
+export async function rotateConversationKey(
+  conversationId: string,
+  explicitParticipantUids?: string[]
+): Promise<{ epoch: number; key: CryptoKey; rawBytes: Uint8Array } | null> {
+  const subtle = getSubtleCrypto();
+  const currentUid = auth.currentUser?.uid || '';
+  if (!subtle || !currentUid || !conversationId) return null;
+
+  const existingInflight = rotateKeyInflight.get(conversationId);
+  if (existingInflight) return existingInflight;
+
+  const promise = (async (): Promise<{
+    epoch: number;
+    key: CryptoKey;
+    rawBytes: Uint8Array;
+  } | null> => {
+    const localRecord = await getOrCreateLocalDeviceKeyPair(currentUid);
+    if (!localRecord) return null;
+
+    await ensureDeviceKeyPairPublished(currentUid);
+
+    const participantUids =
+      explicitParticipantUids && explicitParticipantUids.length > 0
+        ? Array.from(new Set([...explicitParticipantUids, currentUid].filter(Boolean)))
+        : await resolveConversationParticipants(conversationId);
+
+    const publishedDevices = await fetchParticipantDevicePublicKeys(participantUids);
+    const localThumbprint = await computePublicKeyThumbprint(localRecord.publicKeyJwk);
+    if (!publishedDevices.some((d) => d.deviceId === localRecord.deviceId)) {
+      publishedDevices.push({
+        deviceId: localRecord.deviceId,
+        uid: currentUid,
+        publicKeyJwk: localRecord.publicKeyJwk,
+        algorithm: 'ECDH-P256',
+        thumbprint: localThumbprint,
+      });
+    }
+
+    const rawKeyBytes = new Uint8Array(32);
+    globalThis.crypto.getRandomValues(rawKeyBytes);
+    const prevEpoch = conversationKeyMemCache.get(conversationId)?.epoch || 0;
+    const epoch = Math.max(Date.now(), prevEpoch + 1);
+
+    const cryptoKey = await importRawConversationKey(rawKeyBytes);
+    await saveConversationKeyLocally(conversationId, epoch, rawKeyBytes, cryptoKey, true);
+
+    if (!conversationId.startsWith('story_')) {
+      await publishWrappedEpochToFirestore({
+        conversationId,
+        epoch,
+        rawKeyBytes,
+        localRecord,
+        currentUid,
+        participants: participantUids,
+        publishedDevices,
+      });
+    }
+
+    conversationLastSyncAt.set(conversationId, Date.now());
+    notifyConversationKeysUpdated(conversationId);
+    return { epoch, key: cryptoKey, rawBytes: rawKeyBytes };
+  })();
+
+  rotateKeyInflight.set(conversationId, promise);
+  try {
+    return await promise;
+  } finally {
+    rotateKeyInflight.delete(conversationId);
+  }
+}
+
+/**
+ * Read-only key lookup for DECRYPTING an existing `e2ee:v2:<epoch>:...` payload.
+ * Strictly NEVER rotates or creates new keys so failed/pending decrypts cannot corrupt epochs.
+ */
+async function getWrappedConversationKeyForDecrypt(
+  conversationId: string,
+  targetEpoch: number
+): Promise<{ epoch: number; key: CryptoKey; rawBytes: Uint8Array } | null> {
+  const subtle = getSubtleCrypto();
+  const currentUid = auth.currentUser?.uid || '';
+  if (!subtle || !conversationId || !Number.isFinite(targetEpoch) || targetEpoch < 1) {
+    return null;
+  }
+
+  const epochCacheKey = `${conversationId}::${targetEpoch}`;
+  const memEpochKey = conversationEpochKeyMemCache.get(epochCacheKey);
+  if (memEpochKey) {
+    return { epoch: targetEpoch, key: memEpochKey, rawBytes: new Uint8Array(0) };
+  }
+
+  const existingPromise = decryptKeyInflight.get(epochCacheKey);
+  if (existingPromise) return existingPromise;
+
+  const promise = (async (): Promise<{
+    epoch: number;
+    key: CryptoKey;
+    rawBytes: Uint8Array;
+  } | null> => {
+    try {
+      // 1. Check IndexedDB for already-unwrapped epoch key
+      const localStored = await idbGet<StoredConversationKeyRecord>(
+        IDB_CONV_KEYS_STORE,
+        epochCacheKey
+      );
+      if (localStored && localStored.rawKeyBytesB64) {
+        const rawBytes = base64ToBytes(localStored.rawKeyBytesB64);
+        const importedKey = await importRawConversationKey(rawBytes);
+        conversationEpochKeyMemCache.set(epochCacheKey, importedKey);
+        return { epoch: targetEpoch, key: importedKey, rawBytes };
+      }
+
+      if (!currentUid || conversationId.startsWith('story_')) return null;
+      const localRecord = await getOrCreateLocalDeviceKeyPair(currentUid);
+      if (!localRecord) return null;
+      await ensureDeviceKeyPairPublished(currentUid);
+
+      // 2. Fetch `conversations/{conversationId}/keys/epoch_{targetEpoch}`
+      const epochSnap = await getDoc(
+        doc(db, 'conversations', conversationId, 'keys', `epoch_${targetEpoch}`)
+      ).catch(() => null);
+
+      let bundleData: FirestoreKeyBundleDoc | null =
+        epochSnap && epochSnap.exists()
+          ? (epochSnap.data() as unknown as FirestoreKeyBundleDoc)
+          : null;
+
+      // 3. Fallback to `keys/latest` ONLY if its epoch matches `targetEpoch`
+      if (!bundleData || !bundleData.wrappedKeys?.[localRecord.deviceId]) {
+        const latestSnap = await getDoc(
+          doc(db, 'conversations', conversationId, 'keys', 'latest')
+        ).catch(() => null);
+        if (latestSnap && latestSnap.exists()) {
+          const latestData = latestSnap.data() as unknown as FirestoreKeyBundleDoc;
+          if (Number(latestData.epoch) === targetEpoch) {
+            bundleData = latestData;
+          }
+        }
+      }
+
+      const myEntry = bundleData?.wrappedKeys?.[localRecord.deviceId];
+      if (!myEntry) return null;
+
+      const unwrappedBytes = await unwrapConversationKeyForLocalDevice(myEntry, localRecord);
+      if (!unwrappedBytes) return null;
+
+      const cryptoKey = await importRawConversationKey(unwrappedBytes);
+      await saveConversationKeyLocally(
+        conversationId,
+        targetEpoch,
+        unwrappedBytes,
+        cryptoKey,
+        true
+      );
+      notifyConversationKeysUpdated(conversationId);
+      return { epoch: targetEpoch, key: cryptoKey, rawBytes: unwrappedBytes };
+    } catch {
+      return null;
+    } finally {
+      decryptKeyInflight.delete(epochCacheKey);
+    }
+  })();
+
+  decryptKeyInflight.set(epochCacheKey, promise);
+  return promise;
+}
+
+/**
+ * Encryption key lookup: returns a verified, Firestore-synced latest key for `conversationId`,
+ * syncing any missing device wraps or unpublished epochs before encrypting.
+ */
+async function getOrCreateConversationKeyForEncrypt(
+  conversationId: string
 ): Promise<{ epoch: number; key: CryptoKey; rawBytes: Uint8Array } | null> {
   const subtle = getSubtleCrypto();
   const currentUid = auth.currentUser?.uid || '';
   if (!subtle || !conversationId) return null;
 
-  if (!targetEpoch) {
-    const mem = conversationKeyMemCache.get(conversationId);
-    if (mem) return mem;
-  } else {
-    const epochCacheKey = `${conversationId}::${targetEpoch}`;
-    const memEpochKey = conversationEpochKeyMemCache.get(epochCacheKey);
-    if (memEpochKey) {
-      return { epoch: targetEpoch, key: memEpochKey, rawBytes: new Uint8Array(0) };
-    }
+  const lastSync = conversationLastSyncAt.get(conversationId) || 0;
+  const mem = conversationKeyMemCache.get(conversationId);
+  const hasUnpublished = mem
+    ? unpublishedConversationEpochs.has(`${conversationId}::${mem.epoch}`)
+    : true;
+
+  if (mem && !hasUnpublished && Date.now() - lastSync < WRAP_SYNC_TTL_MS) {
+    return mem;
   }
 
-  const inflightKey = `${conversationId}::${targetEpoch || 'latest'}`;
+  const inflightKey = `${conversationId}::encrypt`;
   const existingPromise = conversationKeyInflight.get(inflightKey);
   if (existingPromise) return existingPromise;
 
-  const promise = (async (): Promise<{ epoch: number; key: CryptoKey; rawBytes: Uint8Array } | null> => {
+  const promise = (async (): Promise<{
+    epoch: number;
+    key: CryptoKey;
+    rawBytes: Uint8Array;
+  } | null> => {
     try {
-      // 1. Check IndexedDB for already-unwrapped conversation key
-      const idbLookupKey = `${conversationId}::${targetEpoch || 'latest'}`;
-      const localStored = await idbGet<StoredConversationKeyRecord>(
-        IDB_CONV_KEYS_STORE,
-        idbLookupKey
-      );
-
-      if (localStored && localStored.rawKeyBytesB64 && !conversationId.startsWith('story_')) {
-        // Also check if Firestore has wrapped keys or if we already match
-        const rawBytes = base64ToBytes(localStored.rawKeyBytesB64);
-        const importedKey = await importRawConversationKey(rawBytes);
-        const epoch = localStored.epoch || targetEpoch || 1;
-        conversationKeyMemCache.set(conversationId, { epoch, key: importedKey, rawBytes });
-        conversationEpochKeyMemCache.set(`${conversationId}::${epoch}`, importedKey);
-
-        // Background check: ensure any newly published participant devices receive a wrapped key entry
-        if (currentUid) {
-          void syncMissingDeviceWrapsInBackground(conversationId, epoch, rawBytes, currentUid);
-        }
-
-        return { epoch, key: importedKey, rawBytes };
-      }
-
       if (!currentUid) return null;
-      const localRecord = await getOrCreateLocalDeviceKeyPair(currentUid);
-      if (!localRecord) return null;
-      await ensureDeviceKeyPairPublished(currentUid);
-
-      // 2. Fetch wrapped key bundle from Firestore `conversations/{conversationId}/keys/{docId}`
-      if (!conversationId.startsWith('story_')) {
-        const docId = targetEpoch ? `epoch_${targetEpoch}` : 'latest';
-        const keyDocSnap = await getDoc(
-          doc(db, 'conversations', conversationId, 'keys', docId)
-        ).catch(() => null);
-
-        if (keyDocSnap && keyDocSnap.exists()) {
-          const data = keyDocSnap.data() as unknown as FirestoreKeyBundleDoc;
-          const epoch = Number(data.epoch || targetEpoch || 1);
-          const wrappedMap = data.wrappedKeys || {};
-          const myEntry = wrappedMap[localRecord.deviceId];
-
-          if (myEntry) {
-            const unwrappedBytes = await unwrapConversationKeyForLocalDevice(myEntry, localRecord);
-            if (unwrappedBytes) {
-              const cryptoKey = await importRawConversationKey(unwrappedBytes);
-              const epochCacheKey = `${conversationId}::${epoch}`;
-              await idbPut<StoredConversationKeyRecord>(IDB_CONV_KEYS_STORE, {
-                cacheKey: epochCacheKey,
-                conversationId,
-                epoch,
-                rawKeyBytesB64: bytesToBase64(unwrappedBytes),
-                createdAt: Date.now(),
-              });
-              if (!targetEpoch) {
-                await idbPut<StoredConversationKeyRecord>(IDB_CONV_KEYS_STORE, {
-                  cacheKey: `${conversationId}::latest`,
-                  conversationId,
-                  epoch,
-                  rawKeyBytesB64: bytesToBase64(unwrappedBytes),
-                  createdAt: Date.now(),
-                });
-                conversationKeyMemCache.set(conversationId, {
-                  epoch,
-                  key: cryptoKey,
-                  rawBytes: unwrappedBytes,
-                });
-              }
-              conversationEpochKeyMemCache.set(epochCacheKey, cryptoKey);
-              void syncMissingDeviceWrapsInBackground(
-                conversationId,
-                epoch,
-                unwrappedBytes,
-                currentUid
-              );
-              return { epoch, key: cryptoKey, rawBytes: unwrappedBytes };
-            }
-          }
-        }
-      }
-
-      // 3. If no key bundle exists yet (or we are initializing a new conversation / story scope), generate & wrap a fresh key
-      if (!targetEpoch) {
-        return await rotateConversationKey(conversationId);
-      }
-
-      return null;
+      await ensureConversationKeysSynced(conversationId);
+      const syncedMem = conversationKeyMemCache.get(conversationId);
+      if (syncedMem) return syncedMem;
+      return await rotateConversationKey(conversationId);
     } finally {
       conversationKeyInflight.delete(inflightKey);
     }
@@ -808,72 +1341,6 @@ async function getOrCreateWrappedConversationKey(
 
   conversationKeyInflight.set(inflightKey, promise);
   return promise;
-}
-
-const syncedWrapEpochs = new Set<string>();
-
-async function syncMissingDeviceWrapsInBackground(
-  conversationId: string,
-  epoch: number,
-  rawKeyBytes: Uint8Array,
-  currentUid: string
-): Promise<void> {
-  if (!rawKeyBytes.byteLength || conversationId.startsWith('story_')) return;
-  const syncKey = `${conversationId}::${epoch}`;
-  if (syncedWrapEpochs.has(syncKey)) return;
-  syncedWrapEpochs.add(syncKey);
-
-  try {
-    const localRecord = await getOrCreateLocalDeviceKeyPair(currentUid);
-    if (!localRecord) return;
-
-    const participants = await resolveConversationParticipants(conversationId);
-    const devices = await fetchParticipantDevicePublicKeys(participants);
-    if (devices.length === 0) return;
-
-    const latestRef = doc(db, 'conversations', conversationId, 'keys', 'latest');
-    const snap = await getDoc(latestRef).catch(() => null);
-    const existingData = snap?.exists()
-      ? (snap.data() as unknown as FirestoreKeyBundleDoc)
-      : null;
-    const existingWrapped = existingData?.wrappedKeys || {};
-
-    const missingDevices = devices.filter((d) => !existingWrapped[d.deviceId]);
-    if (missingDevices.length === 0) return;
-
-    const updatedWrapped: Record<string, WrappedDeviceKeyEntry> = { ...existingWrapped };
-    for (const dev of missingDevices) {
-      try {
-        updatedWrapped[dev.deviceId] = await wrapConversationKeyForDevice(
-          rawKeyBytes,
-          localRecord,
-          dev,
-          epoch
-        );
-      } catch {
-        // Ignore individual device wrap failure
-      }
-    }
-
-    const payload = {
-      conversationId,
-      epoch,
-      participants,
-      createdByUid: existingData?.createdByUid || currentUid,
-      createdByDeviceId: existingData?.createdByDeviceId || localRecord.deviceId,
-      wrappedKeys: updatedWrapped,
-      updatedAt: serverTimestamp(),
-    };
-
-    await Promise.allSettled([
-      setDoc(doc(db, 'conversations', conversationId, 'keys', `epoch_${epoch}`), payload, {
-        merge: true,
-      }),
-      setDoc(latestRef, payload, { merge: true }),
-    ]);
-  } catch {
-    // Non-fatal background wrap sync
-  }
 }
 
 /**
@@ -999,7 +1466,7 @@ export async function encryptTextForConversation(
   if (!subtle) return plaintext;
 
   try {
-    const convKeyBundle = await getOrCreateWrappedConversationKey(conversationId);
+    const convKeyBundle = await getOrCreateConversationKeyForEncrypt(conversationId);
     if (!convKeyBundle) return plaintext;
 
     const iv = new Uint8Array(12);
@@ -1072,17 +1539,22 @@ export async function decryptTextForConversation(
       };
     }
 
-    const epochNum = Number(parts[0]) || undefined;
+    const epochNum = Number(parts[0]);
     const ivB64 = parts[1];
     const cipherB64 = parts.slice(2).join(':');
+
+    if (!Number.isFinite(epochNum) || epochNum < 1) {
+      return {
+        text: '🔒 Malformed v2 encrypted payload',
+        isEncrypted: true,
+        verified: false,
+      };
+    }
 
     try {
       const iv = base64ToBytes(ivB64);
       const cipherBytes = base64ToBytes(cipherB64);
-      let convKeyBundle = await getOrCreateWrappedConversationKey(conversationId, epochNum);
-      if (!convKeyBundle && epochNum) {
-        convKeyBundle = await getOrCreateWrappedConversationKey(conversationId);
-      }
+      const convKeyBundle = await getWrappedConversationKeyForDecrypt(conversationId, epochNum);
       if (!convKeyBundle) {
         return {
           text: '🔒 Waiting for sender device key exchange…',

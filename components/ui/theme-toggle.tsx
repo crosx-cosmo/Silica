@@ -88,7 +88,7 @@ export function PremiumSwitch({
     accent === 'sky'
       ? 'bg-gradient-to-r from-[#2563EB] to-[#38BDF8] border-[#38BDF8]/40 dark:from-[#0284C7] dark:to-[#38BDF8] reading:from-[#8C5E24] reading:to-[#B8803B]'
       : accent === 'emerald'
-      ? 'bg-gradient-to-r from-[#7C3AED] to-[#A855F7] border-[#C084FC]/40 dark:from-[#6D5CE7] dark:to-[#D9F99D] reading:from-[#7D521E] reading:to-[#B8803B]'
+      ? 'bg-gradient-to-r from-[#059669] to-[#10B981] border-[#34D399]/40 dark:from-[#10B981] dark:to-[#D9F99D] reading:from-[#7D521E] reading:to-[#B8803B]'
       : 'bg-gradient-to-r from-[#6D5CE7] to-[#9E7BFF] border-[#B5A8FF]/40 dark:from-[#5B4BD6] dark:to-[#D9F99D] reading:from-[#8C5E24] reading:to-[#B8803B]';
 
   const handleToggle = (e: React.MouseEvent<HTMLSpanElement>) => {
@@ -311,9 +311,41 @@ export function ThemeStudioSelector({ className }: { className?: string }) {
 
   return (
     <div className={cn('space-y-[0.625rem]', className)}>
-      {/* Quick Segmented Gliding Pill Bar */}
-      <div className="flex justify-center">
-        <ThemeToggle variant="compact-pill" showLabels className="w-full justify-between" />
+      {/* Quick 3-Mode Segmented Gliding Pill Bar */}
+      <div
+        role="radiogroup"
+        aria-label="Quick theme mode switcher"
+        className="grid grid-cols-3 gap-1 rounded-xl border border-[#EAE8F6] bg-white p-1 dark:border-[#262438] dark:bg-[#141320] reading:border-[#E2D6C1] reading:bg-[#FBF7EE]"
+      >
+        {LUXURY_THEMES.map((mode) => {
+          const ModeIcon = mode.icon;
+          const isSelected = resolvedTheme === mode.id;
+          return (
+            <button
+              key={mode.id}
+              type="button"
+              role="radio"
+              aria-checked={isSelected}
+              onClick={() => setTheme(mode.id)}
+              className={cn(
+                'relative flex items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-[0.71875rem] font-semibold transition-colors cursor-pointer select-none',
+                isSelected
+                  ? 'text-[#3F31AD] dark:text-[#141320] reading:text-[#5E3B12]'
+                  : 'text-[#6A6584] hover:text-[#1D1B2B] dark:text-[#9D98B5] dark:hover:text-white reading:text-[#7D6A52] reading:hover:text-[#2B231A]'
+              )}
+            >
+              {isSelected && (
+                <motion.span
+                  layoutId={`theme-studio-pill-${studioId}`}
+                  transition={{ type: 'spring', stiffness: 500, damping: 34 }}
+                  className="absolute inset-0 rounded-lg bg-[#EFEAFF] ring-1 ring-[#D4C9FF] dark:bg-[#D9F99D] dark:ring-[#BEF264] reading:bg-[#EADBC2] reading:ring-[#D4BC94]"
+                />
+              )}
+              <ModeIcon className="relative z-10 h-3.5 w-3.5 shrink-0" strokeWidth={2.2} />
+              <span className="relative z-10">{mode.shortLabel}</span>
+            </button>
+          );
+        })}
       </div>
 
       <div className="grid grid-cols-1 gap-[0.5rem]">
@@ -394,16 +426,22 @@ export function ThemeStudioSelector({ className }: { className?: string }) {
                       {card.badge}
                     </span>
                   </div>
-                  <p className="mt-[0.125rem] text-[0.6875rem] leading-snug text-[#746F8E] dark:text-[#9C97B8] truncate">
+                  <p className="mt-[0.125rem] text-[0.6875rem] leading-snug text-[#746F8E] dark:text-[#9C97B8]">
                     {card.subtitle}
                   </p>
                 </div>
 
-                <PremiumSwitch
-                  checked={isActive}
-                  size="sm"
-                  ariaLabel={`Switch to ${card.title}`}
-                />
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    'flex h-5 w-5 shrink-0 items-center justify-center rounded-full border transition-colors',
+                    isActive
+                      ? 'border-[#6D5CE7] bg-[#6D5CE7] text-white dark:border-[#D9F99D] dark:bg-[#D9F99D] dark:text-[#141320] reading:border-[#8C5E24] reading:bg-[#8C5E24] reading:text-[#FFFDF9]'
+                      : 'border-[#D9D5EC] bg-transparent text-transparent dark:border-[#34314D] reading:border-[#D6C5A9]'
+                  )}
+                >
+                  <Check className="h-3 w-3" strokeWidth={3} />
+                </span>
               </div>
             </motion.button>
           );

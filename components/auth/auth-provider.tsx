@@ -529,7 +529,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       try {
         const userProfile = await syncOrCreateUserProfile(fbUser);
         // Publish non-extractable ECDH P-256 public key for this device to publicProfiles/{uid}/devices/{deviceId}
-        void ensureDeviceKeyPairPublished(fbUser.uid).catch(() => {});
+        await ensureDeviceKeyPairPublished(fbUser.uid).catch(() => null);
         if (isMounted) {
           setProfile(userProfile);
         }
@@ -555,7 +555,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (result.user) {
         setUser(mapFirebaseUser(result.user));
         const userProfile = await syncOrCreateUserProfile(result.user);
-        void ensureDeviceKeyPairPublished(result.user.uid).catch(() => {});
+        await ensureDeviceKeyPairPublished(result.user.uid).catch(() => null);
         setProfile(userProfile);
         toast.success('Signed in with Google.');
       }
@@ -582,7 +582,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const fbUser = result.user;
 
       const userProfile = await syncOrCreateUserProfile(fbUser);
-      void ensureDeviceKeyPairPublished(fbUser.uid).catch(() => {});
+      await ensureDeviceKeyPairPublished(fbUser.uid).catch(() => null);
       setProfile(userProfile);
 
       const rawLower = (fbUser.email || '').trim().toLowerCase();
@@ -750,6 +750,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
         setUser(mapFirebaseUser(refreshed));
         const userProfile = await syncOrCreateUserProfile(refreshed);
+        await ensureDeviceKeyPairPublished(refreshed.uid).catch(() => null);
         setProfile(userProfile);
         toast.success('Email verified! Welcome to Silica.');
         return { verified: true };

@@ -1,6 +1,7 @@
 'use client';
 
 import * as React from 'react';
+import dynamic from 'next/dynamic';
 import { Avatar } from '@/components/ui/avatar';
 import { formatLastSeen } from '@/lib/services/presence-service';
 import {
@@ -62,8 +63,12 @@ import {
   setConversationPassphrase,
   type ConversationSafetyFingerprint,
 } from '@/lib/crypto/e2ee-service';
-import { SafetyNumberModal } from '@/components/chat/safety-number-modal';
 import { AdminBadge, isAdminUserProfile } from '@/components/ui/admin-badge';
+
+const SafetyNumberModal = dynamic(
+  () => import('@/components/chat/safety-number-modal').then((m) => m.SafetyNumberModal),
+  { ssr: false }
+);
 
 interface ConversationDetailsPanelProps {
   conversation: ConversationSummary | null;

@@ -31,7 +31,13 @@ import {
   MEDIA_STORAGE_SHORTAGE_NOTICE,
 } from '@/lib/services/message-service';
 import { normalizeDisappearingTimerSeconds } from '@/lib/services/conversation-service';
-import { isE2eePayload } from '@/lib/crypto/e2ee-service';
+import {
+  ensureConversationKeysSynced,
+  invalidateConversationWrapSyncCache,
+  isE2eePayload,
+  syncAllKnownEpochsForConversation,
+  unwrapConversationKeyBundleDoc,
+} from '@/lib/crypto/e2ee-service';
 import { resolveAttachmentsSignedUrls } from '@/lib/services/attachment-service';
 import {
   getLocalReadReceiptsPreference,
@@ -142,6 +148,11 @@ export function useConversationMessages({
   const isLocallyTypingRef = React.useRef<boolean>(false);
   const allMessagesRef = React.useRef<ExtendedMessage[]>([]);
   const optimisticMessagesRef = React.useRef<ExtendedMessage[]>([]);
+  const rawMappedMessagesRef = React.useRef<{
+    conversationId: string | null;
+    docs: ExtendedMessage[];
+  }>({ conversationId: null, docs: [] });
+  const decryptRunSeqRef = React.useRef<number>(0);
 
   const [replyState, setReplyState] = React.useState<{
     conversationId: string | null;
@@ -268,6 +279,85 @@ export function useConversationMessages({
 
     const emptyReactions = new Map<string, MessageReactionGroup[]>();
 
+    const applyMessagesState = (resolvedMessages: ExtendedMessage[]) => {
+      if (!isEffectActive) return;
+      setThreadState((prev) => ({
+        conversationId: activeConvId,
+        rawMessages: resolvedMessages,
+        nestedReactionsByMsg:
+          prev.conversationId === activeConvId ? prev.nestedReactionsByMsg : {},
+        legacyReactionsByMsg:
+          prev.conversationId === activeConvId ? prev.legacyReactionsByMsg : {},
+        otherLastReadAt:
+          prev.conversationId === activeConvId ? prev.otherLastReadAt : null,
+        error: null,
+      }));
+    };
+
+    const decryptAndApplyDocs = (sourceDocs: ExtendedMessage[]) => {
+      if (!isEffectActive) return;
+      const runSeq = ++decryptRunSeqRef.current;
+
+      const needsAsyncDecryption = sourceDocs.some(
+        (m) => isE2eePayload(m.content) || isE2eePayload(m.reply_to?.content)
+      );
+
+      if (!needsAsyncDecryption) {
+        applyMessagesState(sourceDocs);
+        return;
+      }
+
+      void Promise.all(sourceDocs.map((m) => decryptExtendedMessage(m))).then((decrypted) => {
+        if (!isEffectActive || decryptRunSeqRef.current !== runSeq) return;
+        applyMessagesState(decrypted);
+      });
+    };
+
+    const resolveAndCacheAttachments = (sourceDocs: ExtendedMessage[]) => {
+      const allAttachments = sourceDocs.flatMap((m) => m.attachments || []);
+      if (allAttachments.length === 0) return;
+
+      resolveAttachmentsSignedUrls(allAttachments, activeConvId).then((hydrated) => {
+        if (!isEffectActive) return;
+        const updates: Record<string, string> = {};
+        hydrated.forEach((att) => {
+          if (att.signedUrl) {
+            updates[att.storage_path] = att.signedUrl;
+          }
+        });
+        if (Object.keys(updates).length > 0) {
+          setSignedUrlsByPath((prev) => {
+            let changed = false;
+            for (const [k, v] of Object.entries(updates)) {
+              if (prev[k] !== v) {
+                changed = true;
+                break;
+              }
+            }
+            return changed ? { ...prev, ...updates } : prev;
+          });
+        }
+      });
+    };
+
+    const reDecryptActiveRawDocs = (retryAttachments = false) => {
+      if (!isEffectActive) return;
+      const snapshotState = rawMappedMessagesRef.current;
+      if (snapshotState.conversationId !== activeConvId || snapshotState.docs.length === 0) {
+        return;
+      }
+      decryptAndApplyDocs(snapshotState.docs);
+      if (
+        retryAttachments &&
+        snapshotState.docs.some((m) => m.attachments?.some((a) => a.is_encrypted))
+      ) {
+        resolveAndCacheAttachments(snapshotState.docs);
+      }
+    };
+
+    // Proactively sync E2EE keys & wrapped device entries when opening the conversation
+    void ensureConversationKeysSynced(activeConvId, participantsList || undefined);
+
     const unsubMessages = onSnapshot(
       messagesQuery,
       (snapshot) => {
@@ -285,59 +375,14 @@ export function useConversationMessages({
           (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
         );
 
-        const applyMessagesState = (resolvedMessages: ExtendedMessage[]) => {
-          if (!isEffectActive) return;
-          setThreadState((prev) => ({
-            conversationId: activeConvId,
-            rawMessages: resolvedMessages,
-            nestedReactionsByMsg:
-              prev.conversationId === activeConvId ? prev.nestedReactionsByMsg : {},
-            legacyReactionsByMsg:
-              prev.conversationId === activeConvId ? prev.legacyReactionsByMsg : {},
-            otherLastReadAt:
-              prev.conversationId === activeConvId ? prev.otherLastReadAt : null,
-            error: null,
-          }));
+        // Preserve raw ciphertexts so incoming key updates can immediately re-decrypt pending messages
+        rawMappedMessagesRef.current = {
+          conversationId: activeConvId,
+          docs: parsed,
         };
 
-        const needsAsyncDecryption = parsed.some(
-          (m) => isE2eePayload(m.content) || isE2eePayload(m.reply_to?.content)
-        );
-
-        if (needsAsyncDecryption) {
-          void Promise.all(parsed.map((m) => decryptExtendedMessage(m))).then((decrypted) => {
-            if (!isEffectActive) return;
-            applyMessagesState(decrypted);
-          });
-        } else {
-          applyMessagesState(parsed);
-        }
-
-        // Resolve R2 presigned URLs for any attachments in this thread
-        const allAttachments = parsed.flatMap((m) => m.attachments || []);
-        if (allAttachments.length > 0) {
-          resolveAttachmentsSignedUrls(allAttachments).then((hydrated) => {
-            if (!isEffectActive) return;
-            const updates: Record<string, string> = {};
-            hydrated.forEach((att) => {
-              if (att.signedUrl) {
-                updates[att.storage_path] = att.signedUrl;
-              }
-            });
-            if (Object.keys(updates).length > 0) {
-              setSignedUrlsByPath((prev) => {
-                let changed = false;
-                for (const [k, v] of Object.entries(updates)) {
-                  if (prev[k] !== v) {
-                    changed = true;
-                    break;
-                  }
-                }
-                return changed ? { ...prev, ...updates } : prev;
-              });
-            }
-          });
-        }
+        decryptAndApplyDocs(parsed);
+        resolveAndCacheAttachments(parsed);
 
         // Only update conversation read cursor when tab is actively visible
         const lastMsg = parsed[parsed.length - 1];
@@ -556,6 +601,118 @@ export function useConversationMessages({
       }
     );
 
+    const keysRef = collection(db, 'conversations', activeConvId, 'keys');
+    let hasSyncedInitialKeysSnap = false;
+    const unsubKeys = onSnapshot(
+      keysRef,
+      (snapshot) => {
+        if (!isEffectActive) return;
+        void Promise.all(
+          snapshot.docs.map((d) =>
+            unwrapConversationKeyBundleDoc(activeConvId, d.data() as Record<string, unknown>)
+          )
+        ).then((unwrappedFlags) => {
+          if (!isEffectActive) return;
+          const unwrappedAny = unwrappedFlags.some(Boolean);
+          const hasPendingEncrypted =
+            rawMappedMessagesRef.current.conversationId === activeConvId &&
+            rawMappedMessagesRef.current.docs.some(
+              (m) => isE2eePayload(m.content) || isE2eePayload(m.reply_to?.content)
+            );
+
+          if (unwrappedAny || (hasPendingEncrypted && snapshot.docs.length > 0)) {
+            reDecryptActiveRawDocs(true);
+          }
+
+          if (!hasSyncedInitialKeysSnap && snapshot.docs.length > 0) {
+            hasSyncedInitialKeysSnap = true;
+            void syncAllKnownEpochsForConversation(
+              activeConvId,
+              participantsList || undefined,
+              false
+            );
+          }
+        });
+      },
+      (err) => {
+        console.warn(`Keys listener note (conversations/${activeConvId}/keys):`, err.message);
+      }
+    );
+
+    const deviceWatchUids = Array.from(
+      new Set([
+        ...(participantsList || []).filter((uid) => uid && uid !== currentUserId).slice(0, 5),
+        currentUserId,
+      ])
+    ).filter(Boolean);
+
+    const lastDeviceSigByUid = new Map<string, string>();
+    const unsubPeerDevices = deviceWatchUids.map((watchUid) => {
+      const devicesRef = collection(db, 'publicProfiles', watchUid, 'devices');
+      return onSnapshot(
+        devicesRef,
+        (snapshot) => {
+          if (!isEffectActive) return;
+          const sig = snapshot.docs
+            .map((d) => {
+              const data = d.data() as Record<string, unknown>;
+              return `${d.id}:${String(data.thumbprint || '')}`;
+            })
+            .sort()
+            .join(',');
+
+          const prevSig = lastDeviceSigByUid.get(watchUid);
+          lastDeviceSigByUid.set(watchUid, sig);
+
+          if (prevSig === undefined) {
+            if (snapshot.docs.length > 0) {
+              void syncAllKnownEpochsForConversation(
+                activeConvId,
+                participantsList || undefined,
+                false
+              );
+            }
+          } else if (prevSig !== sig) {
+            invalidateConversationWrapSyncCache(activeConvId);
+            void syncAllKnownEpochsForConversation(
+              activeConvId,
+              participantsList || undefined,
+              true
+            );
+          }
+        },
+        (err) => {
+          console.warn(
+            `Device listener note (publicProfiles/${watchUid}/devices):`,
+            err.message
+          );
+        }
+      );
+    });
+
+    let keyEventDebounceTimer: number | null = null;
+    const handleKeysUpdated = (event: Event) => {
+      if (!isEffectActive) return;
+      const customEvent = event as CustomEvent<{ conversationId?: string }>;
+      if (
+        customEvent.detail?.conversationId &&
+        customEvent.detail.conversationId !== activeConvId
+      ) {
+        return;
+      }
+      if (keyEventDebounceTimer !== null) {
+        window.clearTimeout(keyEventDebounceTimer);
+      }
+      keyEventDebounceTimer = window.setTimeout(() => {
+        keyEventDebounceTimer = null;
+        reDecryptActiveRawDocs(true);
+      }, 40);
+    };
+
+    if (typeof window !== 'undefined') {
+      window.addEventListener('silica:e2ee-keys-updated', handleKeysUpdated);
+    }
+
     // Reset per-conversation read tracking & per-message reaction listeners when switching conversations
     markedReadIdsRef.current.clear();
     pendingReadIdsRef.current.clear();
@@ -576,6 +733,15 @@ export function useConversationMessages({
       unsubMessages();
       unsubLegacyReactions();
       unsubMembers();
+      unsubKeys();
+      unsubPeerDevices.forEach((unsub) => unsub());
+      if (keyEventDebounceTimer !== null) {
+        window.clearTimeout(keyEventDebounceTimer);
+        keyEventDebounceTimer = null;
+      }
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('silica:e2ee-keys-updated', handleKeysUpdated);
+      }
       activeSubs.forEach((unsub) => unsub());
       activeSubs.clear();
       if (flushReadTimerRef.current !== null) {

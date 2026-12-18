@@ -40,6 +40,7 @@ import {
   decryptTextForConversation,
   encryptPreviewBounded,
   encryptTextForConversation,
+  ensureConversationKeysSynced,
   getCachedDecryptedText,
   isE2eePayload,
   isE2eeV2Payload,
@@ -391,6 +392,71 @@ export async function sendMessage(
   const newMsgRef = doc(msgColRef);
 
   try {
+    // Ensure parent conversation document exists BEFORE key sync/encryption so /keys writes pass isConversationMember
+    const convRef = doc(db, 'conversations', conversationId);
+    let effectiveParticipants = Array.from(new Set(participants.map(String).filter(Boolean)));
+    let convExists = false;
+
+    try {
+      const convSnap = await getDoc(convRef);
+      if (convSnap.exists()) {
+        convExists = true;
+        const convData = convSnap.data() as Record<string, unknown>;
+        if (Array.isArray(convData.participants) && convData.participants.length > 0) {
+          effectiveParticipants = Array.from(
+            new Set(convData.participants.map(String).filter(Boolean))
+          );
+        }
+      }
+    } catch {
+      convExists = false;
+    }
+
+    if (!convExists && conversationId.startsWith('dm_') && effectiveParticipants.length >= 2) {
+      const sortedPair = effectiveParticipants.slice().sort().slice(0, 2);
+      if (sortedPair.length === 2) {
+        try {
+          await setDoc(convRef, {
+            type: 'direct',
+            participantA: sortedPair[0],
+            participantB: sortedPair[1],
+            participants: sortedPair,
+            createdBy: senderId,
+            lastMessageText: '',
+            lastMessageSenderId: senderId,
+            lastMessageAt: serverTimestamp(),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          effectiveParticipants = sortedPair;
+          await Promise.allSettled(
+            sortedPair.map((uid) =>
+              setDoc(
+                doc(db, 'conversations', conversationId, 'members', uid),
+                {
+                  conversationId,
+                  userId: uid,
+                  participants: sortedPair,
+                  role: 'member',
+                  joinedAt: serverTimestamp(),
+                  lastReadAt: uid === senderId ? serverTimestamp() : null,
+                  updatedAt: serverTimestamp(),
+                },
+                { merge: true }
+              )
+            )
+          );
+        } catch {
+          // Recovery block below handles concurrent creation
+        }
+      }
+    }
+
+    // Sync device wraps and ensure key bundle is persisted before encrypting content
+    if (resolvedType !== 'system') {
+      await ensureConversationKeysSynced(conversationId, effectiveParticipants);
+    }
+
     // Encrypt outgoing message content and quoted reply excerpt via SubtleCrypto AES-256-GCM (v2)
     const shouldEncrypt = resolvedType !== 'system';
     const persistedContent =
@@ -431,7 +497,7 @@ export async function sendMessage(
     const docPayload: Record<string, unknown> = {
       conversationId,
       senderId,
-      participants,
+      participants: effectiveParticipants,
       content: persistedContent,
       messageType: resolvedType,
       replyToMessageId: replyToMessageId ? replyToMessageId.slice(0, 128) : '',
@@ -460,7 +526,6 @@ export async function sendMessage(
       await setDoc(newMsgRef, docPayload);
     } catch (firstWriteErr: unknown) {
       // Recover cleanly from participant mismatch, uncreated DM doc, or stale deleted replyToMessageId
-      const convRef = doc(db, 'conversations', conversationId);
       const convSnap = await getDoc(convRef).catch(() => null);
       if (convSnap && convSnap.exists()) {
         const convData = convSnap.data() as Record<string, unknown>;
@@ -498,6 +563,7 @@ export async function sendMessage(
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
+          await ensureConversationKeysSynced(conversationId, sortedPair);
           docPayload.participants = sortedPair;
           await setDoc(newMsgRef, docPayload);
         } else {

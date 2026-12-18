@@ -2,8 +2,7 @@
 
 import * as React from 'react';
 import * as THREE from 'three';
-import { GLTFLoader, type GLTF } from 'three/addons/loaders/GLTFLoader.js';
-import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
+import { type GLTF } from 'three/addons/loaders/GLTFLoader.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
   downgradeEagleDeviceTier,
@@ -24,25 +23,9 @@ THREE.Cache.enabled = true;
 
 // Shared in-memory parsed GLTF cache for zero-latency flight launch
 const gltfCache = new Map<string, GLTF>();
-const externalProbeAttempted = new Set<string>();
-let sharedDracoLoader: DRACOLoader | null = null;
-
-function getConfiguredGLTFLoader(): GLTFLoader {
-  const loader = new GLTFLoader();
-  if (!sharedDracoLoader) {
-    sharedDracoLoader = new DRACOLoader();
-    sharedDracoLoader.setDecoderPath(
-      'https://www.gstatic.com/draco/versioned/decoders/1.5.6/'
-    );
-  }
-  loader.setDRACOLoader(sharedDracoLoader);
-  return loader;
-}
 
 /**
- * Returns the cached GLTF immediately (building the in-memory movie-grade rigged 3D eagle
- * synchronously if not yet cached) so tap-to-flight latency is 0ms.
- * Also probes once in the background for an optional custom /public/models/eagle.glb file.
+ * Returns the cached procedural rigged 3D eagle GLTF synchronously for 0ms tap-to-flight latency.
  */
 export function getOrBuildInstantEagleGLTF(tier: 'high' | 'mid'): GLTF {
   const url =
@@ -53,29 +36,6 @@ export function getOrBuildInstantEagleGLTF(tier: 'high' | 'mid'): GLTF {
   if (!cached) {
     cached = buildInMemoryRiggedEagleGLTF(isHighTier);
     gltfCache.set(url, cached);
-  }
-
-  // Background check once per session in case a custom GLB was placed in /public/models/
-  if (typeof window !== 'undefined' && !externalProbeAttempted.has(url)) {
-    externalProbeAttempted.add(url);
-    fetch(url, { method: 'HEAD' })
-      .then((res) => {
-        if (
-          res.ok &&
-          res.headers.get('content-type')?.includes('model')
-        ) {
-          const loader = getConfiguredGLTFLoader();
-          loader.load(
-            url,
-            (loadedGltf) => {
-              gltfCache.set(url, loadedGltf);
-            },
-            undefined,
-            () => {}
-          );
-        }
-      })
-      .catch(() => {});
   }
 
   return cached;
