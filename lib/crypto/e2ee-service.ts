@@ -38,7 +38,6 @@ import { auth, db } from '@/lib/firebase/client';
 
 export const E2EE_V2_PREFIX = 'e2ee:v2:';
 export const E2EE_V1_PREFIX = 'e2ee:v1:';
-export const E2EE_ENVELOPE_PREFIX = E2EE_V2_PREFIX;
 
 const LEGACY_V1_DOMAIN_SALT_PREFIX = 'whisper-e2ee-subtle-v1::';
 const LEGACY_V1_PBKDF2_ITERATIONS = 100000;

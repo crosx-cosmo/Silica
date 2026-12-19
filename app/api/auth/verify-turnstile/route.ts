@@ -32,8 +32,22 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const secretKey =
-      (process.env.TURNSTILE_SECRET_KEY || '').trim() || DEFAULT_TEST_SECRET_KEY;
+    const configuredSecret = (process.env.TURNSTILE_SECRET_KEY || '').trim();
+    const configuredSiteKey = (process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY || '').trim();
+    const isUsingRealSiteKey =
+      Boolean(configuredSiteKey) && configuredSiteKey !== '1x00000000000000000000AA';
+
+    if (!configuredSecret && isUsingRealSiteKey) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: 'Security verification server key is not configured.',
+        },
+        { status: 503 }
+      );
+    }
+
+    const secretKey = configuredSecret || DEFAULT_TEST_SECRET_KEY;
 
     const formData = new URLSearchParams();
     formData.append('secret', secretKey);
@@ -51,6 +65,7 @@ export async function POST(req: NextRequest) {
         },
         body: formData.toString(),
         cache: 'no-store',
+        signal: AbortSignal.timeout(8000),
       }
     );
 

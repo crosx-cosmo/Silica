@@ -12,10 +12,12 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
   onSnapshot,
   query,
   serverTimestamp,
   setDoc,
+  Timestamp,
   updateDoc,
   where,
   type Unsubscribe,
@@ -688,39 +690,137 @@ export async function pinConversationMessage(params: {
   }
 }
 
+function generateSecureInviteCode(length = 16): string {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+  const bytes = new Uint8Array(length);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < length; i++) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  let code = '';
+  for (let i = 0; i < length; i++) {
+    code += alphabet[bytes[i] % alphabet.length];
+  }
+  return code;
+}
+
 /**
- * Allows a user to join a group via its Group Invite Link / Invite Code and posts a WhatsApp-style join message.
+ * Generates (or rotates & revokes the old) expiring group invite code.
+ * Only group admins or the group creator can rotate the link.
+ */
+export async function rotateGroupInviteCode(params: {
+  conversationId: string;
+  actorId: string;
+  previousCode?: string | null;
+  expiresInHours?: number;
+}): Promise<{ success: boolean; code?: string; expiresAtIso?: string; error?: string }> {
+  const { conversationId, actorId, previousCode, expiresInHours = 168 } = params;
+  if (!conversationId || !actorId) {
+    return { success: false, error: 'Missing group or user context.' };
+  }
+  const safeHours = Math.max(1, Math.min(expiresInHours, 24 * 30));
+  const expiresAtDate = new Date(Date.now() + safeHours * 60 * 60 * 1000);
+  const newCode = generateSecureInviteCode(16);
+
+  try {
+    // 1. Revoke old code if provided (best-effort)
+    if (previousCode && previousCode.trim().length >= 10) {
+      await updateDoc(doc(db, 'groupInvites', previousCode.trim()), {
+        isRevoked: true,
+      }).catch(() => {});
+    }
+
+    // 2. Create fresh unguessable invite token doc
+    await setDoc(doc(db, 'groupInvites', newCode), {
+      code: newCode,
+      conversationId,
+      createdBy: actorId,
+      isRevoked: false,
+      createdAt: serverTimestamp(),
+      expiresAt: Timestamp.fromDate(expiresAtDate),
+    });
+
+    // 3. Persist current code metadata on group doc so admins can copy/share it
+    await updateDoc(doc(db, 'conversations', conversationId), {
+      inviteCode: newCode,
+      inviteCodeExpiresAt: Timestamp.fromDate(expiresAtDate),
+      updatedAt: serverTimestamp(),
+    });
+
+    return {
+      success: true,
+      code: newCode,
+      expiresAtIso: expiresAtDate.toISOString(),
+    };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : 'Failed to rotate group invite link.';
+    return { success: false, error: msg };
+  }
+}
+
+/**
+ * Allows a user to join a group via its expiring/revocable Group Invite Code and posts a join message.
  */
 export async function joinGroupViaInviteLink(params: {
-  conversationId: string;
+  conversationId?: string;
+  inviteCode?: string;
   userId: string;
   userName?: string;
 }): Promise<{ success: boolean; conversationId?: string; error?: string }> {
-  const cleanId = params.conversationId.trim();
-  if (!cleanId || !params.userId) {
-    return { success: false, error: 'Invalid group invite link or code.' };
+  const cleanCode = (params.inviteCode || '').trim();
+  let cleanId = (params.conversationId || '').trim();
+
+  if (!params.userId) {
+    return { success: false, error: 'Sign in required to join a group.' };
   }
-  if (!cleanId.startsWith('grp_')) {
-    return { success: false, error: 'This invite link does not belong to a group chat.' };
+  if (!cleanCode) {
+    return {
+      success: false,
+      error: 'A valid invite code is required. Ask a group admin for a fresh invite link.',
+    };
   }
 
   try {
+    // Look up the unguessable invite code document
+    const inviteSnap = await getDoc(doc(db, 'groupInvites', cleanCode));
+    if (!inviteSnap.exists()) {
+      return { success: false, error: 'Invite link is invalid or has been reset.' };
+    }
+    const inviteData = inviteSnap.data() as Record<string, unknown>;
+    if (inviteData.isRevoked === true) {
+      return { success: false, error: 'This invite link has been revoked by a group admin.' };
+    }
+    const inviteExpIso = inviteData.expiresAt ? tsToIso(inviteData.expiresAt) : '';
+    const inviteExpMs = inviteExpIso ? new Date(inviteExpIso).getTime() : 0;
+    if (!inviteExpMs || inviteExpMs <= Date.now()) {
+      return { success: false, error: 'This invite link has expired. Ask an admin for a new one.' };
+    }
+
+    const tokenConvId = String(inviteData.conversationId || '').trim();
+    if (!tokenConvId.startsWith('grp_')) {
+      return { success: false, error: 'Invite link does not point to a valid group.' };
+    }
+    if (cleanId && cleanId !== tokenConvId) {
+      return { success: false, error: 'Invite code does not match this group.' };
+    }
+    cleanId = tokenConvId;
+
     const convRef = doc(db, 'conversations', cleanId);
     let alreadyMember = false;
     try {
       const existingSnap = await getDoc(convRef);
-      if (!existingSnap.exists()) {
-        return { success: false, error: 'Group not found or invite link has expired.' };
-      }
-      const existingData = existingSnap.data() as Record<string, unknown>;
-      const existingParts = Array.isArray(existingData.participants)
-        ? (existingData.participants as string[])
-        : [];
-      if (existingParts.includes(params.userId)) {
-        alreadyMember = true;
+      if (existingSnap.exists()) {
+        const existingData = existingSnap.data() as Record<string, unknown>;
+        const existingParts = Array.isArray(existingData.participants)
+          ? (existingData.participants as string[])
+          : [];
+        if (existingParts.includes(params.userId)) {
+          alreadyMember = true;
+        }
       }
     } catch {
-      // Non-members cannot getDoc prior to joining; proceed with Action 4 arrayUnion join
+      // Non-members cannot getDoc prior to joining; proceed with Action 4 verified join
     }
 
     if (alreadyMember) {
@@ -729,6 +829,7 @@ export async function joinGroupViaInviteLink(params: {
 
     await updateDoc(convRef, {
       participants: arrayUnion(params.userId),
+      joinedViaInviteCode: cleanCode,
       updatedAt: serverTimestamp(),
     });
 
@@ -1225,6 +1326,8 @@ async function buildConversationSummaries(
           admin_ids: adminIds,
           only_admins_can_message: Boolean(data.onlyAdminsCanMessage),
           only_admins_can_edit_info: Boolean(data.onlyAdminsCanEditInfo),
+          invite_code: typeof data.inviteCode === 'string' && data.inviteCode ? data.inviteCode : null,
+          invite_code_expires_at: data.inviteCodeExpiresAt ? tsToIso(data.inviteCodeExpiresAt) : null,
           pinned_message_id: pinnedMessageId,
           pinned_message_preview: pinnedMessagePreview,
           pinned_by_name: pinnedByName,
@@ -1434,7 +1537,8 @@ export function subscribeUserConversations(
 ): Unsubscribe {
   const q = query(
     collection(db, 'conversations'),
-    where('participants', 'array-contains', currentUserId)
+    where('participants', 'array-contains', currentUserId),
+    limit(60)
   );
 
   let latestRawDocs: Array<{ id: string; data: Record<string, unknown> }> = [];
@@ -1443,14 +1547,16 @@ export function subscribeUserConversations(
   const syncedConvOnSession = new Set<string>();
   let isActive = true;
   let rebuildTimer: ReturnType<typeof setTimeout> | null = null;
+  let rebuildSeq = 0;
 
   const scheduleRebuild = () => {
     if (!isActive || latestRawDocs.length === 0) return;
     if (rebuildTimer) clearTimeout(rebuildTimer);
     rebuildTimer = setTimeout(async () => {
       if (!isActive) return;
+      const mySeq = ++rebuildSeq;
       const summaries = await buildConversationSummaries(latestRawDocs, currentUserId);
-      if (isActive) {
+      if (isActive && mySeq === rebuildSeq) {
         onData(summaries);
       }
     }, 80);
@@ -1539,8 +1645,9 @@ export function subscribeUserConversations(
         }
       });
 
+      const mySeq = ++rebuildSeq;
       const summaries = await buildConversationSummaries(rawDocs, currentUserId);
-      if (isActive) {
+      if (isActive && mySeq === rebuildSeq) {
         onData(summaries);
       }
     },

@@ -192,7 +192,11 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
     }
   }, [open, initialTab]);
 
-  const isSuperAdminAuthorized = Boolean(isAdmin && realAdminUser?.emailVerified);
+  const isSuperAdminAuthorized = Boolean(
+    isAdmin &&
+      (realAdminUser?.emailVerified ||
+        realAdminUser?.providerIds?.includes('google.com'))
+  );
 
   const isAdminPanelUnlocked = isSuperAdminAuthorized && isAdminPortalUnlocked;
 
@@ -1737,7 +1741,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                                 @{u.username}
                               </p>
                               <p className={`truncate text-[0.6875rem] ${textSecondary}`}>
-                                {u.email || `${u.username}@silica.crosx.in`}
+                                {u.email || 'Private email'}
                               </p>
                             </div>
                           </div>

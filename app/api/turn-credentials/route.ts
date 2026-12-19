@@ -48,6 +48,7 @@ export async function GET(req: NextRequest) {
             'Content-Type': 'application/json',
           },
           body: JSON.stringify({ ttl: SHORT_LIVED_TTL_SECONDS }),
+          signal: AbortSignal.timeout(6000),
         }
       );
       if (cfRes.ok) {
@@ -85,6 +86,7 @@ export async function GET(req: NextRequest) {
             'Content-Type': 'application/x-www-form-urlencoded',
           },
           body: new URLSearchParams({ Ttl: String(SHORT_LIVED_TTL_SECONDS) }).toString(),
+          signal: AbortSignal.timeout(6000),
         }
       );
       if (twRes.ok) {

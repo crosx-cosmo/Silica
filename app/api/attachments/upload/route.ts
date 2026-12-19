@@ -9,6 +9,7 @@ import {
   sanitizeHeaderFileName,
   checkAttachmentRateLimit,
   inferServerMimeType,
+  MAX_SERVER_FILE_SIZE,
 } from '@/lib/r2/client';
 
 const SIGNED_URL_TTL_SECONDS = 900; // 15 minutes
@@ -38,6 +39,17 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const contentLengthHeader = Number(req.headers.get('content-length') || '0');
+    if (
+      Number.isFinite(contentLengthHeader) &&
+      contentLengthHeader > MAX_SERVER_FILE_SIZE + 512 * 1024
+    ) {
+      return NextResponse.json(
+        { error: 'File exceeds the 100MB maximum size limit.' },
+        { status: 413 }
+      );
+    }
+
     const formData = await req.formData();
     const file = formData.get('file');
     const explicitStoragePath = formData.get('storagePath');
@@ -47,6 +59,18 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         { error: 'Missing file in upload form data.' },
         { status: 400 }
+      );
+    }
+
+    if (file.size <= 0 || file.size > MAX_SERVER_FILE_SIZE) {
+      return NextResponse.json(
+        {
+          error:
+            file.size <= 0
+              ? 'Uploaded file is empty.'
+              : 'File exceeds the 100MB maximum size limit.',
+        },
+        { status: file.size <= 0 ? 400 : 413 }
       );
     }
 
@@ -84,20 +108,22 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const arrayBuffer = await file.arrayBuffer();
-    const buffer = Buffer.from(arrayBuffer);
-    const headerBytes = new Uint8Array(arrayBuffer.slice(0, 16));
+    const headerSlice = await file.slice(0, 16).arrayBuffer();
+    const headerBytes = new Uint8Array(headerSlice);
     const normalizedMime = inferServerMimeType(file.name, file.type);
 
     const fileCheck = validateServerUploadFile(
       normalizedMime,
-      buffer.byteLength,
+      file.size,
       headerBytes,
       file.name
     );
     if (!fileCheck.valid) {
       return NextResponse.json({ error: fileCheck.error }, { status: 400 });
     }
+
+    const arrayBuffer = await file.arrayBuffer();
+    const buffer = Buffer.from(arrayBuffer);
 
     const isInlineSafeMedia =
       (normalizedMime.startsWith('image/') && normalizedMime !== 'image/svg+xml') ||

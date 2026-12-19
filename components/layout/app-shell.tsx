@@ -176,7 +176,18 @@ import {
   lockBiometricVaultSession,
   registerWebAuthnPasskey,
   removeStoredPasskey,
+  getVaultAutoLockMinutes,
 } from '@/lib/services/webauthn-service';
+import { clearLocalSearchIndex } from '@/lib/services/local-search-index';
+import {
+  getOfflineQueue,
+  removeOfflineMessage,
+  incrementOfflineRetry,
+} from '@/lib/services/offline-queue-service';
+import {
+  getDueScheduledMessages,
+  cancelScheduledMessage,
+} from '@/lib/services/scheduled-messages-service';
 import {
   User,
   LogOut,
@@ -406,10 +417,16 @@ export function AppShell() {
   const [presenceClockMs, setPresenceClockMs] = React.useState<number>(() => Date.now());
 
   React.useEffect(() => {
-    const id = window.setInterval(() => {
+    const updateClock = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       setPresenceClockMs(Date.now());
-    }, 15_000);
-    return () => window.clearInterval(id);
+    };
+    const id = window.setInterval(updateClock, 15_000);
+    document.addEventListener('visibilitychange', updateClock);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', updateClock);
+    };
   }, []);
 
   const conversations = React.useMemo(() => {
@@ -1391,29 +1408,40 @@ export function AppShell() {
   );
 
   const handleJoinGroupByInvite = React.useCallback(
-    async (inviteCodeOrLink: string): Promise<boolean> => {
+    async (inviteCodeOrLink: string, explicitCode?: string): Promise<boolean> => {
       if (!user) return false;
-      let groupId = inviteCodeOrLink.trim();
+      const raw = inviteCodeOrLink.trim();
+      let groupId = '';
+      let inviteCode = (explicitCode || '').trim();
+
       try {
-        if (groupId.includes('joinGroup=')) {
+        if (raw.includes('joinGroup=') || raw.includes('code=')) {
           const parsedUrl = new URL(
-            groupId.startsWith('http') ? groupId : `https://silica.crosx.in/${groupId}`
+            raw.startsWith('http') ? raw : `https://silica.crosx.in/${raw.replace(/^\?/, '?')}`
           );
-          groupId = parsedUrl.searchParams.get('joinGroup') || groupId;
+          groupId = parsedUrl.searchParams.get('joinGroup') || '';
+          inviteCode = parsedUrl.searchParams.get('code') || inviteCode;
+        } else if (!raw.startsWith('grp_')) {
+          // User pasted a raw invite code directly
+          inviteCode = raw;
+        } else {
+          groupId = raw;
         }
       } catch {
-        // Fallback to regex extraction if URL constructor fails
-        const match = groupId.match(/joinGroup=([A-Za-z0-9_-]+)/);
-        if (match?.[1]) groupId = match[1];
+        const grpMatch = raw.match(/joinGroup=([A-Za-z0-9_-]+)/);
+        const codeMatch = raw.match(/code=([A-Za-z0-9_-]+)/);
+        if (grpMatch?.[1]) groupId = grpMatch[1];
+        if (codeMatch?.[1]) inviteCode = codeMatch[1];
       }
 
-      if (!groupId) {
-        toast.error('Invalid group invite link or code.');
+      if (!inviteCode) {
+        toast.error('Please enter a full expiring invite link or code.');
         return false;
       }
 
       const res = await joinGroupViaInviteLink({
-        conversationId: groupId,
+        conversationId: groupId || undefined,
+        inviteCode,
         userId: user.id,
         userName: profile?.display_name || user.displayName || 'Member',
       });
@@ -1456,24 +1484,149 @@ export function AppShell() {
     [user, profile?.display_name, conversations]
   );
 
-  // Automatically process ?joinGroup=<conversationId> invite links once authenticated
+  // Automatically process ?joinGroup=<conversationId>&code=<inviteCode> invite links once authenticated
   React.useEffect(() => {
     if (typeof window === 'undefined' || !user || needsEmailVerification || !isVaultBiometricallyUnlocked) {
       return;
     }
     const params = new URLSearchParams(window.location.search);
     const joinGroupParam = params.get('joinGroup');
-    if (!joinGroupParam) return;
+    const codeParam = params.get('code');
+    if (!joinGroupParam && !codeParam) return;
 
     params.delete('joinGroup');
+    params.delete('code');
     const cleanSearch = params.toString();
     const cleanUrl = `${window.location.pathname}${cleanSearch ? `?${cleanSearch}` : ''}${window.location.hash}`;
     window.history.replaceState(window.history.state, '', cleanUrl);
 
     queueMicrotask(() => {
-      void handleJoinGroupByInvite(joinGroupParam);
+      void handleJoinGroupByInvite(joinGroupParam || '', codeParam || undefined);
     });
   }, [user, needsEmailVerification, isVaultBiometricallyUnlocked, handleJoinGroupByInvite]);
+
+  // Panic Lock Shortcut (Ctrl+Shift+L / Cmd+Shift+L) + Idle Auto-Lock Timer
+  React.useEffect(() => {
+    if (typeof window === 'undefined' || !user?.id || !isVaultBiometricallyUnlocked) return;
+    const uid = user.id;
+
+    const handlePanicKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'l') {
+        e.preventDefault();
+        clearLocalSearchIndex();
+        lockBiometricVaultSession(uid);
+        toast.success('Vault locked! (Panic Lock)');
+      }
+    };
+    window.addEventListener('keydown', handlePanicKey);
+
+    let lastActivityAt = Date.now();
+    const markActivity = () => {
+      lastActivityAt = Date.now();
+    };
+    window.addEventListener('pointerdown', markActivity, { passive: true });
+    window.addEventListener('keydown', markActivity, { passive: true });
+
+    const idleTimer = window.setInterval(() => {
+      const mins = getVaultAutoLockMinutes(uid);
+      if (mins <= 0) return;
+      if (Date.now() - lastActivityAt >= mins * 60_000) {
+        clearLocalSearchIndex();
+        lockBiometricVaultSession(uid);
+        toast.success(`Vault auto-locked after ${mins} min idle`);
+      }
+    }, 10_000);
+
+    return () => {
+      window.removeEventListener('keydown', handlePanicKey);
+      window.removeEventListener('pointerdown', markActivity);
+      window.removeEventListener('keydown', markActivity);
+      window.clearInterval(idleTimer);
+    };
+  }, [user?.id, isVaultBiometricallyUnlocked]);
+
+  // Offline Queue Auto-Flush on reconnect + Scheduled Silent Messages Dispatcher
+  React.useEffect(() => {
+    if (typeof window === 'undefined' || !user?.id) return;
+    const uid = user.id;
+    let flushing = false;
+
+    const flushOffline = async () => {
+      if (flushing || !navigator.onLine) return;
+      const queued = getOfflineQueue(uid);
+      if (queued.length === 0) return;
+      flushing = true;
+      let sent = 0;
+      try {
+        for (const item of queued) {
+          const res = await sendFirestoreMessage({
+            conversationId: item.conversationId,
+            senderId: uid,
+            participants: item.participants,
+            content: item.content,
+            replyToMessageId: item.replyToMessageId || null,
+            isSilent: item.isSilent,
+          });
+          if (res.message && !res.error) {
+            removeOfflineMessage(uid, item.id);
+            sent += 1;
+          } else {
+            incrementOfflineRetry(uid, item.id, res.error);
+          }
+        }
+        if (sent > 0) {
+          toast.success(`Back online — delivered ${sent} queued message${sent > 1 ? 's' : ''}!`);
+        }
+      } finally {
+        flushing = false;
+      }
+    };
+
+    let dispatchingSched = false;
+    const dispatchDueScheduled = async () => {
+      if (dispatchingSched || !navigator.onLine) return;
+      const due = getDueScheduledMessages(uid);
+      if (due.length === 0) return;
+      dispatchingSched = true;
+      try {
+        for (const item of due) {
+          const res = await sendFirestoreMessage({
+            conversationId: item.conversationId,
+            senderId: uid,
+            participants: item.participants,
+            content: item.content,
+            replyToMessageId: item.replyToMessageId || null,
+            isSilent: item.isSilent,
+          });
+          if (res.message && !res.error) {
+            cancelScheduledMessage(uid, item.id);
+            toast.success(
+              `Scheduled message sent${item.conversationTitle ? ` to ${item.conversationTitle}` : ''}`
+            );
+          }
+        }
+      } finally {
+        dispatchingSched = false;
+      }
+    };
+
+    const handleOnline = () => {
+      void flushOffline();
+      void dispatchDueScheduled();
+    };
+    window.addEventListener('online', handleOnline);
+    void flushOffline();
+    void dispatchDueScheduled();
+
+    const schedInterval = window.setInterval(() => {
+      void dispatchDueScheduled();
+    }, 15_000);
+
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.clearInterval(schedInterval);
+    };
+  }, [user?.id]);
 
   const handleReplyToStory = React.useCallback(
     async (authorId: string, replyText: string) => {

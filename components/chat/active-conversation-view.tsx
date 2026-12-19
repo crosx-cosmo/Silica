@@ -28,6 +28,23 @@ import {
 } from '@/lib/services/chat-theme-service';
 import type { OnlineCallMode } from '@/components/chat/call/online-call-modal';
 import { AdminBadge, isAdminUserProfile } from '@/components/ui/admin-badge';
+import {
+  indexDecryptedConversationMessages,
+  searchLocalDecryptedMessages,
+} from '@/lib/services/local-search-index';
+import {
+  getOfflineQueue,
+  removeOfflineMessage,
+  subscribeOfflineQueue,
+  type QueuedOfflineMessage,
+} from '@/lib/services/offline-queue-service';
+import {
+  getScheduledMessages,
+  scheduleMessageLocal,
+  cancelScheduledMessage,
+  subscribeScheduledMessages,
+  type ScheduledMessageItem,
+} from '@/lib/services/scheduled-messages-service';
 
 const ConversationDetailsPanel = dynamic(
   () =>
@@ -321,6 +338,70 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
     disappearingTimerSeconds: activeDisappearingTimer,
   });
 
+  // Maintain RAM-only local decrypted search index for instant encrypted history lookup
+  React.useEffect(() => {
+    if (!conversation.id || allMessages.length === 0) return;
+    indexDecryptedConversationMessages(conversation.id, allMessages);
+  }, [conversation.id, allMessages]);
+
+  // Subscribe to offline message queue & scheduled silent messages scoped to current chat
+  const [offlineItems, setOfflineItems] = React.useState<QueuedOfflineMessage[]>([]);
+  const [scheduledItems, setScheduledItems] = React.useState<ScheduledMessageItem[]>([]);
+  const [isRetryingOffline, setIsRetryingOffline] = React.useState(false);
+
+  React.useEffect(() => {
+    if (!user?.id) {
+      setOfflineItems([]);
+      setScheduledItems([]);
+      return;
+    }
+    const syncOffline = () => {
+      setOfflineItems(
+        getOfflineQueue(user.id).filter((q) => q.conversationId === conversation.id)
+      );
+    };
+    const syncSched = () => {
+      setScheduledItems(
+        getScheduledMessages(user.id).filter((s) => s.conversationId === conversation.id)
+      );
+    };
+    syncOffline();
+    syncSched();
+    const unsubOff = subscribeOfflineQueue(syncOffline);
+    const unsubSched = subscribeScheduledMessages(syncSched);
+    return () => {
+      unsubOff();
+      unsubSched();
+    };
+  }, [user?.id, conversation.id]);
+
+  const handleRetryOfflineQueue = React.useCallback(async () => {
+    if (!user?.id || offlineItems.length === 0 || isRetryingOffline) return;
+    setIsRetryingOffline(true);
+    let sentCount = 0;
+    try {
+      for (const item of offlineItems) {
+        const res = await sendMessage(
+          item.content,
+          item.replyToMessageId || null,
+          undefined,
+          { isSilent: item.isSilent }
+        );
+        if (res.success && !res.queuedOffline) {
+          removeOfflineMessage(user.id, item.id);
+          sentCount += 1;
+        }
+      }
+      if (sentCount > 0) {
+        toast.success(`Sent ${sentCount} queued offline message${sentCount > 1 ? 's' : ''}!`);
+      } else {
+        toast.error('Still offline — will auto-retry when connected.');
+      }
+    } finally {
+      setIsRetryingOffline(false);
+    }
+  }, [user?.id, offlineItems, isRetryingOffline, sendMessage]);
+
   const typingDisplayText = React.useMemo(() => {
     if (typingUserNames.length === 0) return '';
     if (!isGroup) return `${displayName} is composing a message`;
@@ -388,12 +469,19 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
     for (let i = allMessages.length - 1; i >= 0; i--) {
       const m = allMessages[i];
       if (m.deleted_at) continue;
-      const textHit = (m.content || '').toLowerCase().includes(lower);
-      const fileHit = (m.attachments || []).some((att) =>
-        att.file_name.toLowerCase().includes(lower)
-      );
-      if (textHit || fileHit) {
+      const content = m.content;
+      if (content && content.toLowerCase().includes(lower)) {
         hits.push(m.id);
+        continue;
+      }
+      const attachments = m.attachments;
+      if (attachments) {
+        for (let j = 0; j < attachments.length; j++) {
+          if (attachments[j].file_name.toLowerCase().includes(lower)) {
+            hits.push(m.id);
+            break;
+          }
+        }
       }
     }
     return hits;
@@ -1571,20 +1659,13 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
                       query: nextVal,
                       matchIndex: 0,
                     });
-                    const trimmed = nextVal.trim().toLowerCase();
-                    if (trimmed) {
-                      for (let i = allMessages.length - 1; i >= 0; i--) {
-                        const m = allMessages[i];
-                        if (m.deleted_at) continue;
-                        if (
-                          (m.content || '').toLowerCase().includes(trimmed) ||
-                          (m.attachments || []).some((a) =>
-                            a.file_name.toLowerCase().includes(trimmed)
-                          )
-                        ) {
-                          scrollToMessageElement(m.id, false);
-                          break;
-                        }
+                    if (nextVal.trim()) {
+                      const firstHit = searchLocalDecryptedMessages(nextVal, {
+                        conversationId: conversation.id,
+                        limit: 1,
+                      })[0];
+                      if (firstHit) {
+                        scrollToMessageElement(firstHit.messageId, false);
                       }
                     }
                   }}
@@ -1597,7 +1678,7 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
                       handleToggleSearch();
                     }
                   }}
-                  placeholder="Search messages or filenames in this chat..."
+                  placeholder="Search encrypted messages locally (RAM-only)..."
                   className="flex-1 min-w-0 bg-transparent text-xs text-[#1D1B2B] placeholder:text-[#9893AE] focus:outline-none dark:text-white"
                 />
 
@@ -1993,21 +2074,70 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
             </div>
           </div>
         ) : (
-          <MessageComposer
-            composerRef={composerRef}
-            conversationId={conversation.id}
-            onSendMessage={sendMessage}
-            replyingTo={replyingTo}
-            onCancelReply={() => setReplyingTo(null)}
-            onTyping={notifyTyping}
-            onStopTyping={clearTyping}
-            disabled={!user || migrationNeeded}
-            placeholder={
-              migrationNeeded
-                ? 'Check connection diagnostics to enable messaging...'
-                : 'Type a Message'
-            }
-          />
+          <>
+            {offlineItems.length > 0 && (
+              <div className="shrink-0 flex items-center justify-between gap-2 border-t border-amber-500/25 bg-amber-500/10 px-3.5 py-2 text-xs text-amber-800 dark:text-amber-200">
+                <span className="truncate font-medium">
+                  {offlineItems.length} message{offlineItems.length > 1 ? 's' : ''} queued offline — auto-sends when back online
+                </span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={isRetryingOffline}
+                    onClick={() => void handleRetryOfflineQueue()}
+                    className="rounded-lg bg-amber-600 px-2.5 py-1 text-[0.65rem] font-bold text-white hover:bg-amber-500 disabled:opacity-50 cursor-pointer"
+                  >
+                    {isRetryingOffline ? 'Sending…' : 'Retry'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!user?.id) return;
+                      offlineItems.forEach((it) => removeOfflineMessage(user.id, it.id));
+                    }}
+                    className="rounded-lg px-2 py-1 text-[0.65rem] font-semibold hover:bg-amber-500/20 cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                </div>
+              </div>
+            )}
+            <MessageComposer
+              composerRef={composerRef}
+              conversationId={conversation.id}
+              onSendMessage={sendMessage}
+              onScheduleMessage={(sched) => {
+                if (!user?.id || !conversation.participants?.length) return;
+                scheduleMessageLocal({
+                  userId: user.id,
+                  conversationId: conversation.id,
+                  conversationTitle: displayName,
+                  participants: conversation.participants,
+                  content: sched.content,
+                  replyToMessageId: sched.replyToMessageId,
+                  sendAt: sched.sendAt,
+                  isSilent: sched.isSilent,
+                });
+              }}
+              scheduledCount={scheduledItems.length}
+              scheduledItems={scheduledItems}
+              onCancelScheduled={(id) => {
+                if (!user?.id) return;
+                cancelScheduledMessage(user.id, id);
+                toast.success('Scheduled message cancelled');
+              }}
+              replyingTo={replyingTo}
+              onCancelReply={() => setReplyingTo(null)}
+              onTyping={notifyTyping}
+              onStopTyping={clearTyping}
+              disabled={!user || migrationNeeded}
+              placeholder={
+                migrationNeeded
+                  ? 'Check connection diagnostics to enable messaging...'
+                  : 'Type a Message'
+              }
+            />
+          </>
         )}
       </motion.div>
 

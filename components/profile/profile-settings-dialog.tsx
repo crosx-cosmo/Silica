@@ -21,11 +21,20 @@ import {
   Camera,
   Upload,
   RotateCcw,
+  Timer,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { isValidUsername, sanitizeUsername, isValidPassword } from '@/lib/validation';
 import { compressAvatarImageFile } from '@/lib/utils/image-compressor';
 import { PremiumSwitch } from '@/components/ui/theme-toggle';
+import { LinkedDevicesCard } from '@/components/profile/linked-devices-card';
+import {
+  getVaultAutoLockMinutes,
+  setVaultAutoLockMinutes,
+  lockBiometricVaultSession,
+  VALID_AUTO_LOCK_MINUTES,
+  type AutoLockMinutes,
+} from '@/lib/services/webauthn-service';
 
 interface ProfileSettingsDialogProps {
   open: boolean;
@@ -461,6 +470,44 @@ function ProfileSettingsForm({ onClose }: { onClose: () => void }) {
         />
       </div>
 
+      {/* Vault Auto-Lock Timer & Panic Lock Shortcut */}
+      <div className="rounded-xl border border-zinc-200/80 bg-zinc-50/60 p-3 dark:border-zinc-800/80 dark:bg-zinc-900/40 space-y-2 text-left">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <Timer className="h-3.5 w-3.5 text-violet-600 dark:text-[#D9F99D] shrink-0" />
+            <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+              Vault Auto-Lock Timer
+            </span>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              if (!user?.id) return;
+              lockBiometricVaultSession(user.id);
+              onClose();
+              toast.success('Vault locked! (Shortcut: Ctrl+Shift+L)');
+            }}
+            className="h-6 px-2 text-[0.65rem] gap-1"
+          >
+            <Lock className="h-3 w-3" />
+            <span>Lock Now</span>
+          </Button>
+        </div>
+        <p className="text-[0.65rem] text-zinc-500 dark:text-zinc-400">
+          Auto-lock encrypted vault when idle, or press <kbd className="rounded border border-zinc-300 px-1 py-0.5 font-mono text-[0.6rem] dark:border-zinc-700">Ctrl+Shift+L</kbd> anytime.
+        </p>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {VALID_AUTO_LOCK_MINUTES.map((mins) => (
+            <AutoLockChip key={mins} minutes={mins} userId={user?.id} />
+          ))}
+        </div>
+      </div>
+
+      {/* Linked Devices Manager + Remote Logout */}
+      <LinkedDevicesCard userId={user?.id} />
+
       {/* Password Update (Only shown for Email & Password accounts) */}
       {hasPasswordProvider && (
         <div className="rounded-xl border border-zinc-200/80 p-3 dark:border-zinc-800/80 space-y-3">
@@ -552,5 +599,46 @@ function ProfileSettingsForm({ onClose }: { onClose: () => void }) {
         </div>
       </div>
     </form>
+  );
+}
+
+function AutoLockChip({
+  minutes,
+  userId,
+}: {
+  minutes: AutoLockMinutes;
+  userId?: string | null;
+}) {
+  const [selected, setSelected] = useState<AutoLockMinutes>(() =>
+    getVaultAutoLockMinutes(userId)
+  );
+  useEffect(() => {
+    const sync = () => setSelected(getVaultAutoLockMinutes(userId));
+    window.addEventListener('silica:autolock-change', sync);
+    return () => window.removeEventListener('silica:autolock-change', sync);
+  }, [userId]);
+
+  const isActive = selected === minutes;
+  return (
+    <button
+      type="button"
+      onClick={() => {
+        setVaultAutoLockMinutes(minutes, userId);
+        setSelected(minutes);
+        window.dispatchEvent(new Event('silica:autolock-change'));
+        toast.success(
+          minutes === 0
+            ? 'Vault auto-lock disabled'
+            : `Vault will auto-lock after ${minutes} min idle`
+        );
+      }}
+      className={`rounded-lg px-2.5 py-1 text-[0.68rem] font-semibold transition-colors cursor-pointer border ${
+        isActive
+          ? 'border-violet-500 bg-violet-600 text-white dark:border-[#D9F99D] dark:bg-[#D9F99D] dark:text-[#14141F]'
+          : 'border-zinc-200 bg-white text-zinc-700 hover:border-violet-300 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300'
+      }`}
+    >
+      {minutes === 0 ? 'Off' : `${minutes}m`}
+    </button>
   );
 }

@@ -47,6 +47,8 @@ export function UserSearchDialog({
 }: UserSearchDialogProps) {
   const { user: currentUser, profile: currentProfile } = useAuth();
   const [searchQuery, setSearchQuery] = React.useState('');
+  const [lastSearchedQuery, setLastSearchedQuery] = React.useState('');
+  const [hasSearched, setHasSearched] = React.useState(false);
   const [results, setResults] = React.useState<UserProfile[]>([]);
   const [isSearching, setIsSearching] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
@@ -68,6 +70,8 @@ export function UserSearchDialog({
     (nextOpen: boolean) => {
       if (!nextOpen) {
         setSearchQuery('');
+        setLastSearchedQuery('');
+        setHasSearched(false);
         setResults([]);
         setError(null);
         setSelectedUserId(null);
@@ -79,51 +83,34 @@ export function UserSearchDialog({
     [onOpenChange]
   );
 
-  React.useEffect(() => {
-    let cancelled = false;
+  const handleSearchSubmit = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
     const trimmed = searchQuery.trim();
     const cleaned = trimmed.replace(/^@/, '');
-
-    if (!cleaned || cleaned.length < 2) {
-      const clearTimer = window.setTimeout(() => {
-        if (cancelled) return;
-        setResults([]);
-        setIsSearching(false);
-        setError(null);
-      }, 0);
-      return () => {
-        cancelled = true;
-        window.clearTimeout(clearTimer);
-      };
+    if (!cleaned) {
+      setResults([]);
+      setHasSearched(false);
+      setLastSearchedQuery('');
+      setError(null);
+      return;
     }
 
-    const timer = window.setTimeout(async () => {
-      if (cancelled) return;
-      setIsSearching(true);
-      setError(null);
+    setIsSearching(true);
+    setError(null);
+    setResults([]);
+    setLastSearchedQuery(trimmed);
 
-      const response = await searchUsersByQuery(
-        trimmed,
-        currentUser?.id,
-        15
-      );
-      if (cancelled) return;
+    const response = await searchUsersByQuery(trimmed, currentUser?.id, 15);
+    setIsSearching(false);
+    setHasSearched(true);
 
-      setIsSearching(false);
-
-      if (response.error) {
-        setError(response.error);
-        setResults([]);
-      } else {
-        setResults(response.data);
-      }
-    }, 200);
-
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [searchQuery, currentUser?.id]);
+    if (response.error) {
+      setError(response.error);
+      setResults([]);
+    } else {
+      setResults(response.data);
+    }
+  };
 
   const handleCopyMyUserId = async () => {
     const idToCopy = currentProfile?.username
@@ -209,20 +196,35 @@ export function UserSearchDialog({
           </div>
         )}
 
-        {/* Search Input */}
-        <div className="relative">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#7E7999]" />
-          <Input
-            placeholder="Search exact User ID, @username, or display name..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            className="pl-9 pr-9"
-            autoFocus
-          />
-          {isSearching && (
-            <Loader2 className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-[#6D5CE7]" />
-          )}
-        </div>
+        {/* Search Form — Exact Match Only (no live suggestions while typing) */}
+        <form onSubmit={(e) => void handleSearchSubmit(e)} className="flex items-center gap-2">
+          <div className="relative flex-1 min-w-0">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#7E7999]" />
+            <Input
+              placeholder="Enter exact full User ID, @username, or full name..."
+              value={searchQuery}
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+                setResults([]);
+                setHasSearched(false);
+                setError(null);
+              }}
+              className="pl-9 pr-3"
+              autoFocus
+            />
+          </div>
+          <Button
+            type="submit"
+            disabled={isSearching || !searchQuery.trim().replace(/^@/, '')}
+            className="h-9 shrink-0 rounded-xl bg-[#6D5CE7] px-3.5 text-xs font-bold text-white hover:bg-[#5B4AD1] disabled:opacity-50 cursor-pointer"
+          >
+            {isSearching ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              'Search'
+            )}
+          </Button>
+        </form>
 
         {/* Error Display */}
         {error && (
@@ -232,27 +234,32 @@ export function UserSearchDialog({
           </div>
         )}
 
-        {/* Results Container */}
+        {/* Results Container — Hidden suggestions until exact search is submitted */}
         <div className="max-h-72 overflow-y-auto divide-y divide-[#ECEAF7] rounded-xl border border-[#ECEAF7] bg-[#FAF9FF] dark:divide-[#26243A] dark:border-[#26243A] dark:bg-[#151422]">
-          {searchQuery.trim().replace(/^@/, '').length < 2 ? (
+          {!hasSearched && !isSearching ? (
             <div className="flex flex-col items-center justify-center py-9 px-4 text-center">
               <div className="mb-2.5 flex h-10 w-10 items-center justify-center rounded-full bg-[#EFEAFF] text-[#6D5CE7] dark:bg-[#25213D] dark:text-[#D9F99D]">
                 <AtSign className="h-5 w-5" />
               </div>
               <p className="text-xs font-semibold text-[#1D1B2B] dark:text-white">
-                Search by User ID or @username
+                Type exact full User ID, @username, or full name
               </p>
               <p className="mt-1 text-[0.6875rem] text-[#7E7999] dark:text-[#9D98B5]">
-                Status, Stories, and Conversations are private to confirmed friends only.
+                Press Search (or Enter). No suggestions appear until an exact match is found.
               </p>
             </div>
-          ) : !isSearching && results.length === 0 && !error ? (
+          ) : isSearching ? (
+            <div className="flex items-center justify-center gap-2 py-9 px-4 text-xs text-[#7E7999] dark:text-[#9D98B5]">
+              <Loader2 className="h-4 w-4 animate-spin text-[#6D5CE7]" />
+              <span>Searching exact match…</span>
+            </div>
+          ) : hasSearched && results.length === 0 && !error ? (
             <div className="flex flex-col items-center justify-center py-9 px-4 text-center">
               <p className="text-xs font-semibold text-[#1D1B2B] dark:text-white">
-                No user found matching &ldquo;{searchQuery}&rdquo;
+                No exact user found for &ldquo;{lastSearchedQuery}&rdquo;
               </p>
               <p className="mt-1 text-[0.6875rem] text-[#7E7999] dark:text-[#9D98B5]">
-                Double-check the User ID or @username handle.
+                Enter the complete, exact User ID, @username, or full display name.
               </p>
             </div>
           ) : (

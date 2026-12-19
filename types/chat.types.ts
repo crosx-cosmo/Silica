@@ -19,6 +19,8 @@ export interface ConversationSummary extends Conversation {
   admin_ids?: string[];
   only_admins_can_message?: boolean;
   only_admins_can_edit_info?: boolean;
+  invite_code?: string | null;
+  invite_code_expires_at?: string | null;
   pinned_message_id?: string | null;
   pinned_message_preview?: string | null;
   pinned_by_name?: string | null;
@@ -91,6 +93,9 @@ export interface ExtendedMessage extends Omit<Message, 'reactions'> {
   starred_by?: string[];
   is_starred?: boolean;
   is_media_purged_for_storage?: boolean;
+  view_once?: boolean;
+  viewed_by?: string[];
+  is_silent?: boolean;
   reactions?: MessageReactionGroup[];
   reply_to?: QuotedMessageSummary | null;
   attachments?: MessageAttachment[];

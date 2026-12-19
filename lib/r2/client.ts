@@ -130,6 +130,7 @@ export async function verifyBearerToken(
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ idToken }),
         cache: 'no-store',
+        signal: AbortSignal.timeout(8000),
       }
     );
 
@@ -194,6 +195,7 @@ export async function verifyConversationMembershipWithToken(
         Authorization: `Bearer ${idToken}`,
       },
       cache: 'no-store',
+      signal: AbortSignal.timeout(8000),
     });
 
     if (!res.ok) {
@@ -251,6 +253,8 @@ export async function parseAndAuthorizeStoragePathAsync(
   const normalizedCheck = storagePath.trim();
   if (
     !normalizedCheck ||
+    normalizedCheck.length > 512 ||
+    /[\x00-\x1f\x7f]/.test(normalizedCheck) ||
     normalizedCheck.includes('..') ||
     normalizedCheck.startsWith('/') ||
     normalizedCheck.includes('\\')
@@ -319,6 +323,8 @@ export function parseAndAuthorizeStoragePath(
   const normalized = storagePath.trim();
   if (
     !normalized ||
+    normalized.length > 512 ||
+    /[\x00-\x1f\x7f]/.test(normalized) ||
     normalized.includes('..') ||
     normalized.startsWith('/') ||
     normalized.includes('\\')
@@ -465,6 +471,13 @@ const BLOCKED_EXECUTABLE_EXTENSIONS = new Set([
   'js',
   'mjs',
   'cjs',
+  'wasm',
+  'application',
+  'gadget',
+  'msp',
+  'reg',
+  'ps2',
+  'lnk',
 ]);
 
 const EXTENSION_TO_MIME_MAP: Record<string, string> = {
@@ -693,4 +706,22 @@ export function validateServerUploadFile(
 
 export function sanitizeHeaderFileName(name: string): string {
   return name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 120) || 'attachment';
+}
+
+/**
+ * Returns a safe ResponseContentDisposition header for signed R2 GET URLs.
+ * Only non-SVG raster images, videos, and audio files may render inline;
+ * everything else (PDF, HTML, SVG, XML, JS, archives, unknown) forces download.
+ */
+export function getSafeSignedGetDisposition(storagePath: string): string {
+  const rawName = storagePath.split('/').pop() || 'attachment';
+  const safeName = sanitizeHeaderFileName(rawName);
+  const mime = inferServerMimeType(rawName);
+  const isInlineSafeMedia =
+    (mime.startsWith('image/') && mime !== 'image/svg+xml') ||
+    mime.startsWith('video/') ||
+    mime.startsWith('audio/');
+  return isInlineSafeMedia
+    ? `inline; filename="${safeName}"`
+    : `attachment; filename="${safeName}"`;
 }

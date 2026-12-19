@@ -8,6 +8,7 @@ import {
   DISAPPEARING_TIMER_OPTIONS,
   formatDisappearingTimerLabel,
   normalizeDisappearingTimerSeconds,
+  rotateGroupInviteCode,
 } from '@/lib/services/conversation-service';
 import { fetchDiscoverableUsers } from '@/lib/services/user-service';
 import type {
@@ -54,6 +55,7 @@ import {
   Trash2,
   Share2,
   Settings2,
+  RotateCcw,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { compressAvatarImageFile } from '@/lib/utils/image-compressor';
@@ -323,19 +325,70 @@ export function ConversationDetailsPanel({
     };
   }, [messages]);
 
-  const handleCopyGroupInviteLink = async () => {
-    if (!conversation) return;
+  const [localInviteCode, setLocalInviteCode] = React.useState<{
+    convId: string;
+    code: string;
+    expiresAt: string;
+  } | null>(null);
+  const [isRotatingInvite, setIsRotatingInvite] = React.useState(false);
+
+  const activeInviteCode =
+    (localInviteCode && localInviteCode.convId === conversation?.id
+      ? localInviteCode.code
+      : conversation?.invite_code) || null;
+  const activeInviteExpiryIso =
+    (localInviteCode && localInviteCode.convId === conversation?.id
+      ? localInviteCode.expiresAt
+      : conversation?.invite_code_expires_at) || null;
+
+  const ensureInviteCodeAndCopy = async (forceRotate = false) => {
+    if (!conversation || !currentUserProfile) return;
+    let codeToShare = forceRotate ? null : activeInviteCode;
+    const expMs = activeInviteExpiryIso ? new Date(activeInviteExpiryIso).getTime() : 0;
+    const isExpired = !expMs || expMs <= Date.now();
+
+    if ((!codeToShare || isExpired || forceRotate) && isAdmin) {
+      setIsRotatingInvite(true);
+      const res = await rotateGroupInviteCode({
+        conversationId: conversation.id,
+        actorId: currentUserProfile.id,
+        previousCode: activeInviteCode,
+        expiresInHours: 168,
+      });
+      setIsRotatingInvite(false);
+      if (!res.success || !res.code) {
+        toast.error(res.error || 'Could not generate invite link.');
+        return;
+      }
+      codeToShare = res.code;
+      setLocalInviteCode({
+        convId: conversation.id,
+        code: res.code,
+        expiresAt: res.expiresAtIso || new Date(Date.now() + 7 * 86400_000).toISOString(),
+      });
+      if (forceRotate) {
+        toast.success('Old invite link revoked & new 7-day link generated!');
+      }
+    }
+
+    if (!codeToShare) {
+      toast.error('No active invite link yet. Ask a group admin to generate one.');
+      return;
+    }
+
     const origin = typeof window !== 'undefined' ? window.location.origin : '';
-    const link = `${origin}/?joinGroup=${encodeURIComponent(conversation.id)}`;
+    const link = `${origin}/?joinGroup=${encodeURIComponent(conversation.id)}&code=${encodeURIComponent(codeToShare)}`;
     try {
       await navigator.clipboard.writeText(link);
       setCopiedInviteLink(true);
-      toast.success('Group invite link copied to clipboard!');
+      if (!forceRotate) toast.success('Expiring group invite link copied!');
       window.setTimeout(() => setCopiedInviteLink(false), 2000);
     } catch {
       toast.error('Unable to copy group invite link');
     }
   };
+
+  const handleCopyGroupInviteLink = () => ensureInviteCodeAndCopy(false);
 
   const handleJoinByInviteSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -803,33 +856,57 @@ export function ConversationDetailsPanel({
         {/* Group Invite Link & Group Privacy Permissions (WhatsApp-style) */}
         {isGroup && conversation && (
           <div className="mt-4 space-y-2.5 border-t border-white/8 pt-3.5">
-            {/* Group Invite Link Card */}
+            {/* Group Invite Link Card (Expiring & Revocable) */}
             <div className="rounded-xl border border-white/10 bg-[#181623]/90 p-2.5 space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 text-[0.66rem] font-semibold uppercase tracking-wider text-[#D5D1E8]">
                   <Share2 className="h-3.5 w-3.5 text-[#D9F99D]" />
-                  <span>Group Invite Link</span>
+                  <span>Invite Link</span>
                 </span>
-                <button
-                  type="button"
-                  onClick={() => void handleCopyGroupInviteLink()}
-                  className="inline-flex items-center gap-1 rounded-lg bg-[#D9F99D] px-2.5 py-1 text-[0.65rem] font-bold text-[#1A2E05] hover:bg-[#CCF582] transition-colors cursor-pointer"
-                >
-                  {copiedInviteLink ? (
-                    <>
-                      <Check className="h-3 w-3" />
-                      <span>Copied Link</span>
-                    </>
-                  ) : (
-                    <>
-                      <Link2 className="h-3 w-3" />
-                      <span>Copy Invite Link</span>
-                    </>
+                <div className="flex items-center gap-1">
+                  {isAdmin && (
+                    <button
+                      type="button"
+                      disabled={isRotatingInvite}
+                      onClick={() => void ensureInviteCodeAndCopy(true)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-white/8 px-2 py-1 text-[0.62rem] font-semibold text-[#E5E2F5] hover:bg-white/15 disabled:opacity-50 cursor-pointer"
+                      title="Revoke old link and create a new 7-day code"
+                    >
+                      <RotateCcw className={`h-2.5 w-2.5 ${isRotatingInvite ? 'animate-spin' : ''}`} />
+                      <span>Reset</span>
+                    </button>
                   )}
-                </button>
+                  <button
+                    type="button"
+                    disabled={isRotatingInvite}
+                    onClick={() => void handleCopyGroupInviteLink()}
+                    className="inline-flex items-center gap-1 rounded-lg bg-[#D9F99D] px-2.5 py-1 text-[0.65rem] font-bold text-[#1A2E05] hover:bg-[#CCF582] transition-colors disabled:opacity-50 cursor-pointer"
+                  >
+                    {copiedInviteLink ? (
+                      <>
+                        <Check className="h-3 w-3" />
+                        <span>Copied</span>
+                      </>
+                    ) : (
+                      <>
+                        <Link2 className="h-3 w-3" />
+                        <span>Copy Link</span>
+                      </>
+                    )}
+                  </button>
+                </div>
               </div>
               <p className="text-[0.62rem] text-[#9D98B5] leading-snug">
-                Anyone with this link or code (<span className="font-mono text-[#E2DEFA]">{conversation.id}</span>) can join this group directly.
+                {activeInviteCode ? (
+                  <>
+                    Code: <span className="font-mono text-[#E2DEFA]">{activeInviteCode}</span>
+                    {activeInviteExpiryIso && (
+                      <> · Expires {new Date(activeInviteExpiryIso).toLocaleDateString([], { month: 'short', day: 'numeric' })}</>
+                    )}
+                  </>
+                ) : (
+                  'Tap Copy Link to generate a secure 7-day expiring invite link. Admins can revoke it anytime.'
+                )}
               </p>
 
               {onJoinGroupByInvite && (

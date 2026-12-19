@@ -6,6 +6,7 @@ import {
   verifyBearerToken,
   parseAndAuthorizeStoragePathAsync,
   checkAttachmentRateLimit,
+  getSafeSignedGetDisposition,
 } from '@/lib/r2/client';
 
 const SIGNED_URL_TTL_SECONDS = 900; // 15 minutes
@@ -56,6 +57,7 @@ export async function POST(req: NextRequest) {
           const command = new GetObjectCommand({
             Bucket: r2.bucketName,
             Key: storagePath,
+            ResponseContentDisposition: getSafeSignedGetDisposition(storagePath),
           });
           const signed = await getSignedUrl(r2.client, command, {
             expiresIn: SIGNED_URL_TTL_SECONDS,

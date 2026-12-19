@@ -86,6 +86,8 @@ export interface SendFirestoreMessageParams {
   attachments?: NewAttachmentPayload[];
   isForwarded?: boolean;
   ttlSeconds?: number;
+  viewOnce?: boolean;
+  isSilent?: boolean;
 }
 
 function encodeEmojiHex(emoji: string): string {
@@ -227,6 +229,11 @@ export function mapFirestoreMessageDoc(
     hidden_by: hiddenBy,
     starred_by: starredBy,
     is_media_purged_for_storage: isMediaPurgedForStorage,
+    view_once: Boolean(data.viewOnce),
+    viewed_by: Array.isArray(data.viewedBy)
+      ? (data.viewedBy as unknown[]).map(String).filter(Boolean)
+      : [],
+    is_silent: Boolean(data.isSilent),
     created_at: createdAt,
     updated_at: updatedAt,
     reactions: reactionsMap.get(id) || [],
@@ -307,6 +314,8 @@ export async function sendMessage(
     attachments = [],
     isForwarded = false,
     ttlSeconds = 0,
+    viewOnce = false,
+    isSilent = false,
   } = params;
 
   if (!conversationId || !senderId) {
@@ -521,6 +530,13 @@ export async function sendMessage(
       docPayload.expiresAt = Timestamp.fromDate(expiresAtDate);
       docPayload.ttlSeconds = effectiveTtlSeconds;
     }
+    if (viewOnce && normalizedAttachments.length > 0) {
+      docPayload.viewOnce = true;
+      docPayload.viewedBy = [];
+    }
+    if (isSilent) {
+      docPayload.isSilent = true;
+    }
 
     try {
       await setDoc(newMsgRef, docPayload);
@@ -645,6 +661,9 @@ export async function sendMessage(
         read_at: null,
         is_forwarded: Boolean(isForwarded),
         hidden_by: [],
+        view_once: Boolean(viewOnce && normalizedAttachments.length > 0),
+        viewed_by: [],
+        is_silent: Boolean(isSilent),
         created_at: nowIso,
         updated_at: nowIso,
         reactions: [],
@@ -662,6 +681,29 @@ export async function sendMessage(
     }
     const msg = err instanceof Error ? err.message : 'Failed to send message.';
     return { message: null, error: msg };
+  }
+}
+
+/**
+ * Records that a recipient has opened a View-Once media message (one-way lock via Firestore rules Action 7).
+ */
+export async function markViewOnceMediaOpened(
+  conversationId: string,
+  messageId: string,
+  viewerUid: string
+): Promise<{ success: boolean; error?: string }> {
+  if (!conversationId || !messageId || !viewerUid) {
+    return { success: false, error: 'Missing required parameters.' };
+  }
+  try {
+    await updateDoc(doc(db, 'conversations', conversationId, 'messages', messageId), {
+      viewedBy: arrayUnion(viewerUid),
+      updatedAt: serverTimestamp(),
+    });
+    return { success: true };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : 'Could not update view-once status.';
+    return { success: false, error: msg };
   }
 }
 

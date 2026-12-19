@@ -19,6 +19,9 @@ import {
   Film,
   Music,
   Plus,
+  Eye,
+  Clock,
+  BellOff,
 } from 'lucide-react';
 import {
   validateAttachmentFile,
@@ -47,8 +50,18 @@ interface MessageComposerProps {
   onSendMessage: (
     content?: string | null,
     replyToMessageId?: string | null,
-    attachments?: NewAttachmentPayload[]
+    attachments?: NewAttachmentPayload[],
+    options?: { viewOnce?: boolean; isSilent?: boolean }
   ) => Promise<{ success: boolean; error?: string }>;
+  onScheduleMessage?: (params: {
+    content: string;
+    replyToMessageId?: string | null;
+    sendAt: number;
+    isSilent: boolean;
+  }) => void;
+  scheduledCount?: number;
+  onCancelScheduled?: (id: string) => void;
+  scheduledItems?: Array<{ id: string; content: string; sendAt: number; isSilent: boolean }>;
   replyingTo?: ExtendedMessage | null;
   onCancelReply?: () => void;
   composerRef?: React.Ref<MessageComposerHandle>;
@@ -64,6 +77,10 @@ const MAX_STAGED_FILES = 15;
 export function MessageComposer({
   conversationId,
   onSendMessage,
+  onScheduleMessage,
+  scheduledCount = 0,
+  onCancelScheduled,
+  scheduledItems = [],
   replyingTo = null,
   onCancelReply,
   composerRef,
@@ -78,6 +95,10 @@ export function MessageComposer({
   const [uploadProgress, setUploadProgress] = React.useState<number | null>(null);
   const [showEmojiPicker, setShowEmojiPicker] = React.useState(false);
   const [showAttachmentMenu, setShowAttachmentMenu] = React.useState(false);
+  const [showSchedulePopover, setShowSchedulePopover] = React.useState(false);
+  const [viewOnceEnabled, setViewOnceEnabled] = React.useState(false);
+  const [silentModeEnabled, setSilentModeEnabled] = React.useState(false);
+  const [customScheduleTime, setCustomScheduleTime] = React.useState('');
   const [isRecordingVoice, setIsRecordingVoice] = React.useState(false);
   const [uploadError, setUploadError] = React.useState<string | null>(null);
 
@@ -274,15 +295,17 @@ export function MessageComposer({
     // Fast path for text-only messages: clear composer in 0ms so rapid consecutive messaging has zero lag
     if (!hasAttachments) {
       const replyTargetId = replyingTo?.id || null;
-      playMessageSentSfx();
+      const sendSilent = silentModeEnabled;
+      if (!sendSilent) playMessageSentSfx();
       setContent('');
       setUploadError(null);
+      setSilentModeEnabled(false);
       onStopTyping?.();
       if (textareaRef.current) {
         textareaRef.current.style.height = '36px';
         textareaRef.current.focus();
       }
-      void onSendMessage(trimmed, replyTargetId).then((res) => {
+      void onSendMessage(trimmed, replyTargetId, undefined, { isSilent: sendSilent }).then((res) => {
         if (!res.success) {
           toast.error(res.error || 'Failed to send message.');
         }
@@ -366,12 +389,20 @@ export function MessageComposer({
         }
       }
 
+      const sendOptions = {
+        viewOnce: viewOnceEnabled,
+        isSilent: silentModeEnabled,
+      };
+      setViewOnceEnabled(false);
+      setSilentModeEnabled(false);
+
       let finalResult: { success: boolean; error?: string } = { success: true };
       if (batches.length <= 1) {
         finalResult = await onSendMessage(
           trimmed || null,
           replyTargetId,
-          batches[0]
+          batches[0],
+          sendOptions
         );
       } else {
         for (let bIdx = 0; bIdx < batches.length; bIdx++) {
@@ -379,7 +410,8 @@ export function MessageComposer({
           const res = await onSendMessage(
             isFirstBatch ? trimmed || null : null,
             isFirstBatch ? replyTargetId : null,
-            batches[bIdx]
+            batches[bIdx],
+            sendOptions
           );
           if (!res.success) {
             finalResult = res;
@@ -836,6 +868,185 @@ export function MessageComposer({
               >
                 {remainingChars}
               </span>
+            )}
+          </div>
+
+          {/* View Once toggle — visible when media files are staged */}
+          {stagedFiles.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setViewOnceEnabled((prev) => !prev)}
+              disabled={disabled || isSubmitting}
+              className={`flex h-7 items-center gap-1 rounded-full px-2 text-[0.65rem] font-bold shrink-0 transition-colors cursor-pointer ${
+                viewOnceEnabled
+                  ? 'bg-amber-500/20 text-amber-700 ring-1 ring-amber-500/40 dark:bg-amber-400/20 dark:text-amber-300'
+                  : 'text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800'
+              }`}
+              title="Toggle One-Time View (View Once media)"
+              aria-label="Toggle View Once media"
+            >
+              <Eye className="h-3.5 w-3.5" />
+              <span>1×</span>
+            </button>
+          )}
+
+          {/* Silent / Schedule Popover Trigger */}
+          <div className="relative shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowSchedulePopover((prev) => !prev)}
+              disabled={disabled || isSubmitting}
+              className={`relative flex h-8 w-8 items-center justify-center rounded-full transition-colors cursor-pointer ${
+                showSchedulePopover || silentModeEnabled || scheduledCount > 0
+                  ? 'bg-violet-100 text-violet-700 dark:bg-[#D9F99D]/20 dark:text-[#D9F99D]'
+                  : 'text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white'
+              }`}
+              title="Schedule message or send silently"
+              aria-label="Schedule or send silently"
+            >
+              {silentModeEnabled ? (
+                <BellOff className="h-4 w-4" />
+              ) : (
+                <Clock className="h-4 w-4" />
+              )}
+              {scheduledCount > 0 && (
+                <span className="absolute -top-0.5 -right-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-violet-600 px-1 text-[0.55rem] font-bold text-white dark:bg-[#D9F99D] dark:text-[#14141F]">
+                  {scheduledCount}
+                </span>
+              )}
+            </button>
+
+            {showSchedulePopover && (
+              <div className="absolute bottom-12 right-0 z-50 w-64 rounded-2xl border border-[#E4DFF6] bg-white/98 p-2.5 text-[#1D1B2B] shadow-2xl backdrop-blur-xl dark:border-[#2E294A] dark:bg-[#171625]/98 dark:text-white space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[0.65rem] font-bold uppercase tracking-wider text-[#6D5CE7] dark:text-[#D9F99D]">
+                    Schedule &amp; Silent Send
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowSchedulePopover(false)}
+                    className="rounded-md p-0.5 text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+
+                <label className="flex items-center justify-between gap-2 rounded-xl bg-slate-100/80 px-2.5 py-1.5 text-[0.7rem] dark:bg-white/5 cursor-pointer">
+                  <span className="flex items-center gap-1.5 font-medium">
+                    <BellOff className="h-3.5 w-3.5 text-violet-500 dark:text-[#D9F99D]" />
+                    <span>Send Silently (no chime)</span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={silentModeEnabled}
+                    onChange={(e) => setSilentModeEnabled(e.target.checked)}
+                    className="h-3.5 w-3.5 accent-violet-600 dark:accent-[#D9F99D]"
+                  />
+                </label>
+
+                {onScheduleMessage && (
+                  <div className="space-y-1.5 pt-1 border-t border-slate-200/70 dark:border-white/10">
+                    <p className="text-[0.625rem] text-slate-500 dark:text-slate-400">
+                      Type a message first, then pick when to send:
+                    </p>
+                    <div className="grid grid-cols-2 gap-1">
+                      {[
+                        { label: 'In 5 min', ms: 5 * 60_000 },
+                        { label: 'In 30 min', ms: 30 * 60_000 },
+                        { label: 'In 1 hour', ms: 60 * 60_000 },
+                        { label: 'In 8 hours', ms: 8 * 60 * 60_000 },
+                      ].map((preset) => (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          disabled={!content.trim() || stagedFiles.length > 0}
+                          onClick={() => {
+                            const txt = content.trim();
+                            if (!txt) return;
+                            onScheduleMessage({
+                              content: txt,
+                              replyToMessageId: replyingTo?.id || null,
+                              sendAt: Date.now() + preset.ms,
+                              isSilent: silentModeEnabled,
+                            });
+                            setContent('');
+                            setShowSchedulePopover(false);
+                            onStopTyping?.();
+                            toast.success(`Scheduled (${preset.label})${silentModeEnabled ? ' · silent' : ''}`);
+                          }}
+                          className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[0.65rem] font-semibold hover:border-violet-400 hover:bg-violet-50 disabled:opacity-40 dark:border-white/10 dark:bg-white/5 dark:hover:border-[#D9F99D]/50 cursor-pointer"
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex items-center gap-1 pt-0.5">
+                      <input
+                        type="datetime-local"
+                        value={customScheduleTime}
+                        onChange={(e) => setCustomScheduleTime(e.target.value)}
+                        className="h-7 flex-1 min-w-0 rounded-lg border border-slate-200 bg-white px-1.5 text-[0.625rem] dark:border-white/15 dark:bg-white/5"
+                      />
+                      <button
+                        type="button"
+                        disabled={!content.trim() || !customScheduleTime || stagedFiles.length > 0}
+                        onClick={() => {
+                          const txt = content.trim();
+                          const targetMs = new Date(customScheduleTime).getTime();
+                          if (!txt || Number.isNaN(targetMs) || targetMs <= Date.now()) {
+                            toast.error('Choose a valid future date & time.');
+                            return;
+                          }
+                          onScheduleMessage({
+                            content: txt,
+                            replyToMessageId: replyingTo?.id || null,
+                            sendAt: targetMs,
+                            isSilent: silentModeEnabled,
+                          });
+                          setContent('');
+                          setCustomScheduleTime('');
+                          setShowSchedulePopover(false);
+                          onStopTyping?.();
+                          toast.success('Message scheduled!');
+                        }}
+                        className="h-7 shrink-0 rounded-lg bg-violet-600 px-2 text-[0.65rem] font-bold text-white disabled:opacity-40 dark:bg-[#D9F99D] dark:text-[#14141F] cursor-pointer"
+                      >
+                        Set
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {scheduledItems.length > 0 && onCancelScheduled && (
+                  <div className="space-y-1 pt-1.5 border-t border-slate-200/70 dark:border-white/10 max-h-28 overflow-y-auto">
+                    <p className="text-[0.6rem] font-bold uppercase tracking-wider text-slate-400">
+                      Pending ({scheduledItems.length})
+                    </p>
+                    {scheduledItems.map((item) => (
+                      <div
+                        key={item.id}
+                        className="flex items-center justify-between gap-1.5 rounded-lg bg-slate-100/80 px-2 py-1 text-[0.625rem] dark:bg-white/5"
+                      >
+                        <div className="min-w-0">
+                          <p className="truncate font-medium">{item.content}</p>
+                          <p className="text-[0.58rem] text-slate-500">
+                            {new Date(item.sendAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                            {item.isSilent ? ' · silent' : ''}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => onCancelScheduled(item.id)}
+                          className="shrink-0 rounded p-0.5 text-rose-500 hover:bg-rose-500/10 cursor-pointer"
+                          title="Cancel scheduled message"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             )}
           </div>
 

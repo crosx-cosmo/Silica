@@ -211,21 +211,40 @@ export function StoryViewerModal({
   React.useEffect(() => {
     if (!isOpen || !currentStoryId || shouldPause || isVideoStory) return;
 
-    const tickMs = 50;
-    const step = (tickMs / targetDurationMs) * 100;
+    let rafId = 0;
+    let lastTs = performance.now();
+    let elapsedMs = 0;
+    let lastUiCommitTs = 0;
+    let cancelled = false;
 
-    const interval = window.setInterval(() => {
-      setProgress((prev) => {
-        const next = prev + step;
-        if (next >= 100) {
-          window.setTimeout(() => handleNext(), 0);
-          return 100;
-        }
-        return next;
-      });
-    }, tickMs);
+    const tick = (nowTs: number) => {
+      if (cancelled) return;
+      const deltaMs = Math.max(0, Math.min(250, nowTs - lastTs));
+      lastTs = nowTs;
+      elapsedMs += deltaMs;
 
-    return () => window.clearInterval(interval);
+      const pct = Math.min(100, (elapsedMs / targetDurationMs) * 100);
+      if (pct >= 100) {
+        setProgress(100);
+        cancelled = true;
+        handleNext();
+        return;
+      }
+
+      if (nowTs - lastUiCommitTs >= 33) {
+        lastUiCommitTs = nowTs;
+        setProgress(pct);
+      }
+
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    rafId = window.requestAnimationFrame(tick);
+
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(rafId);
+    };
   }, [isOpen, currentStoryId, shouldPause, isVideoStory, targetDurationMs, handleNext]);
 
   // Keyboard navigation

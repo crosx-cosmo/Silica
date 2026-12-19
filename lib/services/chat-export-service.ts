@@ -436,13 +436,14 @@ export async function verifyAndDecryptChatArchiveJson(
       convId ? `whisper-vault::${convId}` : '',
     ].filter(Boolean);
 
+    const rawIterations = Number(parsed.iterations);
+    const safeIterations = Number.isFinite(rawIterations)
+      ? Math.min(600000, Math.max(10000, Math.floor(rawIterations)))
+      : 120000;
+
     for (const candidate of candidatePassphrases) {
       try {
-        const key = await deriveArchiveAesKey(
-          candidate,
-          salt,
-          parsed.iterations || 120000
-        );
+        const key = await deriveArchiveAesKey(candidate, salt, safeIterations);
         const decryptedBuf = await window.crypto.subtle.decrypt(
           { name: 'AES-GCM', iv: iv as unknown as BufferSource },
           key,
@@ -451,8 +452,8 @@ export async function verifyAndDecryptChatArchiveJson(
         const decodedText = new TextDecoder().decode(decryptedBuf);
         const digest = await computeSha256Hex(decodedText);
         const payload = JSON.parse(decodedText) as ChatArchivePlaintextPayload;
-        const verified =
-          !parsed.sha256PlaintextDigest || digest === parsed.sha256PlaintextDigest;
+        const hasDigest = typeof parsed.sha256PlaintextDigest === 'string' && parsed.sha256PlaintextDigest.length > 0;
+        const verified = !hasDigest || digest === parsed.sha256PlaintextDigest;
 
         return {
           verified,

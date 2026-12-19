@@ -333,11 +333,6 @@ export function registerRtdbPresenceConnection(
 const ownVisibilityByUid = new Map<string, boolean>();
 const lastTouchMsByUid = new Map<string, number>();
 
-export function setTrackedOwnPresenceVisibility(uid: string, isVisible: boolean): void {
-  if (!uid) return;
-  ownVisibilityByUid.set(uid, isVisible);
-}
-
 export function touchUserPresenceActivity(
   uid: string | null | undefined,
   options?: { isVisible?: boolean; rtdbConnected?: boolean; force?: boolean }

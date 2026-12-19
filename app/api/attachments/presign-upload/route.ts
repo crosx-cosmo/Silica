@@ -13,6 +13,8 @@ import {
   sanitizeHeaderFileName,
   checkAttachmentRateLimit,
   inferServerMimeType,
+  getSafeSignedGetDisposition,
+  MAX_SERVER_FILE_SIZE,
 } from '@/lib/r2/client';
 
 const PRESIGN_PUT_TTL_SECONDS = 600; // 10 minutes to complete direct upload
@@ -154,7 +156,13 @@ export async function POST(req: NextRequest) {
       headerHex?: string;
     } | null;
 
-    if (!body || typeof body.fileSize !== 'number' || body.fileSize <= 0) {
+    if (
+      !body ||
+      typeof body.fileSize !== 'number' ||
+      !Number.isInteger(body.fileSize) ||
+      body.fileSize <= 0 ||
+      body.fileSize > MAX_SERVER_FILE_SIZE
+    ) {
       return NextResponse.json(
         { error: 'Invalid upload metadata payload.' },
         { status: 400 }
@@ -232,6 +240,7 @@ export async function POST(req: NextRequest) {
     const getCommand = new GetObjectCommand({
       Bucket: r2.bucketName,
       Key: storagePath,
+      ResponseContentDisposition: getSafeSignedGetDisposition(storagePath),
     });
     const signedUrl = await getSignedUrl(r2.client, getCommand, {
       expiresIn: SIGNED_GET_TTL_SECONDS,

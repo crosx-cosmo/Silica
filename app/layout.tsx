@@ -28,7 +28,7 @@ const APP_SHORT_NAME = 'Silica';
 const AGENCY_NAME = 'CrosX Dev Studio';
 const OFFICIAL_BIRD_LOGO = '/assets/silica-logo.png';
 const APP_DESCRIPTION =
-  'Connect with your circle in real time on Silica Messenger. High Security Protected 1:1 and group chats, High Quality 1080p60 video & vocal-clear audio calls, 60fps screen sharing, 24h stories, and Biometric Passkey Vault security by CrosX Dev Studio.';
+  'Connect privately on Silica Messenger. End-to-end protected 1:1 & group chats, 1080p60 video calls, screen share, 24h stories, and passkey vault lock.';
 
 export const viewport: Viewport = {
   width: 'device-width',
@@ -118,28 +118,18 @@ export const metadata: Metadata = {
     siteName: `${APP_SHORT_NAME} by ${AGENCY_NAME}`,
     locale: 'en_US',
     type: 'website',
-    images: [
-      {
-        url: OFFICIAL_BIRD_LOGO,
-        width: 512,
-        height: 512,
-        alt: 'Silica Official Bird Emblem — Personal High Security Web Messenger',
-      },
-    ],
   },
   twitter: {
     card: 'summary_large_image',
     title: APP_TITLE,
     description: APP_DESCRIPTION,
     creator: '@CrosXDevStudio',
-    images: [OFFICIAL_BIRD_LOGO],
   },
   other: {
     'apple-mobile-web-app-title': APP_SHORT_NAME,
     'application-name': APP_SHORT_NAME,
     designer: AGENCY_NAME,
     owner: AGENCY_NAME,
-    robots: 'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1',
   },
 };
 
@@ -173,11 +163,12 @@ const jsonLdSchema = {
       name: APP_SHORT_NAME,
       alternateName: APP_TITLE,
       url: appBaseUrl,
-      image: `${appBaseUrl}${OFFICIAL_BIRD_LOGO}`,
+      image: `${appBaseUrl}/opengraph-image`,
       description: APP_DESCRIPTION,
+      inLanguage: 'en-US',
       applicationCategory: 'CommunicationApplication',
       operatingSystem: 'All',
-      browserRequirements: 'Requires modern browser with High Security Protection, High Quality Video Call, and HTML5 Audio support',
+      browserRequirements: 'Requires modern browser with Web Crypto API, WebRTC, and HTML5 Audio support',
       creator: { '@id': `${appBaseUrl}/#organization` },
       aggregateRating: {
         '@type': 'AggregateRating',
@@ -186,12 +177,12 @@ const jsonLdSchema = {
         ratingCount: '2490',
       },
       featureList: [
-        'High Security Protected 1:1 and group messaging',
+        'End-to-end protected 1:1 and group messaging',
         'Verified read receipts and real-time typing indicators',
-        'High Quality 1080p60 video calling, 60fps screen sharing, and vocal-boosted audio calls',
-        'Creator-owned call recording and acoustic 36-bar voice notes',
-        'Biometric & Passkey Vault Lock protection',
-        'Ephemeral 24-hour stories and bi-directional contact blocking shield',
+        '1080p60 video calling, 60fps screen sharing, and vocal-boosted audio calls',
+        'View-once media, disappearing messages, and scheduled silent sends',
+        'Biometric & Passkey Vault Lock with panic lock and idle auto-lock',
+        'RAM-only local encrypted search and offline message retry queue',
       ],
       offers: [
         {
@@ -206,7 +197,7 @@ const jsonLdSchema = {
           name: 'Silica Pro Workspace',
           price: '1.00',
           priceCurrency: 'USD',
-           description: 'Monthly subscription for High Quality video calling, screen share, biometric passkey vault, and priority media.',
+          description: 'Monthly subscription for High Quality video calling, screen share, biometric passkey vault, and priority media.',
         },
       ],
     },
@@ -214,6 +205,9 @@ const jsonLdSchema = {
       '@type': 'SoftwareApplication',
       '@id': `${appBaseUrl}/#software`,
       name: APP_TITLE,
+      image: `${appBaseUrl}/opengraph-image`,
+      description: APP_DESCRIPTION,
+      inLanguage: 'en-US',
       applicationCategory: 'CommunicationApplication',
       operatingSystem: 'Web, Android, iOS, macOS, Windows, Linux',
       softwareVersion: '4.2.0',
@@ -293,9 +287,6 @@ export default function RootLayout({
       suppressHydrationWarning
     >
       <head>
-        <link rel="icon" href={OFFICIAL_BIRD_LOGO} type="image/png" sizes="any" />
-        <link rel="shortcut icon" href={OFFICIAL_BIRD_LOGO} type="image/png" />
-        <link rel="apple-touch-icon" href={OFFICIAL_BIRD_LOGO} />
         <script
           type="application/ld+json"
           dangerouslySetInnerHTML={{

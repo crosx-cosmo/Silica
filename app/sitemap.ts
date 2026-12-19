@@ -11,12 +11,10 @@ export default function sitemap(): MetadataRoute.Sitemap {
       lastModified: new Date(),
       changeFrequency: 'daily',
       priority: 1.0,
-    },
-    {
-      url: `${appBaseUrl}/manifest.webmanifest`,
-      lastModified: new Date(),
-      changeFrequency: 'weekly',
-      priority: 0.6,
+      images: [
+        `${appBaseUrl}/opengraph-image`,
+        `${appBaseUrl}/assets/silica-logo.png`,
+      ],
     },
   ];
 }

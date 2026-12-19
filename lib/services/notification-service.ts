@@ -79,8 +79,16 @@ export function ensureNotificationServiceWorker(): Promise<ServiceWorkerRegistra
       .catch(() => null);
 
     navigator.serviceWorker.addEventListener('message', (event) => {
+      if (event.origin && event.origin !== window.location.origin) {
+        return;
+      }
       const payload = event.data;
-      if (payload && payload.type === 'SILICA_NOTIFICATION_CLICK' && payload.conversationId) {
+      if (
+        payload &&
+        payload.type === 'SILICA_NOTIFICATION_CLICK' &&
+        typeof payload.conversationId === 'string' &&
+        payload.conversationId.length <= 128
+      ) {
         const cb = notificationSelectCallbacks.get(payload.conversationId);
         if (cb) {
           cb(payload.conversationId);

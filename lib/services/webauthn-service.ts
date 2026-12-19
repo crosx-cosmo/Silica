@@ -144,6 +144,39 @@ export function setBiometricVaultRequired(required: boolean, userId?: string | n
   emitChange();
 }
 
+const AUTO_LOCK_STORAGE_KEY = 'silica_vault_autolock_minutes_v1';
+export const VALID_AUTO_LOCK_MINUTES = [0, 1, 2, 5, 15] as const;
+export type AutoLockMinutes = (typeof VALID_AUTO_LOCK_MINUTES)[number];
+
+export function getVaultAutoLockMinutes(userId?: string | null): AutoLockMinutes {
+  if (typeof window === 'undefined') return 0;
+  try {
+    const raw = window.localStorage.getItem(AUTO_LOCK_STORAGE_KEY);
+    if (!raw) return 0;
+    const parsed = JSON.parse(raw) as Record<string, number>;
+    const val = userId && typeof parsed[userId] === 'number' ? parsed[userId] : parsed.global;
+    return VALID_AUTO_LOCK_MINUTES.includes(val as AutoLockMinutes)
+      ? (val as AutoLockMinutes)
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function setVaultAutoLockMinutes(minutes: AutoLockMinutes, userId?: string | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const raw = window.localStorage.getItem(AUTO_LOCK_STORAGE_KEY);
+    const parsed = raw ? (JSON.parse(raw) as Record<string, number>) : {};
+    parsed.global = minutes;
+    if (userId) parsed[userId] = minutes;
+    window.localStorage.setItem(AUTO_LOCK_STORAGE_KEY, JSON.stringify(parsed));
+  } catch {
+    // Ignore
+  }
+  emitChange();
+}
+
 function loadSessionUnlockedMap(): Record<string, number> {
   if (typeof window === 'undefined') return {};
   try {
@@ -341,11 +374,12 @@ export async function registerWebAuthnPasskey(params: {
         };
         if (
           clientData.type !== 'webauthn.create' ||
-          clientData.challenge !== expectedChallengeB64
+          clientData.challenge !== expectedChallengeB64 ||
+          (clientData.origin && clientData.origin !== window.location.origin)
         ) {
           return {
             success: false,
-            error: 'WebAuthn cryptographic challenge verification failed.',
+            error: 'WebAuthn cryptographic challenge or origin verification failed.',
           };
         }
       }
@@ -471,14 +505,16 @@ export async function verifyWebAuthnBiometricStep(
       const clientData = JSON.parse(clientDataText) as {
         type?: string;
         challenge?: string;
+        origin?: string;
       };
       if (
         clientData.type !== 'webauthn.get' ||
-        clientData.challenge !== expectedChallengeB64
+        clientData.challenge !== expectedChallengeB64 ||
+        (clientData.origin && clientData.origin !== window.location.origin)
       ) {
         return {
           success: false,
-          error: 'WebAuthn assertion challenge mismatch.',
+          error: 'WebAuthn assertion challenge or origin mismatch.',
         };
       }
     }

@@ -397,6 +397,9 @@ service cloud.firestore {
                 'disappearingTimerSeconds',
                 'onlyAdminsCanMessage',
                 'onlyAdminsCanEditInfo',
+                'inviteCode',
+                'inviteCodeExpiresAt',
+                'joinedViaInviteCode',
                 'pinnedMessageId',
                 'pinnedMessagePreview',
                 'pinnedByName',
@@ -412,11 +415,15 @@ service cloud.firestore {
               && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 150000))
               && (!('onlyAdminsCanMessage' in data) || data.onlyAdminsCanMessage is bool)
               && (!('onlyAdminsCanEditInfo' in data) || data.onlyAdminsCanEditInfo is bool)
+              && (!('inviteCode' in data) || data.inviteCode == null || (data.inviteCode is string && data.inviteCode.size() <= 64))
+              && (!('inviteCodeExpiresAt' in data) || data.inviteCodeExpiresAt == null || data.inviteCodeExpiresAt is timestamp)
+              && (!('joinedViaInviteCode' in data) || data.joinedViaInviteCode == null || (data.joinedViaInviteCode is string && data.joinedViaInviteCode.size() <= 64))
               && isValidParticipantsList(data.participants)
               && data.adminIds is list
               && data.adminIds.size() >= 1
               && data.adminIds.size() <= 10
               && isValidId(data.adminIds[0])
+              && data.participants.hasAll(data.adminIds)
               && isValidId(data.createdBy)
             )
           );
@@ -527,6 +534,13 @@ service cloud.firestore {
                 && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'avatarUrl', 'updatedAt'])
               )
             )
+            && (!('title' in incoming()) || (incoming().title is string && incoming().title.size() >= 1 && incoming().title.size() <= 80))
+            && (!('description' in incoming()) || (incoming().description is string && incoming().description.size() <= 300))
+            && (!('avatarUrl' in incoming()) || (incoming().avatarUrl is string && incoming().avatarUrl.size() <= 150000))
+            && incoming().adminIds is list
+            && incoming().adminIds.size() >= 1
+            && incoming().adminIds.size() <= 10
+            && incoming().participants.hasAll(incoming().adminIds)
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'title',
               'description',
@@ -536,6 +550,8 @@ service cloud.firestore {
               'disappearingTimerSeconds',
               'onlyAdminsCanMessage',
               'onlyAdminsCanEditInfo',
+              'inviteCode',
+              'inviteCodeExpiresAt',
               'pinnedMessageId',
               'pinnedMessagePreview',
               'pinnedByName',
@@ -562,7 +578,7 @@ service cloud.firestore {
             ])
           )
           ||
-          // Action 4: Authenticated user joins group via group invite link
+          // Action 4: Authenticated user joins group via a valid, unexpired, non-revoked invite code
           (
             existing().type == 'group'
             && !(request.auth.uid in existing().participants)
@@ -570,8 +586,15 @@ service cloud.firestore {
             && incoming().participants.size() == existing().participants.size() + 1
             && incoming().participants.hasAll(existing().participants)
             && incoming().adminIds == existing().adminIds
+            && 'joinedViaInviteCode' in incoming()
+            && isValidId(incoming().joinedViaInviteCode)
+            && exists(/databases/$(database)/documents/groupInvites/$(incoming().joinedViaInviteCode))
+            && get(/databases/$(database)/documents/groupInvites/$(incoming().joinedViaInviteCode)).data.conversationId == conversationId
+            && get(/databases/$(database)/documents/groupInvites/$(incoming().joinedViaInviteCode)).data.isRevoked == false
+            && get(/databases/$(database)/documents/groupInvites/$(incoming().joinedViaInviteCode)).data.expiresAt > request.time
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'participants',
+              'joinedViaInviteCode',
               'updatedAt'
             ])
           )
@@ -742,6 +765,9 @@ service cloud.firestore {
               'hiddenBy',
               'starredBy',
               'isMediaPurgedForStorage',
+              'viewOnce',
+              'viewedBy',
+              'isSilent',
               'readBy',
               'readAt',
               'expiresAt',
@@ -789,6 +815,9 @@ service cloud.firestore {
             && (!('hiddenBy' in data) || (data.hiddenBy is list && data.hiddenBy.size() <= 20))
             && (!('starredBy' in data) || (data.starredBy is list && data.starredBy.size() <= 20))
             && (!('isMediaPurgedForStorage' in data) || data.isMediaPurgedForStorage is bool)
+            && (!('viewOnce' in data) || data.viewOnce is bool)
+            && (!('viewedBy' in data) || (data.viewedBy is list && data.viewedBy.size() <= 20))
+            && (!('isSilent' in data) || data.isSilent is bool)
             && (!('readBy' in data) || (data.readBy is string && data.readBy.size() <= 128))
             && (!('readAt' in data) || data.readAt == null || data.readAt is timestamp)
             && (!('expiresAt' in data) || data.expiresAt == null || data.expiresAt is timestamp)
@@ -825,6 +854,14 @@ service cloud.firestore {
           && isConversationMember(conversationId)
           && incoming().participants.size() == get(/databases/$(database)/documents/conversations/$(conversationId)).data.participants.size()
           && incoming().participants.hasAll(get(/databases/$(database)/documents/conversations/$(conversationId)).data.participants)
+          && (
+            get(/databases/$(database)/documents/conversations/$(conversationId)).data.type != 'group'
+            || !('onlyAdminsCanMessage' in get(/databases/$(database)/documents/conversations/$(conversationId)).data)
+            || get(/databases/$(database)/documents/conversations/$(conversationId)).data.onlyAdminsCanMessage == false
+            || request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.adminIds
+            || get(/databases/$(database)/documents/conversations/$(conversationId)).data.createdBy == request.auth.uid
+            || incoming().messageType == 'system'
+          )
           && (
             incoming().replyToMessageId == ''
             || exists(/databases/$(database)/documents/conversations/$(conversationId)/messages/$(incoming().replyToMessageId))
@@ -952,11 +989,13 @@ service cloud.firestore {
               ])
             )
             ||
-            // Action 6: Automatic 30-day storage shortage media purge (strictly after 30 days)
+            // Action 6: Automatic 30-day storage shortage media purge (strictly after 30 days, one-time)
             (
               'isMediaPurgedForStorage' in incoming()
               && incoming().isMediaPurgedForStorage == true
+              && (!('isMediaPurgedForStorage' in existing()) || existing().isMediaPurgedForStorage != true)
               && incoming().attachments.size() == 0
+              && incoming().content.size() <= 512
               && existing().createdAt is timestamp
               && request.time >= existing().createdAt + duration.value(30, 'd')
               && incoming().diff(existing()).affectedKeys().hasOnly([
@@ -964,6 +1003,31 @@ service cloud.firestore {
                 'attachments',
                 'messageType',
                 'isMediaPurgedForStorage',
+                'updatedAt'
+              ])
+            )
+            ||
+            // Action 7: Recipient marks a viewOnce message as opened (adds ONLY own UID to viewedBy)
+            (
+              existing().isDeleted == false
+              && existing().senderId != request.auth.uid
+              && 'viewOnce' in existing()
+              && existing().viewOnce == true
+              && 'viewedBy' in incoming()
+              && incoming().viewedBy is list
+              && incoming().viewedBy.size() <= 20
+              && request.auth.uid in incoming().viewedBy
+              && (
+                (!('viewedBy' in existing()) && incoming().viewedBy.size() == 1)
+                || (
+                  'viewedBy' in existing()
+                  && incoming().viewedBy.hasAll(existing().viewedBy)
+                  && incoming().viewedBy.removeAll([request.auth.uid]).size() == existing().viewedBy.removeAll([request.auth.uid]).size()
+                  && incoming().viewedBy.removeAll([request.auth.uid]).hasAll(existing().viewedBy.removeAll([request.auth.uid]))
+                )
+              )
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'viewedBy',
                 'updatedAt'
               ])
             )
@@ -1037,7 +1101,7 @@ service cloud.firestore {
         allow get, list: if isSignedIn()
           && isValidId(conversationId)
           && isConversationMember(conversationId);
-        allow create, update: if isVerifiedUser()
+        allow create: if isVerifiedUser()
           && isValidId(conversationId)
           && isValidId(keyId)
           && isConversationMember(conversationId)
@@ -1064,8 +1128,46 @@ service cloud.firestore {
           && incoming().epoch >= 1
           && isValidParticipantsList(incoming().participants)
           && request.auth.uid in incoming().participants
-          && incoming().createdByUid is string
-          && incoming().createdByUid.size() >= 1
+          && incoming().participants.size() == get(/databases/$(database)/documents/conversations/$(conversationId)).data.participants.size()
+          && incoming().participants.hasAll(get(/databases/$(database)/documents/conversations/$(conversationId)).data.participants)
+          && incoming().createdByUid == request.auth.uid
+          && incoming().createdByDeviceId is string
+          && incoming().wrappedKeys is map
+          && incoming().wrappedKeys.size() >= 1
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser()
+          && isValidId(conversationId)
+          && isValidId(keyId)
+          && isConversationMember(conversationId)
+          && incoming().keys().hasAll([
+            'conversationId',
+            'epoch',
+            'participants',
+            'createdByUid',
+            'createdByDeviceId',
+            'wrappedKeys',
+            'updatedAt'
+          ])
+          && incoming().keys().hasOnly([
+            'conversationId',
+            'epoch',
+            'participants',
+            'createdByUid',
+            'createdByDeviceId',
+            'wrappedKeys',
+            'updatedAt'
+          ])
+          && incoming().conversationId == conversationId
+          && incoming().epoch is int
+          && incoming().epoch >= existing().epoch
+          && isValidParticipantsList(incoming().participants)
+          && request.auth.uid in incoming().participants
+          && incoming().participants.size() == get(/databases/$(database)/documents/conversations/$(conversationId)).data.participants.size()
+          && incoming().participants.hasAll(get(/databases/$(database)/documents/conversations/$(conversationId)).data.participants)
+          && (
+            incoming().createdByUid == existing().createdByUid
+            || (incoming().epoch > existing().epoch && incoming().createdByUid == request.auth.uid)
+          )
           && incoming().createdByDeviceId is string
           && incoming().wrappedKeys is map
           && incoming().wrappedKeys.size() >= 1
@@ -1385,6 +1487,62 @@ service cloud.firestore {
         && (isOwner(userId) || isAdmin());
       allow list: if isAdmin();
       allow create, update, delete: if isAdmin() && isValidId(userId);
+    }
+
+    // =========================================================
+    // 9. Expiring & Revocable Group Invite Codes (/groupInvites/{inviteCode})
+    // =========================================================
+    match /groupInvites/{inviteCode} {
+      allow get: if isSignedIn() && isValidId(inviteCode);
+      allow create: if isVerifiedUser()
+        && isValidId(inviteCode)
+        && inviteCode.size() >= 10
+        && incoming().keys().hasAll([
+          'code',
+          'conversationId',
+          'createdBy',
+          'expiresAt',
+          'createdAt',
+          'isRevoked'
+        ])
+        && incoming().keys().hasOnly([
+          'code',
+          'conversationId',
+          'createdBy',
+          'expiresAt',
+          'createdAt',
+          'isRevoked'
+        ])
+        && incoming().code == inviteCode
+        && isValidId(incoming().conversationId)
+        && incoming().createdBy == request.auth.uid
+        && incoming().isRevoked == false
+        && incoming().createdAt == request.time
+        && incoming().expiresAt is timestamp
+        && incoming().expiresAt > request.time
+        && incoming().expiresAt <= request.time + duration.value(31, 'd')
+        && isConversationMember(incoming().conversationId)
+        && get(/databases/$(database)/documents/conversations/$(incoming().conversationId)).data.type == 'group'
+        && (
+          request.auth.uid in get(/databases/$(database)/documents/conversations/$(incoming().conversationId)).data.adminIds
+          || get(/databases/$(database)/documents/conversations/$(incoming().conversationId)).data.createdBy == request.auth.uid
+        );
+      allow update: if isVerifiedUser()
+        && isValidId(inviteCode)
+        && isConversationMember(existing().conversationId)
+        && (
+          request.auth.uid in get(/databases/$(database)/documents/conversations/$(existing().conversationId)).data.adminIds
+          || get(/databases/$(database)/documents/conversations/$(existing().conversationId)).data.createdBy == request.auth.uid
+        )
+        && incoming().isRevoked == true
+        && incoming().diff(existing()).affectedKeys().hasOnly(['isRevoked']);
+      allow delete: if isVerifiedUser()
+        && isValidId(inviteCode)
+        && isConversationMember(existing().conversationId)
+        && (
+          request.auth.uid in get(/databases/$(database)/documents/conversations/$(existing().conversationId)).data.adminIds
+          || get(/databases/$(database)/documents/conversations/$(existing().conversationId)).data.createdBy == request.auth.uid
+        );
     }
   }
 }

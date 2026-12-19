@@ -41,11 +41,6 @@ export function getOrBuildInstantEagleGLTF(tier: 'high' | 'mid'): GLTF {
   return cached;
 }
 
-export function loadOrGetCachedEagleGLTF(url: string): Promise<GLTF> {
-  const tier = url === HIGH_TIER_EAGLE_MODEL_URL ? 'high' : 'mid';
-  return Promise.resolve(getOrBuildInstantEagleGLTF(tier));
-}
-
 /**
  * Pre-warms the 3D Eagle GLTF in browser idle time on HIGH/MID tiers.
  * Never runs on LOW tier.

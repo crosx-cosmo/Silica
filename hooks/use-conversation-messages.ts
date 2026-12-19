@@ -1219,8 +1219,9 @@ export function useConversationMessages({
     async (
       content?: string | null,
       replyToMessageId?: string | null,
-      attachments?: NewAttachmentPayload[]
-    ): Promise<{ success: boolean; error?: string; migrationNeeded?: boolean }> => {
+      attachments?: NewAttachmentPayload[],
+      options?: { viewOnce?: boolean; isSilent?: boolean }
+    ): Promise<{ success: boolean; error?: string; migrationNeeded?: boolean; queuedOffline?: boolean }> => {
       if (!conversationId || !currentUserId || !participantsList || participantsList.length === 0) {
         return { success: false, error: 'Cannot send message without an active session.' };
       }
@@ -1291,6 +1292,9 @@ export function useConversationMessages({
         created_at: nowIso,
         updated_at: nowIso,
         status: 'sending',
+        view_once: Boolean(options?.viewOnce && hasAttachments),
+        viewed_by: [],
+        is_silent: Boolean(options?.isSilent),
         reactions: [],
         sender_profile: currentUserProfile || undefined,
         is_encrypted: true,
@@ -1338,9 +1342,32 @@ export function useConversationMessages({
         replyExcerpt: quotedSummary?.content || '',
         attachments,
         ttlSeconds: activeTtlSeconds,
+        viewOnce: Boolean(options?.viewOnce && hasAttachments),
+        isSilent: Boolean(options?.isSilent),
       });
 
       if (result.error || !result.message) {
+        const offlineFail =
+          !hasAttachments &&
+          Boolean(trimmed) &&
+          typeof window !== 'undefined' &&
+          (window.navigator?.onLine === false ||
+            /network|offline|unavailable|fetch|timeout/i.test(result.error || ''));
+        if (offlineFail && trimmed) {
+          const { enqueueOfflineMessage } = await import('@/lib/services/offline-queue-service');
+          enqueueOfflineMessage({
+            userId: currentUserId,
+            conversationId,
+            participants: participantsList,
+            content: trimmed,
+            replyToMessageId: replyToMessageId || null,
+            isSilent: Boolean(options?.isSilent),
+            lastError: result.error,
+          });
+          setOptimisticMessages((prev) => prev.filter((m) => m.id !== tempId));
+          setReplyingTo(null);
+          return { success: true, queuedOffline: true };
+        }
         setOptimisticMessages((prev) =>
           prev.map((m) =>
             m.id === tempId

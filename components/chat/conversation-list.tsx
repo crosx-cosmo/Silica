@@ -149,14 +149,23 @@ export const ConversationList = React.memo(function ConversationList({
   );
 
   const filteredConversations = React.useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
     return conversations.filter((c) => {
       if (activeFilter === 'unread' && c.unread_count === 0) return false;
       if (activeFilter === 'groups' && c.type !== 'group') return false;
       if (activeFilter === 'online') {
         if (c.type === 'group') {
-          const anyMemberOnline = (c.participant_profiles || []).some(
-            (p) => presenceMap[p.id]?.isOnline || p.status === 'online'
-          );
+          const profiles = c.participant_profiles;
+          let anyMemberOnline = false;
+          if (profiles) {
+            for (let i = 0; i < profiles.length; i++) {
+              const p = profiles[i];
+              if (presenceMap[p.id]?.isOnline || p.status === 'online') {
+                anyMemberOnline = true;
+                break;
+              }
+            }
+          }
           if (!anyMemberOnline) return false;
         } else {
           const partnerId = c.other_participant?.id;
@@ -168,22 +177,26 @@ export const ConversationList = React.memo(function ConversationList({
         }
       }
 
-      if (!searchQuery.trim()) return true;
-      const q = searchQuery.toLowerCase();
+      if (!q) return true;
       const title = c.title || c.other_participant?.display_name || '';
+      if (title.toLowerCase().includes(q)) return true;
       const handle = c.other_participant?.username || '';
+      if (handle.toLowerCase().includes(q)) return true;
       const lastMsg = c.last_message?.content || '';
-      const memberMatch = (c.participant_profiles || []).some(
-        (p) =>
-          p.display_name.toLowerCase().includes(q) ||
-          p.username.toLowerCase().includes(q)
-      );
-      return (
-        title.toLowerCase().includes(q) ||
-        handle.toLowerCase().includes(q) ||
-        lastMsg.toLowerCase().includes(q) ||
-        memberMatch
-      );
+      if (lastMsg.toLowerCase().includes(q)) return true;
+      const profiles = c.participant_profiles;
+      if (profiles) {
+        for (let i = 0; i < profiles.length; i++) {
+          const p = profiles[i];
+          if (
+            p.display_name.toLowerCase().includes(q) ||
+            p.username.toLowerCase().includes(q)
+          ) {
+            return true;
+          }
+        }
+      }
+      return false;
     });
   }, [conversations, activeFilter, searchQuery, presenceMap]);
 

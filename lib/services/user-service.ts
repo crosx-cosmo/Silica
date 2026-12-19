@@ -128,7 +128,8 @@ export function mapPublicProfileDoc(id: string, data: Record<string, unknown>): 
 }
 
 /**
- * Searches discoverable users by User ID (UID), @username, or display name.
+ * Searches discoverable users strictly by EXACT full User ID (UID), exact @username,
+ * or exact full display name. Partial prefixes never return suggestions.
  * Always filters by isDiscoverable == true to comply with Firestore list rules.
  */
 export async function searchUsers(
@@ -138,7 +139,7 @@ export async function searchUsers(
 ): Promise<SearchUsersResult> {
   const rawTrimmed = searchQuery.trim().replace(/^@/, '');
   const clean = rawTrimmed.toLowerCase();
-  if (!clean || clean.length < 2) {
+  if (!clean) {
     return { users: [] };
   }
 
@@ -146,7 +147,7 @@ export async function searchUsers(
     const matched: UserProfile[] = [];
     const seenIds = new Set<string>();
 
-    // 1. Direct User ID (UID) lookup if query looks like an exact UID
+    // 1. Direct User ID (UID) exact lookup
     if (/^[a-zA-Z0-9_-]{6,128}$/.test(rawTrimmed) && rawTrimmed !== currentUserId) {
       const directProfileRes = await getUserProfileById(rawTrimmed);
       if (directProfileRes.profile) {
@@ -155,23 +156,67 @@ export async function searchUsers(
       }
     }
 
-    // 2. Discoverable profiles directory search by User ID prefix, @username, or display name
-    const profilesRef = collection(db, 'publicProfiles');
-    const q = query(profilesRef, where('isDiscoverable', '==', true), limit(60));
-    const snapshot = await getDocs(q);
-
-    snapshot.forEach((docSnap) => {
-      if (currentUserId && docSnap.id === currentUserId) return;
-      if (seenIds.has(docSnap.id)) return;
-      const data = docSnap.data() as Record<string, unknown>;
-      const uidLower = docSnap.id.toLowerCase();
-      const uname = String(data.usernameLower || data.username || '').toLowerCase();
-      const dname = String(data.displayNameLower || data.displayName || '').toLowerCase();
-      if (uidLower.includes(clean) || uname.includes(clean) || dname.includes(clean)) {
-        matched.push(mapPublicProfileDoc(docSnap.id, data));
-        seenIds.add(docSnap.id);
+    // 2. Direct exact @username registry lookup (/usernames/{handle})
+    if (/^[a-z0-9_.]{3,30}$/.test(clean)) {
+      try {
+        const usernameSnap = await getDoc(doc(db, 'usernames', clean));
+        if (usernameSnap.exists()) {
+          const unameData = usernameSnap.data() as Record<string, unknown>;
+          const mappedUid = typeof unameData.uid === 'string' ? unameData.uid : '';
+          if (mappedUid && mappedUid !== currentUserId && !seenIds.has(mappedUid)) {
+            const profileRes = await getUserProfileById(mappedUid);
+            if (profileRes.profile) {
+              matched.push(profileRes.profile);
+              seenIds.add(profileRes.profile.id);
+            }
+          }
+        }
+      } catch {
+        // Fallback to exact discoverable directory query below
       }
-    });
+    }
+
+    // 3. Exact match against discoverable profiles (exact UID, exact usernameLower, or exact displayNameLower)
+    if (matched.length === 0) {
+      const profilesRef = collection(db, 'publicProfiles');
+      const [byUsernameSnap, byDisplayNameSnap] = await Promise.all([
+        getDocs(
+          query(
+            profilesRef,
+            where('isDiscoverable', '==', true),
+            where('usernameLower', '==', clean),
+            limit(maxResults)
+          )
+        ).catch(() => null),
+        getDocs(
+          query(
+            profilesRef,
+            where('isDiscoverable', '==', true),
+            where('displayNameLower', '==', clean),
+            limit(maxResults)
+          )
+        ).catch(() => null),
+      ]);
+
+      const collectExact = (snap: typeof byUsernameSnap) => {
+        if (!snap) return;
+        snap.forEach((docSnap) => {
+          if (currentUserId && docSnap.id === currentUserId) return;
+          if (seenIds.has(docSnap.id)) return;
+          const data = docSnap.data() as Record<string, unknown>;
+          const uidLower = docSnap.id.toLowerCase();
+          const uname = String(data.usernameLower || data.username || '').trim().toLowerCase();
+          const dname = String(data.displayNameLower || data.displayName || '').trim().toLowerCase();
+          if (uidLower === clean || uname === clean || dname === clean) {
+            matched.push(mapPublicProfileDoc(docSnap.id, data));
+            seenIds.add(docSnap.id);
+          }
+        });
+      };
+
+      collectExact(byUsernameSnap);
+      collectExact(byDisplayNameSnap);
+    }
 
     return { users: matched.slice(0, maxResults) };
   } catch (err: unknown) {

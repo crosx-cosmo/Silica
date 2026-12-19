@@ -15,6 +15,9 @@ function getUpstashConfig(): { url: string; token: string } | null {
   return { url, token };
 }
 
+const MAX_FALLBACK_CACHE_SIZE = 1000;
+const MAX_FALLBACK_COUNTERS_SIZE = 2000;
+
 async function upstashPipeline(commands: (string | number)[][]): Promise<Array<{ result?: unknown; error?: string }> | null> {
   const cfg = getUpstashConfig();
   if (!cfg) return null;
@@ -28,6 +31,7 @@ async function upstashPipeline(commands: (string | number)[][]): Promise<Array<{
       },
       body: JSON.stringify(commands),
       cache: 'no-store',
+      signal: AbortSignal.timeout(3000),
     });
 
     if (!res.ok) return null;
@@ -74,10 +78,17 @@ export async function setRedisCache<T>(key: string, value: T, ttlMs: number): Pr
     return;
   }
 
-  if (fallbackCache.size > 1000) {
+  if (fallbackCache.size >= MAX_FALLBACK_CACHE_SIZE) {
     const now = Date.now();
     for (const [k, v] of fallbackCache.entries()) {
       if (v.expiresAt <= now) fallbackCache.delete(k);
+    }
+    if (fallbackCache.size >= MAX_FALLBACK_CACHE_SIZE) {
+      let toDrop = Math.ceil(MAX_FALLBACK_CACHE_SIZE * 0.2);
+      for (const k of fallbackCache.keys()) {
+        fallbackCache.delete(k);
+        if (--toDrop <= 0) break;
+      }
     }
   }
   fallbackCache.set(key, { value: serialized, expiresAt: Date.now() + ttlMs });
@@ -109,9 +120,16 @@ export async function checkRateLimitRedis(
   const now = Date.now();
   const current = fallbackCounters.get(redisKey);
   if (!current || current.expiresAt <= now) {
-    if (fallbackCounters.size > 2000) {
+    if (fallbackCounters.size >= MAX_FALLBACK_COUNTERS_SIZE) {
       for (const [k, v] of fallbackCounters.entries()) {
         if (v.expiresAt <= now) fallbackCounters.delete(k);
+      }
+      if (fallbackCounters.size >= MAX_FALLBACK_COUNTERS_SIZE) {
+        let toDrop = Math.ceil(MAX_FALLBACK_COUNTERS_SIZE * 0.2);
+        for (const k of fallbackCounters.keys()) {
+          fallbackCounters.delete(k);
+          if (--toDrop <= 0) break;
+        }
       }
     }
     fallbackCounters.set(redisKey, { count: 1, expiresAt: now + windowMs });

@@ -75,22 +75,6 @@ export interface AdminCallRecord {
   createdAt: string;
 }
 
-export interface AdminReportRecord {
-  id: string;
-  reporterId: string;
-  targetUserId: string;
-  reason: string;
-  status: 'open' | 'resolved' | 'dismissed';
-  createdAt: string;
-}
-
-export interface AdminBanRecord {
-  userId: string;
-  reason: string;
-  bannedBy: string;
-  createdAt: string;
-}
-
 const OWNER_ADMIN_EMAIL = 'amalpradhan170@gmail.com';
 
 async function getCurrentAuthSession(): Promise<{ uid: string | null; isSuperAdmin: boolean }> {
@@ -540,40 +524,6 @@ export async function fetchConversationMessagesForAdmin(
   return [];
 }
 
-export async function adminEditAnyMessage(
-  _conversationId: string,
-  _messageId: string,
-  _newPlaintextContent: string
-): Promise<boolean> {
-  return false;
-}
-
-export async function adminDeleteAnyMessage(
-  _conversationId: string,
-  _messageId: string,
-  _mode: 'everyone' | 'purge' = 'everyone'
-): Promise<boolean> {
-  return false;
-}
-
-export async function adminForwardAnyMessage(
-  _sourceMessage: ExtendedMessage,
-  _targetConversationId: string,
-  _targetParticipants: string[],
-  _actAsSenderId: string
-): Promise<ExtendedMessage | null> {
-  return null;
-}
-
-export async function adminSendMessageAsUser(
-  _conversationId: string,
-  _participants: string[],
-  _actAsSenderId: string,
-  _plaintextContent: string
-): Promise<ExtendedMessage | null> {
-  return null;
-}
-
 /**
  * Admin Delete Entire Conversation (including messages and member docs).
  */
@@ -737,72 +687,6 @@ export async function adminTerminateCall(callId: string): Promise<boolean> {
       status: 'ended',
       updatedAt: serverTimestamp(),
     });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Admin Moderation: Reports (/reports) and Bans (/bans)
- */
-export async function fetchAllReportsForAdmin(): Promise<AdminReportRecord[]> {
-  const { isSuperAdmin } = await getCurrentAuthSession();
-  if (!isSuperAdmin) return [];
-  const snap = await getDocs(query(collection(db, 'reports'), limit(150))).catch(() => null);
-  if (!snap) return [];
-  return snap.docs.map((d) => {
-    const raw = d.data() as Record<string, unknown>;
-    return {
-      id: d.id,
-      reporterId: typeof raw.reporterId === 'string' ? raw.reporterId : '',
-      targetUserId: typeof raw.targetUserId === 'string' ? raw.targetUserId : '',
-      reason: typeof raw.reason === 'string' ? raw.reason : '',
-      status:
-        raw.status === 'resolved' || raw.status === 'dismissed' ? raw.status : 'open',
-      createdAt: timestampToIso(raw.createdAt),
-    };
-  });
-}
-
-export async function resolveAdminReport(
-  reportId: string,
-  status: 'resolved' | 'dismissed'
-): Promise<boolean> {
-  try {
-    await updateDoc(doc(db, 'reports', reportId), {
-      status,
-      updatedAt: serverTimestamp(),
-    });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-export async function banUserForAdmin(
-  targetUserId: string,
-  reason: string
-): Promise<boolean> {
-  const { uid, isSuperAdmin } = await getCurrentAuthSession();
-  if (!uid || !isSuperAdmin) return false;
-  try {
-    await setDoc(doc(db, 'bans', targetUserId), {
-      userId: targetUserId,
-      reason: reason.trim().slice(0, 500) || 'Policy violation',
-      bannedBy: uid,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-export async function unbanUserForAdmin(targetUserId: string): Promise<boolean> {
-  try {
-    await deleteDoc(doc(db, 'bans', targetUserId));
     return true;
   } catch {
     return false;

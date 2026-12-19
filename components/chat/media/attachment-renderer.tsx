@@ -92,11 +92,16 @@ export const AttachmentRenderer = React.memo(function AttachmentRenderer({
     storagePath: string;
   } | null>(null);
 
+  const attachmentsRef = React.useRef(attachments);
+  React.useEffect(() => {
+    attachmentsRef.current = attachments;
+  }, [attachments]);
+
   React.useEffect(() => {
     let isMounted = true;
     if (!unhydratedPathsKey) return;
 
-    resolveAttachmentsSignedUrls(attachments)
+    resolveAttachmentsSignedUrls(attachmentsRef.current)
       .then((resolvedList) => {
         if (!isMounted) return;
         const nextMap: Record<string, string> = {};
@@ -115,7 +120,7 @@ export const AttachmentRenderer = React.memo(function AttachmentRenderer({
     return () => {
       isMounted = false;
     };
-  }, [attachments, unhydratedPathsKey]);
+  }, [unhydratedPathsKey]);
 
   const urlMap = React.useMemo(() => {
     const map: Record<string, string> =
@@ -132,7 +137,11 @@ export const AttachmentRenderer = React.memo(function AttachmentRenderer({
     Boolean(unhydratedPathsKey) && signedState.key !== unhydratedPathsKey;
 
   const imageAttachments = React.useMemo(
-    () => attachments.filter((a) => getMimeType(a).startsWith('image/')),
+    () =>
+      attachments.filter((a) => {
+        const mime = getMimeType(a);
+        return mime.startsWith('image/') && mime !== 'image/svg+xml';
+      }),
     [attachments]
   );
 
@@ -369,12 +378,26 @@ const ImageAttachmentItem = React.memo(function ImageAttachmentItem({
   const [proxyBlobUrl, setProxyBlobUrl] = React.useState<string | null>(null);
   const [triedProxy, setTriedProxy] = React.useState(false);
   const triedProxyRef = React.useRef(false);
+  const mountedRef = React.useRef(true);
+
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const triggerProxyFallback = React.useCallback(() => {
     if (triedProxyRef.current) return;
     triedProxyRef.current = true;
     fetchAttachmentBlobUrl(attachment.storage_path, attachment.file_name)
       .then((blobUrl) => {
+        if (!mountedRef.current) {
+          if (blobUrl && blobUrl.startsWith('blob:')) {
+            URL.revokeObjectURL(blobUrl);
+          }
+          return;
+        }
         setTriedProxy(true);
         if (blobUrl) {
           setProxyBlobUrl(blobUrl);
@@ -384,6 +407,7 @@ const ImageAttachmentItem = React.memo(function ImageAttachmentItem({
         }
       })
       .catch(() => {
+        if (!mountedRef.current) return;
         setTriedProxy(true);
         setImageError(true);
       });
@@ -514,12 +538,26 @@ const VideoAttachmentItem = React.memo(function VideoAttachmentItem({
 }: VideoAttachmentItemProps) {
   const [proxyBlobUrl, setProxyBlobUrl] = React.useState<string | null>(null);
   const triedProxyRef = React.useRef(false);
+  const mountedRef = React.useRef(true);
+
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const triggerProxyFallback = React.useCallback(() => {
     if (triedProxyRef.current) return;
     triedProxyRef.current = true;
     fetchAttachmentBlobUrl(attachment.storage_path, attachment.file_name)
       .then((blobUrl) => {
+        if (!mountedRef.current) {
+          if (blobUrl && blobUrl.startsWith('blob:')) {
+            URL.revokeObjectURL(blobUrl);
+          }
+          return;
+        }
         if (blobUrl) {
           setProxyBlobUrl(blobUrl);
         }
@@ -638,11 +676,28 @@ const VoiceAudioPlayer = React.memo(function VoiceAudioPlayer({
 
   const waveformBars = decodedPeaks || embeddedOrSeededWaveform;
 
+  const mountedRef = React.useRef(true);
+  const lastUiPctRef = React.useRef(-1);
+  const lastUiSecRef = React.useRef(-1);
+
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const triggerProxyFallback = React.useCallback(() => {
     if (triedProxyRef.current) return;
     triedProxyRef.current = true;
     fetchAttachmentBlobUrl(attachment.storage_path, attachment.file_name)
       .then((blobUrl) => {
+        if (!mountedRef.current) {
+          if (blobUrl && blobUrl.startsWith('blob:')) {
+            URL.revokeObjectURL(blobUrl);
+          }
+          return;
+        }
         if (blobUrl) {
           setProxyBlobUrl(blobUrl);
           setAudioFailed(false);
@@ -651,6 +706,7 @@ const VoiceAudioPlayer = React.memo(function VoiceAudioPlayer({
         }
       })
       .catch(() => {
+        if (!mountedRef.current) return;
         setAudioFailed(true);
       });
   }, [attachment.storage_path, attachment.file_name]);
@@ -827,15 +883,21 @@ const VoiceAudioPlayer = React.memo(function VoiceAudioPlayer({
           onTimeUpdate={(e) => {
             if (isDraggingRef.current) return;
             const el = e.currentTarget;
-            setCurrentTimeSec(el.currentTime);
+            const secInt = Math.floor(el.currentTime);
+            if (secInt !== lastUiSecRef.current) {
+              lastUiSecRef.current = secInt;
+              setCurrentTimeSec(el.currentTime);
+            }
             const effectiveDuration =
               Number.isFinite(el.duration) && el.duration > 0
                 ? el.duration
                 : durationSec;
             if (effectiveDuration > 0) {
-              setProgress(
-                Math.min(100, (el.currentTime / effectiveDuration) * 100)
-              );
+              const nextPct = Math.min(100, (el.currentTime / effectiveDuration) * 100);
+              if (Math.abs(nextPct - lastUiPctRef.current) >= 0.6 || nextPct >= 99.5) {
+                lastUiPctRef.current = nextPct;
+                setProgress(nextPct);
+              }
             }
           }}
           onEnded={(e) => {

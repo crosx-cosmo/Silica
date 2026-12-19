@@ -40,10 +40,12 @@ import {
   Pin,
   HardDrive,
   Eye,
+  BellOff,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { toast } from 'sonner';
 import { AttachmentRenderer } from '@/components/chat/media/attachment-renderer';
+import { ViewOnceMediaGate } from '@/components/chat/media/view-once-media-gate';
 import {
   QuickReactionPicker,
   QUICK_REACTION_EMOJIS,
@@ -600,6 +602,7 @@ function MessageBubbleComponent({
 
     if (isMenuOpen || isFinalMinuteDisappearing) {
       const intervalId = window.setInterval(() => {
+        if (typeof document !== 'undefined' && document.hidden) return;
         setNowTick(Date.now());
       }, 1000);
       return () => window.clearInterval(intervalId);
@@ -1512,11 +1515,22 @@ function MessageBubbleComponent({
           ) : (
             <div className="flex min-w-0 max-w-full flex-col">
               {hasAttachments && message.attachments && (
-                <AttachmentRenderer
-                  attachments={message.attachments}
-                  isCurrentUser={isCurrentUser}
-                  hasTextContent={Boolean(message.content)}
-                />
+                message.view_once ? (
+                  <ViewOnceMediaGate
+                    conversationId={message.conversation_id}
+                    messageId={message.id}
+                    currentUserId={currentUserId}
+                    isCurrentUser={isCurrentUser}
+                    attachments={message.attachments}
+                    viewedBy={message.viewed_by}
+                  />
+                ) : (
+                  <AttachmentRenderer
+                    attachments={message.attachments}
+                    isCurrentUser={isCurrentUser}
+                    hasTextContent={Boolean(message.content)}
+                  />
+                )
               )}
               {ephemeralStoryReaction ? (
                 <div
@@ -1590,6 +1604,11 @@ function MessageBubbleComponent({
                 >
                   {message.is_starred && (
                     <Star className="h-2.5 w-2.5 fill-amber-300 text-amber-300" />
+                  )}
+                  {message.is_silent && (
+                    <span title="Sent silently" className="inline-flex items-center">
+                      <BellOff className="h-2.5 w-2.5 text-white/70" />
+                    </span>
                   )}
                   <span className="font-mono text-white/75">{formattedTimestamp}</span>
                   {isSending ? (
