@@ -9,6 +9,7 @@ import {
   sanitizeHeaderFileName,
   checkAttachmentRateLimit,
   inferServerMimeType,
+  getSafeSignedGetDisposition,
   MAX_SERVER_FILE_SIZE,
 } from '@/lib/r2/client';
 
@@ -151,6 +152,7 @@ export async function POST(req: NextRequest) {
     const getCommand = new GetObjectCommand({
       Bucket: r2.bucketName,
       Key: storagePath,
+      ResponseContentDisposition: getSafeSignedGetDisposition(storagePath),
     });
     const signedUrl = await getSignedUrl(r2.client, getCommand, {
       expiresIn: SIGNED_URL_TTL_SECONDS,

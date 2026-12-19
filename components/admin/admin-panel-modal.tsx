@@ -27,6 +27,7 @@ import {
   Eye,
   EyeOff,
   Mail,
+  ShieldCheck,
 } from 'lucide-react';
 import { Avatar } from '@/components/ui/avatar';
 import { AdminBadge, isAdminUserProfile } from '@/components/ui/admin-badge';
@@ -93,6 +94,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
     impersonatedProfile,
     stopImpersonatingUser,
     signInAdminConsole,
+    signInAdminConsoleWithGoogle,
   } = useAuth();
 
   // Dedicated Admin Login Page state inside Admin Panel (never pre-filled)
@@ -101,6 +103,8 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
   const [showAdminPassword, setShowAdminPassword] =
     React.useState<boolean>(false);
   const [isAdminAuthSubmitting, setIsAdminAuthSubmitting] =
+    React.useState<boolean>(false);
+  const [isAdminGoogleSubmitting, setIsAdminGoogleSubmitting] =
     React.useState<boolean>(false);
   const [adminLoginError, setAdminLoginError] = React.useState<string | null>(
     null
@@ -295,6 +299,33 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
       }
     } finally {
       setIsAdminAuthSubmitting(false);
+    }
+  };
+
+  const handleAdminGoogleLogin = async () => {
+    setAdminLoginError(null);
+    setIsAdminGoogleSubmitting(true);
+    try {
+      const res = await signInAdminConsoleWithGoogle();
+      if (!res.success || res.error) {
+        if (res.error && res.error !== 'Sign-in cancelled.') {
+          setAdminLoginError(res.error);
+        }
+      } else {
+        if (typeof window !== 'undefined') {
+          try {
+            window.sessionStorage.setItem(ADMIN_PORTAL_UNLOCKED_STORAGE_KEY, 'true');
+          } catch {
+            // Ignore storage error
+          }
+        }
+        setIsAdminPortalUnlocked(true);
+        setAdminPasswordInput('');
+        toast.success('Admin Console unlocked with Google.');
+        await loadAllAdminData();
+      }
+    } finally {
+      setIsAdminGoogleSubmitting(false);
     }
   };
 
@@ -855,11 +886,45 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                 </p>
               </div>
 
+              {/* Primary Google Sign-In for Authorized Admin */}
+              <div className="mt-6">
+                <button
+                  type="button"
+                  onClick={() => void handleAdminGoogleLogin()}
+                  disabled={isAdminGoogleSubmitting || isAdminAuthSubmitting}
+                  className={`flex h-11 w-full items-center justify-center gap-2.5 rounded-xl border px-4 text-xs font-extrabold transition-all active:scale-[0.99] disabled:opacity-60 cursor-pointer ${
+                    isLight
+                      ? 'border-[#DFD1C3] bg-white text-[#1C120B] hover:border-[#E85D04] hover:bg-[#FBF8F4] shadow-xs'
+                      : 'border-[#4A3020] bg-[#1D130D] text-white hover:border-[#FF7A2F] hover:bg-[#261810]'
+                  }`}
+                >
+                  {isAdminGoogleSubmitting ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin text-[#FF7A2F]" />
+                      <span>Verifying Google Admin Account...</span>
+                    </>
+                  ) : (
+                    <>
+                      <ShieldCheck className="h-4 w-4 text-[#FF7A2F]" />
+                      <span>Continue with Google (Admin)</span>
+                    </>
+                  )}
+                </button>
+
+                <div className="mt-4 flex items-center gap-3">
+                  <div className={`h-px flex-1 ${isLight ? 'bg-[#EAE0D5]' : 'bg-[#2F1D12]'}`} />
+                  <span className={`text-[0.625rem] font-bold uppercase tracking-wider ${textSecondary}`}>
+                    or sign in with email
+                  </span>
+                  <div className={`h-px flex-1 ${isLight ? 'bg-[#EAE0D5]' : 'bg-[#2F1D12]'}`} />
+                </div>
+              </div>
+
               {/* Admin Login Form */}
               <form
                 onSubmit={handleAdminConsoleLoginSubmit}
                 autoComplete="off"
-                className="mt-6 space-y-4"
+                className="mt-4 space-y-4"
               >
                 <div>
                   <label

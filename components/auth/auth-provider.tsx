@@ -104,6 +104,7 @@ interface AuthContextType {
     email: string,
     password: string
   ) => Promise<{ success: boolean; error?: string }>;
+  signInAdminConsoleWithGoogle: () => Promise<{ success: boolean; error?: string }>;
 }
 
 export const SUPER_ADMIN_EMAIL = 'amalpradhan170@gmail.com';
@@ -663,6 +664,65 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return { success: true };
   };
 
+  const signInAdminConsoleWithGoogle = async (): Promise<{
+    success: boolean;
+    error?: string;
+  }> => {
+    try {
+      const result = await signInWithPopup(auth, googleProvider);
+      const fbUser = result.user;
+      if (!fbUser) {
+        return { success: false, error: 'Google sign-in did not return an account.' };
+      }
+
+      setUser(mapFirebaseUser(fbUser));
+      const userProfile = await syncOrCreateUserProfile(fbUser);
+      await ensureDeviceKeyPairPublished(fbUser.uid).catch(() => null);
+      setProfile(userProfile);
+
+      const currentEmailLower = (fbUser.email || '').trim().toLowerCase();
+      const isVerifiedSession =
+        fbUser.emailVerified ||
+        fbUser.providerData.some((p) => p.providerId === 'google.com');
+      const isOwnerAdmin =
+        currentEmailLower === SUPER_ADMIN_EMAIL && isVerifiedSession;
+
+      let isAuthorizedAdmin = isOwnerAdmin;
+      try {
+        const tokenResult = await fbUser.getIdTokenResult(true);
+        isAuthorizedAdmin = Boolean(
+          isOwnerAdmin ||
+            (tokenResult.claims?.admin === true && fbUser.emailVerified)
+        );
+      } catch {
+        // Keep isOwnerAdmin fallback
+      }
+      setHasAdminCustomClaim(isAuthorizedAdmin);
+
+      if (!isAuthorizedAdmin) {
+        const errMsg =
+          'Access denied. Please sign in with the authorized Admin Google account.';
+        toast.error(errMsg);
+        return { success: false, error: errMsg };
+      }
+
+      if (typeof window !== 'undefined') {
+        try {
+          window.sessionStorage.setItem(ADMIN_PORTAL_UNLOCKED_STORAGE_KEY, 'true');
+        } catch {
+          // Ignore storage error
+        }
+      }
+      return { success: true };
+    } catch (err: unknown) {
+      const msg = formatFirebaseAuthError(err);
+      if (msg !== 'Sign-in cancelled.') {
+        toast.error(msg);
+      }
+      return { success: false, error: msg };
+    }
+  };
+
   const signUpWithEmail = async (
     email: string,
     password: string,
@@ -1044,6 +1104,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         impersonateUserAccount,
         stopImpersonatingUser,
         signInAdminConsole,
+        signInAdminConsoleWithGoogle,
       }}
     >
       {children}

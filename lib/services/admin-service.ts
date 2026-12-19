@@ -256,14 +256,22 @@ export async function adminDeleteUserAccount(
   username?: string
 ): Promise<{ success: boolean; error?: string }> {
   try {
-    await Promise.all([
-      deleteDoc(doc(db, 'publicProfiles', uid)).catch(() => {}),
-      deleteDoc(doc(db, 'users', uid)).catch(() => {}),
-      deleteDoc(doc(db, 'presence', uid)).catch(() => {}),
+    const results = await Promise.allSettled([
+      deleteDoc(doc(db, 'publicProfiles', uid)),
+      deleteDoc(doc(db, 'users', uid)),
+      deleteDoc(doc(db, 'presence', uid)),
       username
-        ? deleteDoc(doc(db, 'usernames', username.toLowerCase())).catch(() => {})
+        ? deleteDoc(doc(db, 'usernames', username.toLowerCase()))
         : Promise.resolve(),
     ]);
+    const publicProfileFailed = results[0].status === 'rejected';
+    if (publicProfileFailed) {
+      const reason = (results[0] as PromiseRejectedResult).reason;
+      return {
+        success: false,
+        error: reason instanceof Error ? reason.message : 'Failed to delete user profile.',
+      };
+    }
     return { success: true };
   } catch (err) {
     return {
@@ -310,11 +318,15 @@ export async function adminClearUserDataFromDatabases(
             ? sData.mediaUrl.trim()
             : '';
         if (storagePath) {
-          await cleanupOrphanedStorageFile(storagePath).catch(() => {});
-          deletedR2Files += 1;
+          const cleaned = await cleanupOrphanedStorageFile(storagePath).catch(() => false);
+          if (cleaned) deletedR2Files += 1;
         }
-        await deleteDoc(sDoc.ref).catch(() => {});
-        deletedStories += 1;
+        try {
+          await deleteDoc(sDoc.ref);
+          deletedStories += 1;
+        } catch {
+          // Skip stories rejected by security rules
+        }
       }
     }
 
@@ -330,7 +342,11 @@ export async function adminClearUserDataFromDatabases(
     if (convSnap) {
       for (const cDoc of convSnap.docs) {
         const msgsSnap = await getDocs(
-          query(collection(db, 'conversations', cDoc.id, 'messages'), limit(250))
+          query(
+            collection(db, 'conversations', cDoc.id, 'messages'),
+            where('participants', 'array-contains', uid),
+            limit(250)
+          )
         ).catch(() => null);
 
         if (msgsSnap) {
@@ -348,12 +364,16 @@ export async function adminClearUserDataFromDatabases(
                     ? att.storage_path
                     : '';
                 if (path && !path.startsWith('inline:')) {
-                  await cleanupOrphanedStorageFile(path).catch(() => {});
-                  deletedR2Files += 1;
+                  const cleaned = await cleanupOrphanedStorageFile(path).catch(() => false);
+                  if (cleaned) deletedR2Files += 1;
                 }
               }
-              await deleteDoc(mDoc.ref).catch(() => {});
-              deletedMessages += 1;
+              try {
+                await deleteDoc(mDoc.ref);
+                deletedMessages += 1;
+              } catch {
+                // Skip messages rejected by security rules
+              }
             }
           }
         }
@@ -528,12 +548,29 @@ export async function fetchConversationMessagesForAdmin(
  * Admin Delete Entire Conversation (including messages and member docs).
  */
 export async function adminDeleteConversation(conversationId: string): Promise<boolean> {
+  const actorUid = auth.currentUser?.uid || '';
+  if (!actorUid) return false;
   try {
     const [messagesSnap, membersSnap, keysSnap, reactionsSnap] = await Promise.all([
-      getDocs(collection(db, 'conversations', conversationId, 'messages')).catch(() => null),
-      getDocs(collection(db, 'conversations', conversationId, 'members')).catch(() => null),
+      getDocs(
+        query(
+          collection(db, 'conversations', conversationId, 'messages'),
+          where('participants', 'array-contains', actorUid)
+        )
+      ).catch(() => null),
+      getDocs(
+        query(
+          collection(db, 'conversations', conversationId, 'members'),
+          where('participants', 'array-contains', actorUid)
+        )
+      ).catch(() => null),
       getDocs(collection(db, 'conversations', conversationId, 'keys')).catch(() => null),
-      getDocs(collection(db, 'conversations', conversationId, 'reactions')).catch(() => null),
+      getDocs(
+        query(
+          collection(db, 'conversations', conversationId, 'reactions'),
+          where('participants', 'array-contains', actorUid)
+        )
+      ).catch(() => null),
     ]);
 
     const refsToDelete = [

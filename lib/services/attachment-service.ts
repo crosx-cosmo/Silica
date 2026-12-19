@@ -555,18 +555,19 @@ export async function uploadAttachmentToStorage(
   }
 }
 
-export async function cleanupOrphanedStorageFile(storagePath: string): Promise<void> {
-  if (!storagePath) return;
+export async function cleanupOrphanedStorageFile(storagePath: string): Promise<boolean> {
+  if (!storagePath) return false;
   const headers = await getAuthHeaders();
-  if (!headers) return;
+  if (!headers) return false;
   try {
-    await fetch('/api/attachments/delete', {
+    const res = await fetch('/api/attachments/delete', {
       method: 'POST',
       headers: { ...headers, 'Content-Type': 'application/json' },
       body: JSON.stringify({ storagePath }),
     });
+    return res.ok;
   } catch {
-    // Non-fatal orphan cleanup
+    return false;
   }
 }
 

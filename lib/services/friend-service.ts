@@ -7,7 +7,6 @@ import {
   query,
   serverTimestamp,
   setDoc,
-  Timestamp,
   updateDoc,
   where,
   type Unsubscribe,
@@ -100,7 +99,6 @@ export async function sendFriendRequest(
       return { success: true, status: 'pending', error: null };
     }
 
-    const now = Timestamp.now();
     await setDoc(friendshipRef, {
       participantA,
       participantB,
@@ -108,8 +106,8 @@ export async function sendFriendRequest(
       requesterId,
       receiverId,
       status: 'pending',
-      createdAt: now,
-      updatedAt: now,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
     });
 
     return { success: true, status: 'pending', error: null };
@@ -211,7 +209,6 @@ export async function blockUser(
 
   try {
     const existingSnap = await getDoc(friendshipRef);
-    const now = Timestamp.now();
 
     if (existingSnap.exists()) {
       const existingData = existingSnap.data();
@@ -240,8 +237,8 @@ export async function blockUser(
         receiverId: targetUserId,
         status: 'blocked',
         previousStatus: 'none',
-        createdAt: now,
-        updatedAt: now,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
       });
     }
 

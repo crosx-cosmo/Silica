@@ -23,6 +23,7 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import {
+  auth,
   db,
   buildDirectConversationId,
   getSortedParticipants,
@@ -213,7 +214,10 @@ export async function deleteConversationForUser(
 
   try {
     const messagesSnap = await getDocs(
-      collection(db, 'conversations', conversationId, 'messages')
+      query(
+        collection(db, 'conversations', conversationId, 'messages'),
+        where('participants', 'array-contains', userId)
+      )
     ).catch(() => null);
 
     if (messagesSnap && !messagesSnap.empty) {
@@ -887,11 +891,33 @@ export async function deleteGroupConversation(
 ): Promise<{ success: boolean; error?: string }> {
   if (!conversationId) return { success: false, error: 'Missing conversation ID.' };
 
+  const actorUid = auth.currentUser?.uid || '';
   try {
     const [messagesSnap, membersSnap, reactionsSnap] = await Promise.all([
-      getDocs(collection(db, 'conversations', conversationId, 'messages')).catch(() => null),
-      getDocs(collection(db, 'conversations', conversationId, 'members')).catch(() => null),
-      getDocs(collection(db, 'conversations', conversationId, 'reactions')).catch(() => null),
+      actorUid
+        ? getDocs(
+            query(
+              collection(db, 'conversations', conversationId, 'messages'),
+              where('participants', 'array-contains', actorUid)
+            )
+          ).catch(() => null)
+        : Promise.resolve(null),
+      actorUid
+        ? getDocs(
+            query(
+              collection(db, 'conversations', conversationId, 'members'),
+              where('participants', 'array-contains', actorUid)
+            )
+          ).catch(() => null)
+        : Promise.resolve(null),
+      actorUid
+        ? getDocs(
+            query(
+              collection(db, 'conversations', conversationId, 'reactions'),
+              where('participants', 'array-contains', actorUid)
+            )
+          ).catch(() => null)
+        : Promise.resolve(null),
     ]);
 
     const deletions: Promise<unknown>[] = [];

@@ -733,6 +733,7 @@ export async function editMessage(
     const msgRef = doc(db, 'conversations', conversationId, 'messages', messageId);
     await updateDoc(msgRef, {
       content: encryptedContent,
+      isEncrypted: isE2eeV2Payload(encryptedContent),
       isEdited: true,
       editedAt: serverTimestamp(),
       updatedAt: serverTimestamp(),

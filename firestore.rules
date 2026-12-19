@@ -118,6 +118,7 @@ service cloud.firestore {
         )
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'createdAt', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(userId);
     }
 
     // =========================================================
@@ -246,7 +247,8 @@ service cloud.firestore {
     match /presence/{userId} {
       allow get: if isSignedIn()
         && isValidId(userId)
-        && (isOwner(userId) || resource == null || existing().isVisible == true);
+        && (isOwner(userId) || isAdmin() || resource == null || existing().isVisible == true);
+      allow list: if isAdmin();
       allow create: if isSignedIn()
         && isValidId(userId)
         && isOwner(userId)
@@ -278,6 +280,7 @@ service cloud.firestore {
           'createdAt',
           'updatedAt'
         ]);
+      allow delete: if isAdmin() && isValidId(userId);
     }
 
     // =========================================================
@@ -289,13 +292,13 @@ service cloud.firestore {
         && isValidUsernameId(username)
         && incoming().keys().hasAll(['uid', 'username', 'createdAt'])
         && incoming().keys().hasOnly(['uid', 'username', 'createdAt'])
-        && incoming().uid == request.auth.uid
+        && (incoming().uid == request.auth.uid || (isAdmin() && isValidId(incoming().uid)))
         && incoming().username == username
         && incoming().createdAt == request.time
         && !exists(/databases/$(database)/documents/usernames/$(username));
       allow delete: if isSignedIn()
         && isValidUsernameId(username)
-        && existing().uid == request.auth.uid;
+        && (existing().uid == request.auth.uid || isAdmin());
     }
 
     // =========================================================
@@ -1068,7 +1071,7 @@ service cloud.firestore {
             && isValidId(conversationId)
             && isValidId(messageId)
             && isValidId(reactionId)
-            && existing().userId == request.auth.uid
+            && (existing().userId == request.auth.uid || isGroupAdmin(conversationId))
             && isConversationMember(conversationId);
         }
       }
@@ -1092,7 +1095,7 @@ service cloud.firestore {
         allow delete: if isVerifiedUser()
           && isValidId(conversationId)
           && isValidId(reactionId)
-          && existing().userId == request.auth.uid
+          && (existing().userId == request.auth.uid || isGroupAdmin(conversationId))
           && isConversationMember(conversationId);
       }
 
@@ -1238,12 +1241,15 @@ service cloud.firestore {
         && incoming().expiresAt > request.time
         && incoming().expiresAt <= request.time + duration.value(25, 'h')
         && exists(/databases/$(database)/documents/publicProfiles/$(request.auth.uid));
-      allow delete: if isVerifiedUser()
-        && isValidId(storyId)
-        && (
-          existing().authorId == request.auth.uid
-          || ('expiresAt' in existing() && existing().expiresAt is timestamp && request.time >= existing().expiresAt)
-          || ('createdAt' in existing() && existing().createdAt is timestamp && request.time >= existing().createdAt + duration.value(24, 'h'))
+      allow delete: if (isAdmin() && isValidId(storyId))
+        || (
+          isVerifiedUser()
+          && isValidId(storyId)
+          && (
+            existing().authorId == request.auth.uid
+            || ('expiresAt' in existing() && existing().expiresAt is timestamp && request.time >= existing().expiresAt)
+            || ('createdAt' in existing() && existing().createdAt is timestamp && request.time >= existing().createdAt + duration.value(24, 'h'))
+          )
         );
 
       // 5a. Story View Receipts (/stories/{storyId}/views/{viewerId})

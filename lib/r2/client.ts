@@ -233,9 +233,11 @@ function isDirectConversationParticipant(conversationId: string, uid: string): b
   }
   if (conversationId.startsWith('dm_')) {
     const rest = conversationId.slice(3);
-    if (rest.startsWith(`${uid}_`) || rest.endsWith(`_${uid}`)) {
-      return true;
+    const parts = rest.split('_');
+    if (parts.length === 2 && parts[0] && parts[1]) {
+      return parts[0] === uid || parts[1] === uid;
     }
+    return false;
   }
   return false;
 }

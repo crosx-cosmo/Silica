@@ -55,7 +55,7 @@ export async function GET(req: NextRequest) {
     );
 
     if (response.Body) {
-      const bytes = await response.Body.transformToByteArray();
+      const stream = response.Body.transformToWebStream();
       const rawContentType = (response.ContentType || 'application/octet-stream').toLowerCase();
       const isActiveWebMime =
         rawContentType.includes('svg') ||
@@ -67,16 +67,21 @@ export async function GET(req: NextRequest) {
         ? 'application/octet-stream'
         : response.ContentType || 'application/octet-stream';
 
-      return new NextResponse(Buffer.from(bytes), {
+      const headers: Record<string, string> = {
+        'Content-Type': contentType,
+        'Content-Disposition': `attachment; filename="${safeName}"`,
+        'Content-Security-Policy': "default-src 'none'; sandbox",
+        'X-Content-Type-Options': 'nosniff',
+        'X-Download-Options': 'noopen',
+        'Cache-Control': 'private, no-store',
+      };
+      if (typeof response.ContentLength === 'number' && response.ContentLength > 0) {
+        headers['Content-Length'] = String(response.ContentLength);
+      }
+
+      return new NextResponse(stream, {
         status: 200,
-        headers: {
-          'Content-Type': contentType,
-          'Content-Disposition': `attachment; filename="${safeName}"`,
-          'Content-Security-Policy': "default-src 'none'; sandbox",
-          'X-Content-Type-Options': 'nosniff',
-          'X-Download-Options': 'noopen',
-          'Cache-Control': 'private, no-store',
-        },
+        headers,
       });
     }
 
