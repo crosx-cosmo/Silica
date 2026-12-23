@@ -19,16 +19,19 @@ const jetbrainsMono = JetBrains_Mono({
   display: 'swap',
 });
 
-const appBaseUrl =
-  process.env.APP_URL ||
-  'https://ais-pre-yajavjypntxlkyoged3fhu-972943682516.asia-southeast1.run.app';
+import {
+  SITE_URL,
+  APP_TITLE,
+  APP_SHORT_NAME,
+  AGENCY_NAME,
+  OFFICIAL_LOGO_PATH,
+  OG_IMAGE_URL,
+  TWITTER_IMAGE_URL,
+  APP_DESCRIPTION,
+} from '@/lib/seo/site-config';
 
-const APP_TITLE = 'Silica — Official Personal High Security Web Messenger';
-const APP_SHORT_NAME = 'Silica';
-const AGENCY_NAME = 'CrosX Dev Studio';
-const OFFICIAL_BIRD_LOGO = '/assets/silica-logo.png';
-const APP_DESCRIPTION =
-  'Connect privately on Silica Messenger. End-to-end protected 1:1 & group chats, 1080p60 video calls, screen share, 24h stories, and passkey vault lock.';
+const appBaseUrl = SITE_URL;
+const OFFICIAL_BIRD_LOGO = OFFICIAL_LOGO_PATH;
 
 export const viewport: Viewport = {
   width: 'device-width',
@@ -70,14 +73,14 @@ export const metadata: Metadata = {
     'Silica Messenger',
     'Official Personal High Security Web Messenger',
     'CrosX Dev Studio',
-    'high security protected web messenger',
+    'encrypted web messenger',
     'private 1:1 and group chat',
-    'High Quality video and audio calling',
-    'screen sharing messenger',
-    'Biometric Passkey Vault messenger',
+    '1080p60 video calling',
+    '60fps screen sharing messenger',
+    'biometric passkey vault',
     'voice note waveform messenger',
     'ephemeral 24h stories',
-    'protected JSON PDF chat export',
+    'encrypted chat export',
   ],
   authors: [{ name: AGENCY_NAME, url: appBaseUrl }],
   creator: AGENCY_NAME,
@@ -88,9 +91,10 @@ export const metadata: Metadata = {
     telephone: false,
   },
   alternates: {
-    canonical: '/',
+    canonical: appBaseUrl,
     languages: {
-      'en-US': '/',
+      'en-US': appBaseUrl,
+      'x-default': appBaseUrl,
     },
   },
   appleWebApp: {
@@ -114,16 +118,33 @@ export const metadata: Metadata = {
   openGraph: {
     title: APP_TITLE,
     description: APP_DESCRIPTION,
-    url: '/',
+    url: appBaseUrl,
     siteName: `${APP_SHORT_NAME} by ${AGENCY_NAME}`,
     locale: 'en_US',
     type: 'website',
+    images: [
+      {
+        url: OG_IMAGE_URL,
+        width: 1200,
+        height: 630,
+        type: 'image/png',
+        alt: `${APP_SHORT_NAME} Messenger — Private High-Security Web Messenger by ${AGENCY_NAME}`,
+      },
+    ],
   },
   twitter: {
     card: 'summary_large_image',
     title: APP_TITLE,
     description: APP_DESCRIPTION,
     creator: '@CrosXDevStudio',
+    images: [
+      {
+        url: TWITTER_IMAGE_URL,
+        width: 1200,
+        height: 630,
+        alt: `${APP_SHORT_NAME} Messenger — Private High-Security Web Messenger by ${AGENCY_NAME}`,
+      },
+    ],
   },
   other: {
     'apple-mobile-web-app-title': APP_SHORT_NAME,
@@ -163,7 +184,7 @@ const jsonLdSchema = {
       name: APP_SHORT_NAME,
       alternateName: APP_TITLE,
       url: appBaseUrl,
-      image: `${appBaseUrl}/opengraph-image`,
+      image: OG_IMAGE_URL,
       description: APP_DESCRIPTION,
       inLanguage: 'en-US',
       applicationCategory: 'CommunicationApplication',
@@ -205,7 +226,7 @@ const jsonLdSchema = {
       '@type': 'SoftwareApplication',
       '@id': `${appBaseUrl}/#software`,
       name: APP_TITLE,
-      image: `${appBaseUrl}/opengraph-image`,
+      image: OG_IMAGE_URL,
       description: APP_DESCRIPTION,
       inLanguage: 'en-US',
       applicationCategory: 'CommunicationApplication',

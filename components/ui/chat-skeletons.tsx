@@ -4,6 +4,110 @@ import * as React from 'react';
 import { Skeleton } from '@/components/ui/skeleton';
 
 /**
+ * Lightweight skeleton mirroring the Silica Landing Page hero & navbar geometry.
+ * Never shows chat columns on the Landing Page.
+ */
+export function LandingPageSkeleton() {
+  return (
+    <div
+      className="min-h-dvh w-full bg-[#FAF9FF] text-[#1D1B2B] dark:bg-[#0D0C14] dark:text-[#F4F3FA]"
+      role="status"
+      aria-label="Loading Silica"
+    >
+      {/* Top Navbar */}
+      <div className="mx-auto flex h-16 max-w-6xl items-center justify-between px-4 sm:px-6">
+        <div className="flex items-center gap-2.5">
+          <Skeleton className="h-8 w-8 rounded-xl" variant="lavender" />
+          <Skeleton className="h-4 w-20 rounded-md" />
+        </div>
+        <div className="hidden md:flex items-center gap-6">
+          <Skeleton className="h-3 w-14 rounded-md" />
+          <Skeleton className="h-3 w-16 rounded-md" />
+          <Skeleton className="h-3 w-14 rounded-md" />
+        </div>
+        <div className="flex items-center gap-2">
+          <Skeleton className="h-8 w-16 rounded-full" />
+          <Skeleton className="h-8 w-24 rounded-full" variant="lavender" />
+        </div>
+      </div>
+
+      {/* Hero Section */}
+      <div className="mx-auto flex max-w-5xl flex-col items-center px-4 pt-12 pb-16 text-center sm:px-6 sm:pt-16">
+        <Skeleton className="mb-5 h-6 w-44 rounded-full" variant="lavender" />
+        <Skeleton className="h-10 w-4/5 max-w-xl rounded-xl sm:h-14" />
+        <Skeleton className="mt-3 h-10 w-3/5 max-w-md rounded-xl sm:h-14" />
+        <Skeleton className="mt-5 h-4 w-full max-w-lg rounded-md" />
+        <Skeleton className="mt-2 h-4 w-2/3 max-w-md rounded-md" />
+        <div className="mt-8 flex items-center gap-3">
+          <Skeleton className="h-11 w-36 rounded-full" variant="lavender" />
+          <Skeleton className="h-11 w-32 rounded-full" />
+        </div>
+        <div className="mt-12 w-full max-w-4xl overflow-hidden rounded-3xl border border-[#E5E2F5] bg-white p-4 shadow-sm dark:border-[#242236] dark:bg-[#151520]">
+          <Skeleton className="h-64 w-full rounded-2xl sm:h-80" variant="lavender" />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Clean centered login/signup card skeleton mirroring AuthContainer geometry.
+ */
+export function AuthPageSkeleton() {
+  return (
+    <div
+      className="flex min-h-dvh w-full items-center justify-center bg-[#ECEEFF] p-4 dark:bg-[#0C0C14]"
+      role="status"
+      aria-label="Loading sign in"
+    >
+      <div className="w-full max-w-md space-y-6 rounded-3xl border border-[#E5E2F5] bg-white p-6 shadow-sm dark:border-[#242236] dark:bg-[#151520] sm:p-8">
+        <div className="flex flex-col items-center gap-3">
+          <Skeleton className="h-12 w-12 rounded-2xl" variant="lavender" />
+          <Skeleton className="h-5 w-36 rounded-md" />
+          <Skeleton className="h-3 w-52 rounded-md" />
+        </div>
+        <Skeleton className="h-11 w-full rounded-xl" variant="lavender" />
+        <div className="space-y-3">
+          <Skeleton className="h-11 w-full rounded-xl" />
+          <Skeleton className="h-11 w-full rounded-xl" />
+        </div>
+        <Skeleton className="h-11 w-full rounded-xl" variant="lavender" />
+        <div className="flex justify-center">
+          <Skeleton className="h-3 w-40 rounded-md" />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Compact localized skeleton for the 24-hour Stories horizontal strip so slow story fetches
+ * never block the conversation list or the rest of the workspace.
+ */
+export function StoriesTraySkeleton({ count = 5 }: { count?: number }) {
+  return (
+    <div
+      className="flex items-start gap-3 overflow-x-auto px-0.5 pt-1.5 pb-1 no-scrollbar"
+      role="status"
+      aria-label="Loading stories"
+    >
+      {Array.from({ length: count }).map((_, idx) => (
+        <div
+          key={idx}
+          className="flex w-[3.625rem] shrink-0 flex-col items-center gap-1.5"
+        >
+          <Skeleton
+            className="h-[3.125rem] w-[3.125rem] rounded-full"
+            variant={idx === 0 ? 'lavender' : 'default'}
+          />
+          <Skeleton className="h-2.5 w-11 rounded-md" />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/**
  * Full-screen 4-column floating Whisper workspace skeleton shown during initial session hydration.
  * Mirrors the exact geometry of AppShell so there is zero layout shift when auth resolves.
  */

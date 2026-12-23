@@ -498,7 +498,7 @@ export function AnimeNotFoundScene() {
       {/* Quiet Editorial Footer */}
       <footer className="w-full border-t border-[#EBDDD7] dark:border-[#241B23]">
         <div className="mx-auto flex w-full max-w-[1200px] items-center justify-between gap-4 px-4 py-4 text-xs text-[#7A636B] dark:text-[#8E7A83] sm:px-6 lg:px-8">
-          <span>© {new Date().getFullYear()} Silica Messenger · CrosX Dev Studio</span>
+          <span suppressHydrationWarning>© {new Date().getFullYear()} Silica Messenger · CrosX Dev Studio</span>
           <button
             type="button"
             onClick={() => router.back()}

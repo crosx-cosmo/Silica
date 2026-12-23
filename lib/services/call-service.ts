@@ -858,7 +858,7 @@ export async function pushCallAudioRelayChunk(params: {
 
   await Promise.race([
     firestoreShardPromise,
-    new Promise<void>((resolve) => setTimeout(resolve, 650)),
+    new Promise<void>((resolve) => setTimeout(resolve, 400)),
   ]);
 }
 
@@ -905,7 +905,7 @@ export async function pushCallVideoRelayFrame(params: {
 
   await Promise.race([
     firestoreShardPromise,
-    new Promise<void>((resolve) => setTimeout(resolve, 650)),
+    new Promise<void>((resolve) => setTimeout(resolve, 400)),
   ]);
 }
 

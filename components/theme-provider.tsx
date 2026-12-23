@@ -5,7 +5,6 @@ import React, {
   useCallback,
   useContext,
   useEffect,
-  useState,
   useSyncExternalStore,
 } from 'react';
 
@@ -47,6 +46,35 @@ function getSystemThemeServerSnapshot(): 'dark' | 'light' {
 }
 
 const VALID_THEMES: Theme[] = ['light', 'reading', 'dark', 'system'];
+const themeListeners = new Set<() => void>();
+
+function notifyThemeListeners() {
+  themeListeners.forEach((listener) => listener());
+}
+
+function subscribeStoredTheme(callback: () => void) {
+  themeListeners.add(callback);
+  const onStorage = () => callback();
+  if (typeof window !== 'undefined') {
+    window.addEventListener('storage', onStorage);
+  }
+  return () => {
+    themeListeners.delete(callback);
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('storage', onStorage);
+    }
+  };
+}
+
+function readStoredTheme(storageKey: string, fallback: Theme): Theme {
+  if (typeof window === 'undefined') return fallback;
+  try {
+    const stored = localStorage.getItem(storageKey) as Theme | null;
+    return stored && VALID_THEMES.includes(stored) ? stored : fallback;
+  } catch {
+    return fallback;
+  }
+}
 
 function applyThemeToDOM(resolved: ResolvedTheme) {
   if (typeof window === 'undefined') return;
@@ -72,15 +100,11 @@ export function ThemeProvider({
   defaultTheme?: Theme;
   storageKey?: string;
 }) {
-  const [theme, setThemeState] = useState<Theme>(() => {
-    if (typeof window === 'undefined') return defaultTheme;
-    try {
-      const stored = localStorage.getItem(storageKey) as Theme | null;
-      return stored && VALID_THEMES.includes(stored) ? stored : defaultTheme;
-    } catch {
-      return defaultTheme;
-    }
-  });
+  const theme = useSyncExternalStore<Theme>(
+    subscribeStoredTheme,
+    () => readStoredTheme(storageKey, defaultTheme),
+    () => defaultTheme
+  );
 
   const systemTheme = useSyncExternalStore(
     subscribeSystemTheme,
@@ -109,7 +133,7 @@ export function ThemeProvider({
       }
 
       React.startTransition(() => {
-        setThemeState(newTheme);
+        notifyThemeListeners();
       });
     },
     [storageKey]

@@ -175,14 +175,14 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
   onDeleteGroup,
   onJoinGroupByInvite,
 }: ActiveConversationViewProps) {
-  const { user, profile, isAdmin, isImpersonating } = useAuth();
+  const { user, profile, isAdmin } = useAuth();
   const currentUserId = user?.id || null;
   const isGroup = conversation.type === 'group';
   const isGroupAdmin =
     Boolean(currentUserId) &&
     ((conversation.admin_ids || []).includes(currentUserId || '') ||
       conversation.created_by === currentUserId ||
-      Boolean(isAdmin || isImpersonating));
+      Boolean(isAdmin));
   const isOnlyAdminsCanMessageLocked =
     isGroup && Boolean(conversation.only_admins_can_message) && !isGroupAdmin;
   const otherUser = conversation.other_participant;
@@ -618,6 +618,15 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
   };
 
   const hasInitialScrolledForConvRef = React.useRef<string | null>(null);
+  const feedContentRef = React.useRef<HTMLDivElement | null>(null);
+  const initialPinActiveRef = React.useRef<boolean>(false);
+  const initialPinTimerRef = React.useRef<number | null>(null);
+  const pendingPrependScrollRef = React.useRef<{
+    convId: string;
+    prevScrollHeight: number;
+    prevScrollTop: number;
+  } | null>(null);
+  const lastLoadMoreAtRef = React.useRef<number>(0);
   const prevMessagesCountForConvRef = React.useRef<{ convId: string; count: number }>({
     convId: '',
     count: 0,
@@ -625,8 +634,10 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
 
   const scrollToBottom = React.useCallback((behavior: ScrollBehavior = 'smooth') => {
     const container = scrollContainerRef.current;
-    if (behavior === 'instant' && container) {
-      container.scrollTop = container.scrollHeight;
+    if (behavior === 'instant' || behavior === 'auto') {
+      if (container) {
+        container.scrollTop = container.scrollHeight;
+      }
       return;
     }
     if (bottomAnchorRef.current) {
@@ -720,15 +731,27 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
     }
   };
 
-  // Synchronously position at the LAST message before browser first paint whenever a conversation opens
-  // so the user never sees the 1st message at the top or a 1ms flash of a previous chat
+  // Synchronously position at the LAST message before browser paint whenever a conversation opens
+  // (zero scroll-from-top animation, zero stuck drop-down) and keep pinned as media expands during initial settle.
   React.useLayoutEffect(() => {
     const container = scrollContainerRef.current;
     if (!container) return;
 
+    // Restore exact scroll offset when older messages are prepended above the viewport
+    const pendingPrepend = pendingPrependScrollRef.current;
+    if (pendingPrepend && pendingPrepend.convId === conversation.id) {
+      const delta = container.scrollHeight - pendingPrepend.prevScrollHeight;
+      if (delta > 0) {
+        container.scrollTop = Math.max(0, pendingPrepend.prevScrollTop + delta);
+        pendingPrependScrollRef.current = null;
+        return;
+      }
+    }
+
     if (hasInitialScrolledForConvRef.current !== conversation.id) {
       isUserScrolledUpRef.current = false;
       setShowScrollBottom(false);
+      initialPinActiveRef.current = true;
       container.scrollTop = container.scrollHeight;
 
       if (!isLoading) {
@@ -737,19 +760,50 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
           convId: conversation.id,
           count: messages.length,
         };
-        const raf1 = window.requestAnimationFrame(() => {
-          if (scrollContainerRef.current) {
-            scrollContainerRef.current.scrollTop = scrollContainerRef.current.scrollHeight;
-          }
-        });
-        return () => window.cancelAnimationFrame(raf1);
+        if (initialPinTimerRef.current !== null) {
+          window.clearTimeout(initialPinTimerRef.current);
+        }
+        initialPinTimerRef.current = window.setTimeout(() => {
+          initialPinActiveRef.current = false;
+          initialPinTimerRef.current = null;
+        }, 1800);
+        container.scrollTop = container.scrollHeight;
       }
     }
   }, [conversation.id, isLoading, messages.length]);
 
-  // Smoothly scroll to bottom when NEW messages arrive or typing starts in an already-open conversation
+  // Keep bottom anchored whenever images, avatars, or decrypted text resize the feed during initial open
+  React.useEffect(() => {
+    const contentEl = feedContentRef.current;
+    const container = scrollContainerRef.current;
+    if (!contentEl || !container || typeof ResizeObserver === 'undefined') return;
+
+    const ro = new ResizeObserver(() => {
+      if (pendingPrependScrollRef.current) return;
+      if (initialPinActiveRef.current && !isUserScrolledUpRef.current) {
+        container.scrollTop = container.scrollHeight;
+      }
+    });
+    ro.observe(contentEl);
+    return () => {
+      ro.disconnect();
+    };
+  }, [conversation.id]);
+
+  // Clean up initial pin timer on unmount
+  React.useEffect(() => {
+    return () => {
+      if (initialPinTimerRef.current !== null) {
+        window.clearTimeout(initialPinTimerRef.current);
+        initialPinTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  // Scroll to bottom when NEW messages arrive or typing starts in an already-open conversation
   React.useEffect(() => {
     if (isLoading || hasInitialScrolledForConvRef.current !== conversation.id) return;
+    if (pendingPrependScrollRef.current) return;
 
     const prevCount =
       prevMessagesCountForConvRef.current.convId === conversation.id
@@ -761,7 +815,7 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
     };
 
     if ((messages.length > prevCount || isOtherTyping) && !isUserScrolledUpRef.current && !isSearchOpen) {
-      scrollToBottom('smooth');
+      scrollToBottom(initialPinActiveRef.current ? 'instant' : 'smooth');
     }
   }, [conversation.id, isLoading, messages.length, isOtherTyping, isSearchOpen, scrollToBottom]);
 
@@ -775,9 +829,24 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
     };
   }, []);
 
+  const triggerLoadOlder = React.useCallback(async () => {
+    const container = scrollContainerRef.current;
+    if (!container || !hasMore || isLoadingMore) return;
+    lastLoadMoreAtRef.current = Date.now();
+    pendingPrependScrollRef.current = {
+      convId: conversation.id,
+      prevScrollHeight: container.scrollHeight,
+      prevScrollTop: container.scrollTop,
+    };
+    const count = await loadOlderMessages();
+    if (count === 0) {
+      pendingPrependScrollRef.current = null;
+    }
+  }, [conversation.id, hasMore, isLoadingMore, loadOlderMessages]);
+
   const handleScroll = React.useCallback(() => {
     if (scrollRafRef.current !== null) return;
-    scrollRafRef.current = window.requestAnimationFrame(async () => {
+    scrollRafRef.current = window.requestAnimationFrame(() => {
       scrollRafRef.current = null;
       const container = scrollContainerRef.current;
       if (!container) return;
@@ -786,25 +855,26 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
       const distanceFromBottom = scrollHeight - scrollTop - clientHeight;
 
       const isScrolledUp = distanceFromBottom > 150;
+      if (isScrolledUp) {
+        initialPinActiveRef.current = false;
+      }
       if (isUserScrolledUpRef.current !== isScrolledUp) {
         isUserScrolledUpRef.current = isScrolledUp;
         setShowScrollBottom(isScrolledUp);
       }
 
-      if (scrollTop < 80 && hasMore && !isLoadingMore) {
-        const prevScrollHeight = container.scrollHeight;
-        const count = await loadOlderMessages();
-
-        if (count > 0 && scrollContainerRef.current) {
-          window.requestAnimationFrame(() => {
-            if (!scrollContainerRef.current) return;
-            const newScrollHeight = scrollContainerRef.current.scrollHeight;
-            scrollContainerRef.current.scrollTop = newScrollHeight - prevScrollHeight;
-          });
-        }
+      if (
+        scrollTop < 120 &&
+        hasMore &&
+        !isLoadingMore &&
+        !initialPinActiveRef.current &&
+        scrollHeight > clientHeight + 40 &&
+        Date.now() - lastLoadMoreAtRef.current > 350
+      ) {
+        void triggerLoadOlder();
       }
     });
-  }, [hasMore, isLoadingMore, loadOlderMessages]);
+  }, [hasMore, isLoadingMore, triggerLoadOlder]);
 
   const handleReplyMessage = React.useCallback(
     (targetMsg: ExtendedMessage) => {
@@ -1766,10 +1836,17 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
           <div
             ref={scrollContainerRef}
             onScroll={handleScroll}
+            onWheel={(e) => {
+              if (e.deltaY < 0) initialPinActiveRef.current = false;
+            }}
+            onTouchMove={() => {
+              initialPinActiveRef.current = false;
+            }}
             className={`${
               activeChatTheme.presetId === 'default' ? 'bg-chat-lattice' : ''
-            } relative z-10 flex-1 w-full min-w-0 max-w-full overflow-y-auto overflow-x-hidden overscroll-contain px-0.5 sm:px-2 py-3 sm:py-4 space-y-1 focus:outline-none`}
+            } relative z-10 flex flex-1 flex-col w-full min-w-0 max-w-full overflow-y-auto overflow-x-hidden overscroll-contain [overflow-anchor:none] px-0.5 sm:px-2 py-3 sm:py-4 focus:outline-none`}
           >
+            <div ref={feedContentRef} className="mt-auto flex flex-col space-y-1">
             {/* Loading Initial Messages — Premium Whisper Feed Skeleton */}
             {isLoading && <MessageFeedSkeleton />}
 
@@ -1786,7 +1863,7 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
               <div className="py-2 text-center">
                 <button
                   type="button"
-                  onClick={() => loadOlderMessages()}
+                  onClick={() => void triggerLoadOlder()}
                   className="inline-flex items-center gap-1.5 text-[0.6875rem] font-medium text-[#5A5576] hover:text-[#1D1B2B] dark:text-[#A4A0BC] dark:hover:text-white bg-white/90 dark:bg-[#1E1C2E]/90 border border-[#E6E3F4] dark:border-[#2C2A3F] px-3 py-1 rounded-full shadow-2xs transition-colors"
                 >
                   <RefreshCw className="h-3 w-3" />
@@ -1898,7 +1975,7 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
                           activeSearchMatchId && activeSearchMatchId === msg.id
                         )}
                         showAvatar={true}
-                        isAdminOverride={Boolean(isAdmin || isImpersonating)}
+                        isAdminOverride={Boolean(isAdmin)}
                         isPinnedMessage={conversation.pinned_message_id === msg.id}
                         onToggleStar={handleToggleStarMessage}
                         onTogglePin={onPinMessage ? handleTogglePinMessage : undefined}
@@ -1963,6 +2040,7 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
             </AnimatePresence>
 
             <div ref={bottomAnchorRef} className="h-2" />
+            </div>
           </div>
         </div>
 
@@ -2147,7 +2225,7 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
           <ConversationDetailsPanel
             conversation={conversation}
             currentUserProfile={profile}
-            isSuperAdmin={Boolean(isAdmin || isImpersonating)}
+            isSuperAdmin={Boolean(isAdmin)}
             messages={messages}
             onOpenExportArchive={() => setIsExportModalOpen(true)}
             onStartNewChat={onStartNewChat}
@@ -2205,7 +2283,7 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
             <ConversationDetailsPanel
               conversation={conversation}
               currentUserProfile={profile}
-              isSuperAdmin={Boolean(isAdmin || isImpersonating)}
+              isSuperAdmin={Boolean(isAdmin)}
               messages={messages}
               onOpenExportArchive={() => {
                 setMobileDetailsOpen(false);

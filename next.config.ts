@@ -45,12 +45,28 @@ const nextConfig: NextConfig = {
     return [
       {
         source: '/_next/static/(.*)',
-        headers: [
-          {
-            key: 'Cache-Control',
-            value: 'public, max-age=31536000, immutable',
-          },
-        ],
+        headers:
+          process.env.NODE_ENV === 'production'
+            ? [
+                {
+                  key: 'Cache-Control',
+                  value: 'public, max-age=31536000, immutable',
+                },
+              ]
+            : [
+                {
+                  key: 'Cache-Control',
+                  value: 'no-store, no-cache, must-revalidate, max-age=0',
+                },
+                {
+                  key: 'Pragma',
+                  value: 'no-cache',
+                },
+                {
+                  key: 'Expires',
+                  value: '0',
+                },
+              ],
       },
       {
         source: '/assets/(.*)',
@@ -95,7 +111,7 @@ const nextConfig: NextConfig = {
   output: 'standalone',
   serverExternalPackages: ['@aws-sdk/client-s3', '@aws-sdk/s3-request-presigner'],
   transpilePackages: ['motion'],
-  webpack: (config, { dev }) => {
+  webpack: (config, { dev, isServer, nextRuntime }) => {
     // Disable persistent disk cache because Cloud Run's rootfs is memory-backed (tmpfs).
     config.cache = false;
     // HMR is disabled in AI Studio via DISABLE_HMR env var.
@@ -104,6 +120,12 @@ const nextConfig: NextConfig = {
       // Disable 18MB inline eval-source-map payloads in dev so chunks load instantly
       // through the proxy without timeouts or HTML error responses.
       config.devtool = false;
+      // Append content hashes to client dev chunk URLs so stale cached unhashed URLs
+      // (like /_next/static/chunks/app/page.js) can never be reused across restarts.
+      if (!isServer && nextRuntime !== 'edge' && config.output) {
+        config.output.filename = 'static/chunks/[name]-[contenthash:8].js';
+        config.output.chunkFilename = 'static/chunks/[name]-[contenthash:8].js';
+      }
       if (process.env.DISABLE_HMR === 'true') {
         config.watchOptions = {
           ignored: /.*/,

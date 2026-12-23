@@ -18,7 +18,6 @@ import {
   Lock,
   Loader2,
   MoreHorizontal,
-  LogOut,
   CheckCircle2,
   Flame,
   KeyRound,
@@ -28,6 +27,9 @@ import {
   EyeOff,
   Mail,
   ShieldCheck,
+  Upload,
+  Ban,
+  AlertTriangle,
 } from 'lucide-react';
 import { Avatar } from '@/components/ui/avatar';
 import { AdminBadge, isAdminUserProfile } from '@/components/ui/admin-badge';
@@ -42,21 +44,28 @@ import { motion, AnimatePresence } from 'motion/react';
 import {
   fetchAllUsersForAdmin,
   fetchAllConversationsForAdmin,
-  fetchConversationMessagesForAdmin,
   fetchAllStoriesForAdmin,
   fetchAllCallsForAdmin,
+  fetchReportsForAdmin,
+  fetchBansForAdmin,
   adminUpdateUserProfile,
   adminDeleteUserAccount,
   adminClearUserDataFromDatabases,
   adminDeleteConversation,
   adminDeleteStory,
   adminTerminateCall,
+  adminUpdateReportStatus,
+  adminDeleteReport,
+  adminBanUser,
+  adminUnbanUser,
   type AdminUserRecord,
   type AdminConversationRecord,
   type AdminStoryRecord,
   type AdminCallRecord,
+  type AdminReportRecord,
+  type AdminBanRecord,
 } from '@/lib/services/admin-service';
-import type { ExtendedMessage } from '@/types/chat.types';
+import { compressAvatarImageFile } from '@/lib/utils/image-compressor';
 import type { UserProfile, UserStatus } from '@/types/database.types';
 import { toast } from 'sonner';
 
@@ -65,6 +74,7 @@ export type AdminTabId =
   | 'users'
   | 'conversations'
   | 'stories_calls'
+  | 'reports'
   | 'system';
 
 export type AdminThemeMode = 'dark' | 'light';
@@ -88,11 +98,6 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
     user,
     profile,
     isAdmin,
-    realAdminUser,
-    realAdminProfile,
-    isImpersonating,
-    impersonatedProfile,
-    stopImpersonatingUser,
     signInAdminConsole,
     signInAdminConsoleWithGoogle,
   } = useAuth();
@@ -138,7 +143,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
     } catch {
       // Ignore storage error
     }
-  }, [open, realAdminUser?.email, isAdminPortalUnlocked]);
+  }, [open, user?.email, isAdminPortalUnlocked]);
 
   const [adminMode, setAdminMode] = React.useState<AdminThemeMode>(() => {
     if (typeof window !== 'undefined') {
@@ -165,6 +170,8 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
   const [conversations, setConversations] = React.useState<AdminConversationRecord[]>([]);
   const [stories, setStories] = React.useState<AdminStoryRecord[]>([]);
   const [calls, setCalls] = React.useState<AdminCallRecord[]>([]);
+  const [reports, setReports] = React.useState<AdminReportRecord[]>([]);
+  const [bans, setBans] = React.useState<AdminBanRecord[]>([]);
 
   // Search & filter states
   const [globalSearch, setGlobalSearch] = React.useState('');
@@ -172,8 +179,6 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
 
   // Selected Conversation in Inspector
   const [selectedConvId, setSelectedConvId] = React.useState<string | null>(null);
-  const [convMessages, setConvMessages] = React.useState<ExtendedMessage[]>([]);
-  const [isLoadingMessages, setIsLoadingMessages] = React.useState(false);
 
   // User Edit Modal state
   const [editingUser, setEditingUser] = React.useState<AdminUserRecord | null>(null);
@@ -181,12 +186,16 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
   const [editUserUsername, setEditUserUsername] = React.useState('');
   const [editUserBio, setEditUserBio] = React.useState('');
   const [editUserAvatar, setEditUserAvatar] = React.useState('');
+  const [isUploadingAvatar, setIsUploadingAvatar] = React.useState(false);
   const [editUserStatus, setEditUserStatus] = React.useState<UserStatus>('online');
   const [editUserDiscoverable, setEditUserDiscoverable] = React.useState(true);
   const [editUserReadReceipts, setEditUserReadReceipts] = React.useState(true);
+  const [editBanReason, setEditBanReason] = React.useState('');
+  const [confirmDeleteUserId, setConfirmDeleteUserId] = React.useState<string | null>(null);
   const [isSavingUser, setIsSavingUser] = React.useState(false);
   const [clearingUserDataId, setClearingUserDataId] = React.useState<string | null>(null);
   const [selectedClearUserId, setSelectedClearUserId] = React.useState<string>('');
+  const avatarFileInputRef = React.useRef<HTMLInputElement | null>(null);
 
   React.useEffect(() => {
     if (open && initialTab) {
@@ -198,11 +207,21 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
 
   const isSuperAdminAuthorized = Boolean(
     isAdmin &&
-      (realAdminUser?.emailVerified ||
-        realAdminUser?.providerIds?.includes('google.com'))
+      (user?.emailVerified ||
+        user?.providerIds?.includes('google.com'))
   );
 
   const isAdminPanelUnlocked = isSuperAdminAuthorized && isAdminPortalUnlocked;
+
+  const bansByUid = React.useMemo(
+    () => new Map(bans.map((b) => [b.uid, b])),
+    [bans]
+  );
+
+  const usersByUid = React.useMemo(
+    () => new Map(users.map((u) => [u.id, u])),
+    [users]
+  );
 
   const loadAllAdminData = React.useCallback(async () => {
     if (!isSuperAdminAuthorized) {
@@ -210,6 +229,8 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
       setConversations([]);
       setStories([]);
       setCalls([]);
+      setReports([]);
+      setBans([]);
       setIsLoading(false);
       return;
     }
@@ -221,15 +242,20 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
       setUsers(fetchedUsers);
       const userMap = new Map<string, UserProfile>(fetchedUsers.map((u) => [u.id, u]));
 
-      const [fetchedConvs, fetchedStories, fetchedCalls] = await Promise.all([
-        fetchAllConversationsForAdmin(userMap).catch(() => []),
-        fetchAllStoriesForAdmin().catch(() => []),
-        fetchAllCallsForAdmin().catch(() => []),
-      ]);
+      const [fetchedConvs, fetchedStories, fetchedCalls, fetchedReports, fetchedBans] =
+        await Promise.all([
+          fetchAllConversationsForAdmin(userMap).catch(() => []),
+          fetchAllStoriesForAdmin().catch(() => []),
+          fetchAllCallsForAdmin().catch(() => []),
+          fetchReportsForAdmin().catch(() => []),
+          fetchBansForAdmin().catch(() => []),
+        ]);
 
       setConversations(fetchedConvs);
       setStories(fetchedStories);
       setCalls(fetchedCalls);
+      setReports(fetchedReports);
+      setBans(fetchedBans);
 
       if (fetchedConvs.length > 0) {
         setSelectedConvId((prev) => prev || fetchedConvs[0].id);
@@ -334,32 +360,6 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
     [conversations, selectedConvId]
   );
 
-  // Load messages when selectedConvId changes
-  const loadSelectedConversationMessages = React.useCallback(
-    async (convId: string) => {
-      await Promise.resolve();
-      setIsLoadingMessages(true);
-      try {
-        const msgs = await fetchConversationMessagesForAdmin(convId);
-        setConvMessages(msgs);
-      } catch (err) {
-        console.error('Failed to load conversation messages:', err);
-        toast.error('Failed to decrypt conversation messages.');
-      } finally {
-        setIsLoadingMessages(false);
-      }
-    },
-    []
-  );
-
-  React.useEffect(() => {
-    if (open && selectedConvId) {
-      queueMicrotask(() => {
-        void loadSelectedConversationMessages(selectedConvId);
-      });
-    }
-  }, [open, selectedConvId, loadSelectedConversationMessages]);
-
   // Memoized filtered collections & telemetry so typing in inputs never recalculates dates or arrays
   const filteredUsers = React.useMemo(() => {
     const q = globalSearch.trim().toLowerCase();
@@ -450,11 +450,11 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
         active: false,
       },
       {
-        label: 'Msgs',
-        count: convMessages.length,
+        label: 'Reports',
+        count: reports.length,
         pct:
-          convMessages.length > 0
-            ? Math.min(100, Math.max(20, convMessages.length * 10))
+          reports.length > 0
+            ? Math.min(100, Math.max(20, reports.length * 16))
             : 8,
         active: false,
       },
@@ -493,7 +493,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
       heatmapDays: days,
       heatmapMatrix: matrix,
     };
-  }, [users, conversations, stories, calls, convMessages.length]);
+  }, [users, conversations, stories, calls, reports.length]);
 
   if (!open) return null;
 
@@ -507,6 +507,30 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
     setEditUserStatus(u.liveStatus || 'online');
     setEditUserDiscoverable(u.isDiscoverable !== false);
     setEditUserReadReceipts(u.read_receipts_enabled !== false);
+    setEditBanReason(bansByUid.get(u.id)?.reason || '');
+    setConfirmDeleteUserId(null);
+  };
+
+  const handleAvatarFileSelected = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      toast.error('Please pick a valid image file (PNG, JPG, WebP, GIF).');
+      return;
+    }
+    setIsUploadingAvatar(true);
+    try {
+      const compressedDataUrl = await compressAvatarImageFile(file, 240);
+      setEditUserAvatar(compressedDataUrl);
+      toast.success('Photo ready — click Save Changes to apply.');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Could not process image.');
+    } finally {
+      setIsUploadingAvatar(false);
+    }
   };
 
   const handleSaveUserEdits = async (e: React.FormEvent) => {
@@ -518,13 +542,13 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
         display_name: editUserDisplayName,
         username: editUserUsername,
         bio: editUserBio,
-        avatar_url: editUserAvatar || null,
+        avatar_url: editUserAvatar.trim() || null,
         status: editUserStatus,
         isDiscoverable: editUserDiscoverable,
         read_receipts_enabled: editUserReadReceipts,
       });
       if (res.success) {
-        toast.success(`Updated @${editUserUsername}'s profile`);
+        toast.success(`Updated @${editUserUsername.trim().toLowerCase()}'s profile`);
         setEditingUser(null);
         await loadAllAdminData();
       } else {
@@ -535,11 +559,41 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
     }
   };
 
+  const handleToggleBanUser = async (u: AdminUserRecord) => {
+    const existingBan = bansByUid.get(u.id);
+    if (existingBan) {
+      const res = await adminUnbanUser(u.id);
+      if (res.success) {
+        toast.success(`Unbanned @${u.username}`);
+        await loadAllAdminData();
+      } else {
+        toast.error(res.error || 'Failed to unban user.');
+      }
+    } else {
+      const res = await adminBanUser(
+        u.id,
+        editBanReason || 'Suspended by Super Admin moderation'
+      );
+      if (res.success) {
+        toast.success(`Banned @${u.username}`);
+        setEditBanReason('');
+        await loadAllAdminData();
+      } else {
+        toast.error(res.error || 'Failed to ban user.');
+      }
+    }
+  };
+
   const handleDeleteUser = async (u: AdminUserRecord) => {
     const res = await adminDeleteUserAccount(u.id, u.username);
     if (res.success) {
       toast.success(`Deleted user @${u.username}`);
       setUsers((prev) => prev.filter((item) => item.id !== u.id));
+      setBans((prev) => prev.filter((item) => item.uid !== u.id));
+      setConfirmDeleteUserId(null);
+      if (editingUser?.id === u.id) {
+        setEditingUser(null);
+      }
     } else {
       toast.error(res.error || 'Failed to delete user.');
     }
@@ -566,17 +620,21 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
   const handleExportAuditJson = () => {
     const payload = {
       exportedAt: new Date().toISOString(),
-      exportedBy: realAdminUser?.email || user?.email || 'amalpradhan170@gmail.com',
+      exportedBy: user?.email || 'amalpradhan170@gmail.com',
       metrics: {
         totalUsers: users.length,
         totalConversations: conversations.length,
         totalStories: stories.length,
         totalCalls: calls.length,
+        totalReports: reports.length,
+        activeBans: bans.length,
       },
       users,
       conversations,
       stories,
       calls,
+      reports,
+      bans,
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], {
       type: 'application/json',
@@ -686,6 +744,10 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                       id: 'stories_calls',
                       label: `Stories & Calls (${stories.length + calls.length})`,
                     },
+                    {
+                      id: 'reports',
+                      label: `Reports & Bans (${reports.filter((r) => r.status === 'open').length}/${bans.length})`,
+                    },
                     { id: 'system', label: 'System Controls' },
                   ] as const
                 ).map((tab) => {
@@ -788,8 +850,8 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                 >
                   <Avatar
                     size="xs"
-                    src={realAdminProfile?.avatar_url || profile?.avatar_url}
-                    fallbackText={realAdminProfile?.display_name || 'Amal Pradhan'}
+                    src={profile?.avatar_url}
+                    fallbackText={profile?.display_name || 'Amal Pradhan'}
                     status="online"
                     showStatus
                     className="h-7 w-7"
@@ -797,7 +859,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                   <div className="leading-tight">
                     <div className="flex items-center gap-1.5">
                       <p className={`text-[0.6875rem] font-bold truncate max-w-[7.1875rem] ${textPrimary}`}>
-                        {realAdminProfile?.display_name || 'Amal Pradhan'}
+                        {profile?.display_name || 'Amal Pradhan'}
                       </p>
                       <AdminBadge size="xs" showVerifiedIcon={false} />
                     </div>
@@ -831,18 +893,6 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                   <span className="hidden sm:inline">Lock</span>
                 </button>
               </>
-            )}
-
-            {isImpersonating && impersonatedProfile && (
-              <button
-                type="button"
-                onClick={stopImpersonatingUser}
-                className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/20 border border-amber-500/40 px-3 py-1.5 text-[0.6875rem] font-bold text-amber-600 dark:text-amber-300 hover:bg-amber-500/30 cursor-pointer"
-                title="Stop impersonating user and return to Admin account"
-              >
-                <LogOut className="h-3 w-3" />
-                <span>Exit @{impersonatedProfile.username}</span>
-              </button>
             )}
 
             <button
@@ -1048,6 +1098,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
               {activeTab === 'users' && 'User Directory & Moderation'}
               {activeTab === 'conversations' && 'Conversation & Thread Directory'}
               {activeTab === 'stories_calls' && 'Ephemeral Stories & High Quality Call Control'}
+              {activeTab === 'reports' && 'Safety Reports & Banned Accounts'}
               {activeTab === 'system' && 'Platform Security & Master Controls'}
             </h1>
             <p className={`text-xs ${textSecondary}`}>
@@ -1653,11 +1704,9 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                       </button>
                     </div>
 
-                    {/* User Rows with 1-Click Login */}
+                    {/* User Rows with Manage Control */}
                     <div className="space-y-2.5 max-h-[13.125rem] overflow-y-auto pr-1">
                       {users.slice(0, 4).map((u) => {
-                        const isCurrentlyImpersonated =
-                          impersonatedProfile?.id === u.id;
                         return (
                           <div
                             key={u.id}
@@ -1772,11 +1821,13 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
 
               <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
                 {filteredUsers.map((u) => {
-                  const isImpersonated = impersonatedProfile?.id === u.id;
+                  const userBan = bansByUid.get(u.id);
                   return (
                     <div
                       key={u.id}
-                      className={`flex flex-col justify-between rounded-[1.5rem] border p-4 transition-all ${cardBg}`}
+                      className={`flex flex-col justify-between rounded-[1.5rem] border p-4 transition-all ${
+                        userBan ? 'border-red-500/45' : ''
+                      } ${cardBg}`}
                     >
                       <div>
                         <div className="flex items-start justify-between gap-3">
@@ -1796,9 +1847,9 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                                 {isAdminUserProfile(u, u.email) && (
                                   <AdminBadge size="xs" />
                                 )}
-                                {isImpersonated && (
-                                  <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[0.59375rem] font-bold text-emerald-600 dark:text-emerald-400">
-                                    Logged In
+                                {userBan && (
+                                  <span className="rounded-full bg-red-500/20 px-2 py-0.5 text-[0.59375rem] font-bold text-red-500">
+                                    Banned
                                   </span>
                                 )}
                               </div>
@@ -1871,14 +1922,33 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                           </button>
                         )}
 
-                        <button
-                          type="button"
-                          onClick={() => void handleDeleteUser(u)}
-                          className="inline-flex items-center justify-center rounded-xl border border-red-500/30 bg-red-500/10 p-2 text-red-500 hover:bg-red-500/20 cursor-pointer"
-                          title="Delete user profile"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
+                        {confirmDeleteUserId === u.id ? (
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteUser(u)}
+                              className="rounded-xl bg-red-600 px-2.5 py-2 text-[0.6875rem] font-bold text-white hover:bg-red-700 cursor-pointer"
+                            >
+                              Confirm
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteUserId(null)}
+                              className={`rounded-xl border px-2 py-2 text-[0.6875rem] font-semibold cursor-pointer ${pillBtnBg}`}
+                            >
+                              No
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteUserId(u.id)}
+                            className="inline-flex items-center justify-center rounded-xl border border-red-500/30 bg-red-500/10 p-2 text-red-500 hover:bg-red-500/20 cursor-pointer"
+                            title="Delete user profile"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
 
                         <button
                           type="button"
@@ -2005,7 +2075,6 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                               );
                               if (selectedConvId === c.id) {
                                 setSelectedConvId(null);
-                                setConvMessages([]);
                               }
                             }
                           }}
@@ -2037,8 +2106,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                           {getConversationTitle(selectedConversation)}
                         </h3>
                         <p className={`text-[0.6875rem] font-mono ${textSecondary}`}>
-                          ID: {selectedConversation.id} · {convMessages.length} decrypted
-                          messages
+                          ID: {selectedConversation.id} · E2EE protected thread
                         </p>
                       </div>
 
@@ -2059,52 +2127,15 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
 
                     {/* E2EE Thread Protection View */}
                     <div className="flex-1 overflow-y-auto p-4 space-y-2.5">
-                      {isLoadingMessages ? (
-                        <div className={`flex h-40 items-center justify-center gap-2 text-xs ${textSecondary}`}>
-                          <Loader2 className="h-4 w-4 animate-spin text-[#FF7A2F]" />
-                          <span>Loading protected conversation messages...</span>
-                        </div>
-                      ) : convMessages.length === 0 ? (
-                        <div className={`flex h-48 flex-col items-center justify-center px-6 text-center text-xs ${textSecondary}`}>
-                          <Lock className="h-8 w-8 mb-2.5 text-emerald-500/70" />
-                          <p className={`font-semibold ${textPrimary}`}>
-                            End-to-End Encrypted Thread Protected
-                          </p>
-                          <p className="mt-1 max-w-md leading-relaxed">
-                            Private message inspection, editing, forwarding, and cross-user impersonation are strictly locked by E2EE v2 security rules. Admins can review reported accounts, clear abuse, or delete compromised threads.
-                          </p>
-                        </div>
-                      ) : (
-                        convMessages.map((m) => {
-                          const senderProfile =
-                            selectedConversation.participantProfiles.find(
-                              (p) => p.id === m.sender_id
-                            );
-                          return (
-                            <div
-                              key={m.id}
-                              className={`rounded-2xl border p-3 transition-colors ${subCardBg}`}
-                            >
-                              <div className="flex flex-wrap items-center justify-between gap-2">
-                                <div className="flex items-center gap-2 flex-wrap">
-                                  <span className={`text-xs font-bold ${textAccent}`}>
-                                    {senderProfile?.display_name || m.sender_id.slice(0, 8)}
-                                  </span>
-                                  {isAdminUserProfile(senderProfile) && (
-                                    <AdminBadge size="xs" />
-                                  )}
-                                  <span className={`font-mono text-[0.625rem] ${textSecondary}`}>
-                                    {new Date(m.created_at).toLocaleString()}
-                                  </span>
-                                </div>
-                              </div>
-                              <p className={`mt-1.5 text-xs whitespace-pre-wrap break-words ${textPrimary}`}>
-                                {m.content || '[Encrypted Content]'}
-                              </p>
-                            </div>
-                          );
-                        })
-                      )}
+                      <div className={`flex h-48 flex-col items-center justify-center px-6 text-center text-xs ${textSecondary}`}>
+                        <Lock className="h-8 w-8 mb-2.5 text-emerald-500/70" />
+                        <p className={`font-semibold ${textPrimary}`}>
+                          End-to-End Encrypted Thread Protected
+                        </p>
+                        <p className="mt-1 max-w-md leading-relaxed">
+                          Private message contents remain encrypted between participants. Admins can review reported accounts, manage bans, edit public profiles, or delete compromised threads.
+                        </p>
+                      </div>
                     </div>
                   </>
                 ) : (
@@ -2269,7 +2300,191 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
           )}
 
           {/* ---------------------------------------------------------
-              TAB 5: SYSTEM & SECURITY MASTER CONTROLS
+              TAB 5: SAFETY REPORTS & BANNED ACCOUNTS
+             --------------------------------------------------------- */}
+          {activeTab === 'reports' && (
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+              <div className={`rounded-[1.5rem] border p-5 ${cardBg}`}>
+                <div className="mb-4 flex items-center justify-between">
+                  <div>
+                    <h3 className={`text-base font-bold flex items-center gap-2 ${textPrimary}`}>
+                      <AlertTriangle className="h-4 w-4 text-[#FF7A2F]" />
+                      <span>Safety Reports ({reports.length})</span>
+                    </h3>
+                    <p className={`text-xs ${textSecondary}`}>
+                      Review user-submitted reports and take moderation action
+                    </p>
+                  </div>
+                </div>
+
+                {reports.length === 0 ? (
+                  <p className={`py-10 text-center text-xs ${textSecondary}`}>
+                    No safety reports submitted.
+                  </p>
+                ) : (
+                  <div className="space-y-2.5 max-h-[28rem] overflow-y-auto pr-1">
+                    {reports.map((rep) => {
+                      const target = usersByUid.get(rep.targetUserId);
+                      const reporter = usersByUid.get(rep.reporterId);
+                      return (
+                        <div
+                          key={rep.id}
+                          className={`rounded-2xl border p-3.5 space-y-2 ${subCardBg}`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className={`text-xs font-bold ${textPrimary}`}>
+                                Target: {target ? `${target.display_name} (@${target.username})` : rep.targetUserId}
+                              </p>
+                              <p className={`text-[0.6875rem] ${textSecondary}`}>
+                                Reported by: {reporter ? `@${reporter.username}` : rep.reporterId} · {new Date(rep.createdAt).toLocaleString()}
+                              </p>
+                            </div>
+                            <span
+                              className={`shrink-0 rounded-full px-2 py-0.5 text-[0.625rem] font-bold uppercase ${
+                                rep.status === 'open'
+                                  ? 'bg-amber-500/20 text-amber-600 dark:text-amber-300'
+                                  : rep.status === 'resolved'
+                                  ? 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-400'
+                                  : 'bg-slate-500/20 text-slate-500'
+                              }`}
+                            >
+                              {rep.status}
+                            </span>
+                          </div>
+
+                          <p className={`text-xs rounded-xl border px-3 py-2 ${cardBg} ${textPrimary}`}>
+                            {rep.reason}
+                          </p>
+
+                          <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                            {target && (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenEditUser(target)}
+                                className="inline-flex items-center gap-1 rounded-lg bg-[#FF7A2F]/15 px-2.5 py-1 text-[0.6875rem] font-bold text-[#E85D04] dark:text-[#FF9254] cursor-pointer"
+                              >
+                                <Pencil className="h-3 w-3" />
+                                <span>Manage Profile</span>
+                              </button>
+                            )}
+                            {rep.status !== 'resolved' && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const res = await adminUpdateReportStatus(rep.id, 'resolved');
+                                  if (res.success) {
+                                    toast.success('Report marked resolved');
+                                    setReports((prev) =>
+                                      prev.map((r) => (r.id === rep.id ? { ...r, status: 'resolved' } : r))
+                                    );
+                                  }
+                                }}
+                                className="rounded-lg bg-emerald-500/15 px-2.5 py-1 text-[0.6875rem] font-bold text-emerald-600 dark:text-emerald-400 cursor-pointer"
+                              >
+                                Resolve
+                              </button>
+                            )}
+                            {rep.status !== 'dismissed' && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const res = await adminUpdateReportStatus(rep.id, 'dismissed');
+                                  if (res.success) {
+                                    toast.success('Report dismissed');
+                                    setReports((prev) =>
+                                      prev.map((r) => (r.id === rep.id ? { ...r, status: 'dismissed' } : r))
+                                    );
+                                  }
+                                }}
+                                className={`rounded-lg border px-2.5 py-1 text-[0.6875rem] font-semibold cursor-pointer ${pillBtnBg}`}
+                              >
+                                Dismiss
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const ok = await adminDeleteReport(rep.id);
+                                if (ok) {
+                                  toast.success('Report deleted');
+                                  setReports((prev) => prev.filter((r) => r.id !== rep.id));
+                                }
+                              }}
+                              className="ml-auto rounded-lg bg-red-500/10 p-1.5 text-red-500 hover:bg-red-500/20 cursor-pointer"
+                              title="Delete report"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <div className={`rounded-[1.5rem] border p-5 ${cardBg}`}>
+                <div className="mb-4">
+                  <h3 className={`text-base font-bold flex items-center gap-2 ${textPrimary}`}>
+                    <Ban className="h-4 w-4 text-red-500" />
+                    <span>Banned Accounts ({bans.length})</span>
+                  </h3>
+                  <p className={`text-xs ${textSecondary}`}>
+                    Users currently restricted from discovery and normal access
+                  </p>
+                </div>
+
+                {bans.length === 0 ? (
+                  <p className={`py-10 text-center text-xs ${textSecondary}`}>
+                    No banned accounts.
+                  </p>
+                ) : (
+                  <div className="space-y-2.5 max-h-[28rem] overflow-y-auto pr-1">
+                    {bans.map((ban) => {
+                      const target = usersByUid.get(ban.uid);
+                      return (
+                        <div
+                          key={ban.uid}
+                          className={`flex items-center justify-between gap-3 rounded-2xl border p-3.5 ${subCardBg}`}
+                        >
+                          <div className="min-w-0">
+                            <p className={`truncate text-xs font-bold ${textPrimary}`}>
+                              {target ? `${target.display_name} (@${target.username})` : ban.uid}
+                            </p>
+                            <p className={`mt-0.5 text-[0.6875rem] ${textSecondary}`}>
+                              Reason: {ban.reason}
+                            </p>
+                            <p className={`font-mono text-[0.625rem] ${textSecondary}`}>
+                              By {ban.bannedBy}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const res = await adminUnbanUser(ban.uid);
+                              if (res.success) {
+                                toast.success('Account unbanned');
+                                await loadAllAdminData();
+                              } else {
+                                toast.error(res.error || 'Failed to unban account.');
+                              }
+                            }}
+                            className="shrink-0 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700 cursor-pointer"
+                          >
+                            Unban
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* ---------------------------------------------------------
+              TAB 6: SYSTEM & SECURITY MASTER CONTROLS
              --------------------------------------------------------- */}
           {activeTab === 'system' && (
             <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
@@ -2409,7 +2624,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                 exit={{ opacity: 0, scale: 0.96, y: 8 }}
                 transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
                 onSubmit={handleSaveUserEdits}
-                className={`w-full max-w-md rounded-[1.75rem] border p-6 shadow-2xl space-y-4 ${cardBg} ${textPrimary}`}
+                className={`w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-[1.75rem] border p-6 shadow-2xl space-y-4 ${cardBg} ${textPrimary}`}
               >
                 <div className="flex items-center justify-between">
                   <div>
@@ -2423,19 +2638,81 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                   <button
                     type="button"
                     onClick={() => setEditingUser(null)}
-                    className={`rounded-full p-1 ${textSecondary} hover:${textPrimary}`}
+                    className={`rounded-full p-1 cursor-pointer ${textSecondary} hover:${textPrimary}`}
                   >
                     <X className="h-4 w-4" />
                   </button>
                 </div>
 
                 <div className="space-y-3 text-xs">
+                  {/* Profile Photo Upload / Replace / Remove */}
+                  <div className={`rounded-2xl border p-3 ${subCardBg}`}>
+                    <div className="flex flex-wrap items-center gap-3">
+                      <Avatar
+                        size="lg"
+                        src={editUserAvatar || null}
+                        fallbackText={editUserDisplayName || editingUser.display_name}
+                        status={editUserStatus}
+                        showStatus
+                      />
+                      <div className="flex-1 min-w-[10rem] space-y-1.5">
+                        <p className={`font-semibold ${textPrimary}`}>
+                          Profile Photo
+                        </p>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <input
+                            ref={avatarFileInputRef}
+                            type="file"
+                            accept="image/png,image/jpeg,image/webp,image/gif"
+                            onChange={(e) => void handleAvatarFileSelected(e)}
+                            className="hidden"
+                          />
+                          <button
+                            type="button"
+                            disabled={isUploadingAvatar}
+                            onClick={() => avatarFileInputRef.current?.click()}
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#FF7A2F] to-[#E85D04] px-3 py-1.5 text-[0.6875rem] font-bold text-white hover:brightness-110 disabled:opacity-50 cursor-pointer"
+                          >
+                            {isUploadingAvatar ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Upload className="h-3.5 w-3.5" />
+                            )}
+                            <span>{editUserAvatar ? 'Replace Photo' : 'Upload Photo'}</span>
+                          </button>
+                          {editUserAvatar && (
+                            <button
+                              type="button"
+                              onClick={() => setEditUserAvatar('')}
+                              className="inline-flex items-center gap-1 rounded-xl border border-red-500/35 bg-red-500/10 px-2.5 py-1.5 text-[0.6875rem] font-bold text-red-500 hover:bg-red-500/20 cursor-pointer"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                              <span>Remove</span>
+                            </button>
+                          )}
+                        </div>
+                        <input
+                          type="url"
+                          value={editUserAvatar.startsWith('data:') ? '' : editUserAvatar}
+                          onChange={(e) => setEditUserAvatar(e.target.value)}
+                          placeholder={
+                            editUserAvatar.startsWith('data:')
+                              ? 'Uploaded photo ready (or paste https:// URL)'
+                              : 'Or paste https:// image URL...'
+                          }
+                          className={`h-8 w-full rounded-lg border px-2.5 text-[0.6875rem] focus:outline-none ${inputBg}`}
+                        />
+                      </div>
+                    </div>
+                  </div>
+
                   <div>
                     <label className={`mb-1 block font-semibold ${textSecondary}`}>
                       Display Name
                     </label>
                     <input
                       type="text"
+                      maxLength={80}
                       value={editUserDisplayName}
                       onChange={(e) => setEditUserDisplayName(e.target.value)}
                       className={`h-9 w-full rounded-xl border px-3 focus:outline-none ${inputBg}`}
@@ -2448,6 +2725,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                     </label>
                     <input
                       type="text"
+                      maxLength={30}
                       value={editUserUsername}
                       onChange={(e) => setEditUserUsername(e.target.value)}
                       className={`h-9 w-full rounded-xl border px-3 focus:outline-none ${inputBg}`}
@@ -2460,6 +2738,7 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                     </label>
                     <textarea
                       rows={2}
+                      maxLength={300}
                       value={editUserBio}
                       onChange={(e) => setEditUserBio(e.target.value)}
                       className={`w-full rounded-xl border p-2.5 focus:outline-none ${inputBg}`}
@@ -2519,19 +2798,77 @@ export const AdminPanelModal = React.memo(function AdminPanelModal({
                       </label>
                     </div>
                   </div>
+
+                  {/* Moderation: Ban / Unban & Permanent Account Delete */}
+                  <div className={`rounded-2xl border border-red-500/25 p-3 space-y-2 ${subCardBg}`}>
+                    <p className="text-[0.6875rem] font-bold text-red-500">
+                      Moderation Actions
+                    </p>
+                    <input
+                      type="text"
+                      value={editBanReason}
+                      onChange={(e) => setEditBanReason(e.target.value)}
+                      placeholder="Ban reason (optional)"
+                      className={`h-8 w-full rounded-lg border px-2.5 text-[0.6875rem] focus:outline-none ${inputBg}`}
+                    />
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleBanUser(editingUser)}
+                        className={`inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-[0.6875rem] font-bold cursor-pointer ${
+                          bansByUid.has(editingUser.id)
+                            ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                            : 'bg-amber-600/20 text-amber-600 dark:text-amber-300 border border-amber-500/35 hover:bg-amber-600/30'
+                        }`}
+                      >
+                        <Ban className="h-3.5 w-3.5" />
+                        <span>
+                          {bansByUid.has(editingUser.id) ? 'Unban Account' : 'Ban Account'}
+                        </span>
+                      </button>
+
+                      {confirmDeleteUserId === editingUser.id ? (
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteUser(editingUser)}
+                            className="rounded-xl bg-red-600 px-3 py-1.5 text-[0.6875rem] font-bold text-white hover:bg-red-700 cursor-pointer"
+                          >
+                            Confirm Delete
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteUserId(null)}
+                            className={`rounded-xl border px-2.5 py-1.5 text-[0.6875rem] font-semibold cursor-pointer ${pillBtnBg}`}
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteUserId(editingUser.id)}
+                          className="inline-flex items-center gap-1 rounded-xl border border-red-500/35 bg-red-500/10 px-3 py-1.5 text-[0.6875rem] font-bold text-red-500 hover:bg-red-500/20 cursor-pointer"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          <span>Delete Account</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
                 </div>
 
                 <div className="flex items-center justify-end gap-2 pt-2">
                   <button
                     type="button"
                     onClick={() => setEditingUser(null)}
-                    className={`rounded-xl border px-4 py-2 text-xs font-semibold ${pillBtnBg}`}
+                    className={`rounded-xl border px-4 py-2 text-xs font-semibold cursor-pointer ${pillBtnBg}`}
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
-                    disabled={isSavingUser}
+                    disabled={isSavingUser || isUploadingAvatar}
                     className="rounded-xl bg-gradient-to-r from-[#FF7A2F] to-[#E85D04] px-5 py-2 text-xs font-bold text-white shadow-md hover:brightness-110 disabled:opacity-50 cursor-pointer"
                   >
                     {isSavingUser ? 'Saving...' : 'Save Changes'}

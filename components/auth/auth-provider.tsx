@@ -94,12 +94,6 @@ interface AuthContextType {
   ) => Promise<{ isAvailable: boolean; message?: string }>;
   refreshProfile: () => Promise<void>;
   isAdmin: boolean;
-  isImpersonating: boolean;
-  impersonatedProfile: UserProfile | null;
-  realAdminUser: AppUser | null;
-  realAdminProfile: UserProfile | null;
-  impersonateUserAccount: (targetProfile: UserProfile) => void;
-  stopImpersonatingUser: () => void;
   signInAdminConsole: (
     email: string,
     password: string
@@ -207,14 +201,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [hasAdminCustomClaim, setHasAdminCustomClaim] = useState<boolean>(false);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const inFlightProfileSyncRef = React.useRef<Map<string, Promise<UserProfile>>>(new Map());
-
-  const impersonateUserAccount = useCallback((_targetProfile: UserProfile) => {
-    toast.error('Account impersonation is disabled under High Security Protection policy.');
-  }, []);
-
-  const stopImpersonatingUser = useCallback(() => {
-    // Impersonation removed
-  }, []);
 
   const syncOrCreateUserProfile = useCallback(
     async (fbUser: FirebaseUser): Promise<UserProfile> => {
@@ -508,11 +494,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (!isMounted) return;
 
       if (!fbUser) {
+        try {
+          window.localStorage.setItem('silica_has_session_v1', '0');
+        } catch {
+          // Non-fatal
+        }
         setUser(null);
         setProfile(null);
         setHasAdminCustomClaim(false);
         setIsLoading(false);
         return;
+      }
+
+      try {
+        window.localStorage.setItem('silica_has_session_v1', '1');
+        window.localStorage.removeItem('silica_post_logout_login_v1');
+      } catch {
+        // Non-fatal
       }
 
       const mappedUser: AppUser = mapFirebaseUser(fbUser);
@@ -527,10 +525,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setIsLoading(false);
       }
 
+      // Publish device ECDH public key in background so it never stalls initial shell hydration
+      void ensureDeviceKeyPairPublished(fbUser.uid).catch(() => null);
+
       try {
         const userProfile = await syncOrCreateUserProfile(fbUser);
-        // Publish non-extractable ECDH P-256 public key for this device to publicProfiles/{uid}/devices/{deviceId}
-        await ensureDeviceKeyPairPublished(fbUser.uid).catch(() => null);
         if (isMounted) {
           setProfile(userProfile);
         }
@@ -845,12 +844,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const signOut = async (): Promise<void> => {
     try {
-      setIsLoading(true);
       const current = auth.currentUser;
+      try {
+        window.localStorage.setItem('silica_has_session_v1', '0');
+        window.localStorage.setItem('silica_post_logout_login_v1', '1');
+        if (current?.uid) {
+          window.sessionStorage.removeItem(`silica_workspace_state_v1_${current.uid}`);
+        }
+      } catch {
+        // Non-fatal
+      }
       if (current?.uid && current.emailVerified) {
         await Promise.race([
           markUserOffline(current.uid).catch(() => {}),
-          new Promise((resolve) => setTimeout(resolve, 1500)),
+          new Promise((resolve) => setTimeout(resolve, 1200)),
         ]);
       }
       await firebaseSignOut(auth);
@@ -1051,7 +1058,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [activeUser?.uid, activeUser?.emailVerified, activeProfile]
   );
 
-  const isImpersonating = false;
   const isAdmin = Boolean(
     hasAdminCustomClaim ||
       profile?.is_admin ||
@@ -1097,12 +1103,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         checkUsernameAvailability,
         refreshProfile,
         isAdmin,
-        isImpersonating,
-        impersonatedProfile: null,
-        realAdminUser: user,
-        realAdminProfile: profile,
-        impersonateUserAccount,
-        stopImpersonatingUser,
         signInAdminConsole,
         signInAdminConsoleWithGoogle,
       }}

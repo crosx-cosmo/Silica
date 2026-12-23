@@ -34,7 +34,6 @@ import type { UserProfile } from '@/types/database.types';
 import {
   cleanupOrphanedStorageFile,
   getCachedSignedAttachmentUrl,
-  resolveAttachmentsSignedUrls,
 } from '@/lib/services/attachment-service';
 import {
   decryptTextForConversation,
@@ -88,6 +87,7 @@ export interface SendFirestoreMessageParams {
   ttlSeconds?: number;
   viewOnce?: boolean;
   isSilent?: boolean;
+  clientMessageId?: string;
 }
 
 function encodeEmojiHex(emoji: string): string {
@@ -316,6 +316,7 @@ export async function sendMessage(
     ttlSeconds = 0,
     viewOnce = false,
     isSilent = false,
+    clientMessageId,
   } = params;
 
   if (!conversationId || !senderId) {
@@ -398,7 +399,11 @@ export async function sendMessage(
   });
 
   const msgColRef = collection(db, 'conversations', conversationId, 'messages');
-  const newMsgRef = doc(msgColRef);
+  const safeClientDocId =
+    clientMessageId && /^[a-zA-Z0-9_-]{8,128}$/.test(clientMessageId)
+      ? clientMessageId
+      : null;
+  const newMsgRef = safeClientDocId ? doc(msgColRef, safeClientDocId) : doc(msgColRef);
 
   try {
     // Ensure parent conversation document exists BEFORE key sync/encryption so /keys writes pass isConversationMember
@@ -614,7 +619,7 @@ export async function sendMessage(
     })();
 
     const nowIso = new Date().toISOString();
-    let hydratedAttachments: MessageAttachment[] = normalizedAttachments.map((a) => ({
+    const hydratedAttachments: MessageAttachment[] = normalizedAttachments.map((a) => ({
       id: a.id,
       message_id: newMsgRef.id,
       storage_path: a.storagePath,
@@ -627,13 +632,6 @@ export async function sendMessage(
       file_iv: a.fileIv || null,
       is_encrypted: Boolean(a.isEncrypted),
     }));
-
-    if (hydratedAttachments.some((a) => !a.signedUrl && Boolean(a.storage_path))) {
-      hydratedAttachments = await resolveAttachmentsSignedUrls(
-        hydratedAttachments,
-        conversationId
-      );
-    }
 
     return {
       message: {

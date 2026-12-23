@@ -1645,7 +1645,7 @@ export function SilicaLandingPage({
 
           {/* Bottom Colophon Bar */}
           <div className="flex flex-col items-center justify-between gap-4 border-t border-black/[0.07] pt-8 text-xs text-[#6E6A85] sm:flex-row dark:border-white/[0.07] dark:text-[#8E8AA8]">
-            <p className="font-medium">
+            <p className="font-medium" suppressHydrationWarning>
               &copy; {new Date().getFullYear()} Silica Messenger. Handcrafted by{' '}
               <span className="font-bold text-[#181623] dark:text-white">CrosX Dev Studio</span>.
             </p>

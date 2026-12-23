@@ -166,7 +166,11 @@ import { Avatar } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
 import { ThemeStudioSelector, PremiumSwitch } from '@/components/ui/theme-toggle';
 import { toast } from 'sonner';
-import { AppShellSkeleton } from '@/components/ui/chat-skeletons';
+import {
+  AppShellSkeleton,
+  AuthPageSkeleton,
+  LandingPageSkeleton,
+} from '@/components/ui/chat-skeletons';
 import {
   subscribeBiometricVault,
   getBiometricVaultSnapshot,
@@ -216,6 +220,21 @@ import {
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 
+function readInitialRouteHint(): 'landing' | 'auth' | 'app' {
+  if (typeof window === 'undefined') return 'landing';
+  try {
+    if (window.localStorage.getItem('silica_post_logout_login_v1') === '1') {
+      return 'auth';
+    }
+    if (window.localStorage.getItem('silica_has_session_v1') === '1') {
+      return 'app';
+    }
+  } catch {
+    // Non-fatal
+  }
+  return 'landing';
+}
+
 export function AppShell() {
   const {
     user,
@@ -226,9 +245,6 @@ export function AppShell() {
     setReadReceiptsEnabled,
     signOut,
     isAdmin,
-    isImpersonating,
-    impersonatedProfile,
-    stopImpersonatingUser,
   } = useAuth();
   const readReceiptsEnabled = profile?.read_receipts_enabled !== false;
   const [activeTab, setActiveTab] = React.useState<NavigationTab>('chats');
@@ -248,11 +264,147 @@ export function AppShell() {
   }>({ userId: null, groups: [] });
   const [isStartingChat, setIsStartingChat] = React.useState(false);
   const [globalChatSearch, setGlobalChatSearch] = React.useState('');
-  const [showLandingPreview, setShowLandingPreview] = React.useState(true);
+  const [showLandingPreview, setShowLandingPreview] = React.useState(false);
   const [authFlowView, setAuthFlowView] = React.useState<{
     showAuth: boolean;
     initialMode: 'login' | 'signup';
   }>({ showAuth: false, initialMode: 'login' });
+
+  // Defer localStorage route hint until after hydration completes so SSR and initial client pass always match
+  const [initialRouteHint, setInitialRouteHint] = React.useState<'landing' | 'auth' | 'app'>('landing');
+  React.useEffect(() => {
+    const nextHint = readInitialRouteHint();
+    if (nextHint !== 'landing') {
+      queueMicrotask(() => setInitialRouteHint(nextHint));
+    }
+  }, []);
+
+  // Restore exact active tab, conversation, landing preview, and story viewer on page refresh
+  const restoredForUserRef = React.useRef<string | null>(null);
+  const pendingRestoreStoryAuthorRef = React.useRef<string | null>(null);
+
+  React.useEffect(() => {
+    if (!user?.id) {
+      restoredForUserRef.current = null;
+      pendingRestoreStoryAuthorRef.current = null;
+      return;
+    }
+    if (restoredForUserRef.current === user.id) return;
+    restoredForUserRef.current = user.id;
+
+    let cancelled = false;
+    let savedTab: NavigationTab | null = null;
+    let savedConvId: string | null = null;
+    let savedLanding = false;
+
+    try {
+      const raw = window.sessionStorage.getItem(`silica_workspace_state_v1_${user.id}`);
+      if (raw) {
+        const parsed = JSON.parse(raw) as {
+          activeTab?: NavigationTab;
+          selectedConversationId?: string | null;
+          showLandingPreview?: boolean;
+          viewerStoryAuthorId?: string | null;
+        };
+        if (
+          parsed.activeTab === 'chats' ||
+          parsed.activeTab === 'contacts' ||
+          parsed.activeTab === 'archive' ||
+          parsed.activeTab === 'settings'
+        ) {
+          savedTab = parsed.activeTab;
+        }
+        if (typeof parsed.selectedConversationId === 'string' && parsed.selectedConversationId) {
+          savedConvId = parsed.selectedConversationId;
+        }
+        savedLanding = Boolean(parsed.showLandingPreview);
+        if (typeof parsed.viewerStoryAuthorId === 'string' && parsed.viewerStoryAuthorId) {
+          pendingRestoreStoryAuthorRef.current = parsed.viewerStoryAuthorId;
+        }
+      }
+    } catch {
+      savedLanding = false;
+    }
+
+    queueMicrotask(() => {
+      if (cancelled) return;
+      if (savedTab) setActiveTab(savedTab);
+      if (savedConvId) setSelectedConversationId(savedConvId);
+      setShowLandingPreview(savedLanding);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.id]);
+
+  // Re-open the exact story author's viewer after refresh once stories finish loading
+  React.useEffect(() => {
+    if (!user?.id || storiesState.userId !== user.id) return;
+    const pendingAuthorId = pendingRestoreStoryAuthorRef.current;
+    if (!pendingAuthorId) return;
+    pendingRestoreStoryAuthorRef.current = null;
+    const targetIdx = storiesState.groups.findIndex((g) => g.author_id === pendingAuthorId);
+    if (targetIdx >= 0) {
+      let cancelled = false;
+      queueMicrotask(() => {
+        if (!cancelled) setViewerStoryGroupIndex(targetIdx);
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+  }, [user?.id, storiesState.userId, storiesState.groups]);
+
+  // Persist current authenticated workspace state for seamless reload restoration
+  React.useEffect(() => {
+    if (!user?.id || restoredForUserRef.current !== user.id) return;
+    const activeStoryAuthorId =
+      viewerStoryGroupIndex !== null && storiesState.groups[viewerStoryGroupIndex]
+        ? storiesState.groups[viewerStoryGroupIndex].author_id
+        : pendingRestoreStoryAuthorRef.current;
+    try {
+      window.sessionStorage.setItem(
+        `silica_workspace_state_v1_${user.id}`,
+        JSON.stringify({
+          activeTab,
+          selectedConversationId,
+          showLandingPreview,
+          viewerStoryAuthorId: activeStoryAuthorId || null,
+        })
+      );
+    } catch {
+      // Non-fatal
+    }
+  }, [
+    user?.id,
+    activeTab,
+    selectedConversationId,
+    showLandingPreview,
+    viewerStoryGroupIndex,
+    storiesState.groups,
+  ]);
+
+  const handleLogout = React.useCallback(async () => {
+    const uid = user?.id;
+    try {
+      if (uid) {
+        window.sessionStorage.removeItem(`silica_workspace_state_v1_${uid}`);
+      }
+      window.localStorage.setItem('silica_has_session_v1', '0');
+      window.localStorage.setItem('silica_post_logout_login_v1', '1');
+    } catch {
+      // Non-fatal
+    }
+    restoredForUserRef.current = null;
+    pendingRestoreStoryAuthorRef.current = null;
+    setViewerStoryGroupIndex(null);
+    setSelectedConversationId(null);
+    setActiveTab('chats');
+    setShowLandingPreview(false);
+    setAuthFlowView({ showAuth: true, initialMode: 'login' });
+    await signOut();
+  }, [user?.id, signOut]);
 
   const [conversationsState, setConversationsState] = React.useState<{
     userId: string | null;
@@ -301,20 +453,9 @@ export function AppShell() {
 
   const isVaultBiometricallyUnlocked = Boolean(
     user &&
-      (isImpersonating ||
-        !requireBiometricStep ||
+      (!requireBiometricStep ||
         Boolean(biometricVault.unlockedUserIds[user.id]))
   );
-
-  // When Admin logs into a user's account without password, jump straight into their Messenger workspace
-  React.useEffect(() => {
-    if (isImpersonating) {
-      queueMicrotask(() => {
-        setShowLandingPreview(false);
-        setSelectedConversationId(null);
-      });
-    }
-  }, [isImpersonating, impersonatedProfile?.id]);
 
   // Refs for real-time incoming message alert detection
   const selectedConversationIdRef = React.useRef<string | null>(selectedConversationId);
@@ -414,16 +555,21 @@ export function AppShell() {
 
   // Real-time Firestore presence subscription for all conversation partners & friends
   const { presenceMap } = useUsersPresence(partnerIds);
-  const [presenceClockMs, setPresenceClockMs] = React.useState<number>(() => Date.now());
+  const [presenceClockMs, setPresenceClockMs] = React.useState<number>(0);
 
   React.useEffect(() => {
     const updateClock = () => {
       if (typeof document !== 'undefined' && document.hidden) return;
       setPresenceClockMs(Date.now());
     };
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (!cancelled) updateClock();
+    });
     const id = window.setInterval(updateClock, 15_000);
     document.addEventListener('visibilitychange', updateClock);
     return () => {
+      cancelled = true;
       window.clearInterval(id);
       document.removeEventListener('visibilitychange', updateClock);
     };
@@ -1080,15 +1226,51 @@ export function AppShell() {
     [user]
   );
 
+  const pruneFriendshipLocally = React.useCallback((otherUserId: string) => {
+    setFriendshipsState((prev) => {
+      const nextFriendIds = new Set(prev.friendIds);
+      nextFriendIds.delete(otherUserId);
+      const nextBlockedByMe = new Set(prev.blockedByMeIds);
+      nextBlockedByMe.delete(otherUserId);
+      const nextBlockedByThem = new Set(prev.blockedByThemIds);
+      nextBlockedByThem.delete(otherUserId);
+      const nextRelations = { ...prev.relationByUserId };
+      delete nextRelations[otherUserId];
+      return {
+        records: prev.records.filter((r) => r.otherUserId !== otherUserId),
+        friendIds: nextFriendIds,
+        blockedByMeIds: nextBlockedByMe,
+        blockedByThemIds: nextBlockedByThem,
+        incomingRequests: prev.incomingRequests.filter((r) => r.otherUserId !== otherUserId),
+        outgoingRequests: prev.outgoingRequests.filter((r) => r.otherUserId !== otherUserId),
+        relationByUserId: nextRelations,
+      };
+    });
+  }, []);
+
   // Flow Step 2: 2nd Person clicks "Confirm Friend" -> Both are now friends & conversation opens
   const handleConfirmFriendRequest = React.useCallback(
     async (targetUser: UserProfile) => {
       if (!user) return;
-      const res = await confirmFriendRequest(user.id, targetUser.id);
+      const existingRecord = friendshipsState.records.find(
+        (r) => r.otherUserId === targetUser.id
+      );
+      const res = await confirmFriendRequest(user.id, targetUser.id, existingRecord?.id);
       if (!res.success) {
         toast.error(res.error || 'Could not confirm friend request.');
         return;
       }
+      setFriendshipsState((prev) => {
+        const nextFriendIds = new Set(prev.friendIds);
+        nextFriendIds.add(targetUser.id);
+        return {
+          ...prev,
+          friendIds: nextFriendIds,
+          incomingRequests: prev.incomingRequests.filter((r) => r.otherUserId !== targetUser.id),
+          outgoingRequests: prev.outgoingRequests.filter((r) => r.otherUserId !== targetUser.id),
+          relationByUserId: { ...prev.relationByUserId, [targetUser.id]: 'friends' },
+        };
+      });
       toast.success(`Friend confirmed! Starting conversation with ${targetUser.display_name}...`);
 
       setIsStartingChat(true);
@@ -1101,20 +1283,24 @@ export function AppShell() {
         setSelectedConversationId(convRes.conversationId);
       }
     },
-    [user]
+    [user, friendshipsState.records]
   );
 
   const handleDeclineOrCancelFriendRequest = React.useCallback(
     async (otherUserId: string) => {
       if (!user) return;
-      const res = await removeOrCancelFriendship(user.id, otherUserId);
+      const existingRecord = friendshipsState.records.find(
+        (r) => r.otherUserId === otherUserId
+      );
+      const res = await removeOrCancelFriendship(user.id, otherUserId, existingRecord?.id);
       if (!res.success) {
         toast.error(res.error || 'Could not remove friend.');
         return;
       }
+      pruneFriendshipLocally(otherUserId);
       toast.info('Removed from friends.');
     },
-    [user]
+    [user, friendshipsState.records, pruneFriendshipLocally]
   );
 
   const handleDeleteConversationFromList = React.useCallback(
@@ -1141,11 +1327,15 @@ export function AppShell() {
   const handleRemoveFriendFromChat = React.useCallback(
     async (targetUserId: string, conversationId?: string) => {
       if (!user || !targetUserId) return;
-      const res = await removeOrCancelFriendship(user.id, targetUserId);
+      const existingRecord = friendshipsState.records.find(
+        (r) => r.otherUserId === targetUserId
+      );
+      const res = await removeOrCancelFriendship(user.id, targetUserId, existingRecord?.id);
       if (!res.success) {
         toast.error(res.error || 'Could not remove friend.');
         return;
       }
+      pruneFriendshipLocally(targetUserId);
       if (conversationId) {
         await deleteConversationForUser(conversationId, user.id);
         if (selectedConversationId === conversationId) {
@@ -1158,7 +1348,7 @@ export function AppShell() {
       }
       toast.success('Removed from friends and cleared from chat list.');
     },
-    [user, selectedConversationId]
+    [user, selectedConversationId, friendshipsState.records, pruneFriendshipLocally]
   );
 
   // Bi-directional Contact Block & Unblock handlers
@@ -1833,14 +2023,23 @@ export function AppShell() {
     [activeConversations]
   );
 
-  // 1. Loading state — Full 4-column Whisper workspace skeleton
+  // 1. Loading state — Page-specific skeleton matching the exact route being loaded
   if (isLoading) {
-    return <AppShellSkeleton />;
+    if (initialRouteHint === 'app') {
+      return <AppShellSkeleton key="skeleton-app" />;
+    }
+    if (initialRouteHint === 'auth') {
+      return <AuthPageSkeleton key="skeleton-auth" />;
+    }
+    return <LandingPageSkeleton key="skeleton-landing" />;
   }
 
   // 2. Unauthenticated, pending email verification, or viewing the silica.crosx.in Landing Page
   if (!user || needsEmailVerification || showLandingPreview) {
-    const showLanding = !needsEmailVerification && ((user && showLandingPreview) || !authFlowView.showAuth);
+    const wantsAuthScreen =
+      !user && (authFlowView.showAuth || initialRouteHint === 'auth');
+    const showLanding =
+      !needsEmailVerification && ((user && showLandingPreview) || !wantsAuthScreen);
     return (
       <>
         {needsEmailVerification ? (
@@ -1852,6 +2051,11 @@ export function AppShell() {
             onEnterWorkspace={() => setShowLandingPreview(false)}
             onNavigateAuth={(initialMode) => {
               setShowLandingPreview(false);
+              try {
+                window.localStorage.setItem('silica_post_logout_login_v1', '1');
+              } catch {
+                // Non-fatal
+              }
               setAuthFlowView({ showAuth: true, initialMode });
             }}
           />
@@ -1861,6 +2065,11 @@ export function AppShell() {
             initialMode={authFlowView.initialMode}
             onOpenAdminPanel={() => setIsAdminPanelOpen(true)}
             onBackToLanding={() => {
+              try {
+                window.localStorage.removeItem('silica_post_logout_login_v1');
+              } catch {
+                // Non-fatal
+              }
               setShowLandingPreview(true);
               setAuthFlowView((prev) => ({ ...prev, showAuth: false }));
             }}
@@ -1889,7 +2098,7 @@ export function AppShell() {
         userAvatarUrl={profile?.avatar_url || user.photoURL}
         userCredentials={userPasskeys}
         isWebAuthnSupported={biometricVault.isSupported}
-        onSignOut={() => void signOut()}
+        onSignOut={() => void handleLogout()}
       />
     );
   }
@@ -1917,43 +2126,6 @@ export function AppShell() {
           void handleStartDirectConversation(targetUser);
         }}
       />
-
-      {/* Super Admin Passwordless Impersonation Docked Control Bar */}
-      {isImpersonating && impersonatedProfile && (
-        <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#5A3721] bg-gradient-to-r from-[#1A100A] via-[#26160D] to-[#1A100A] px-3.5 py-2 text-xs text-white shadow-lg shrink-0">
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#FF7A2F] to-[#E85D04] text-white shadow-[0_0_10px_rgba(232,93,4,0.6)]">
-              <Shield className="h-3.5 w-3.5" />
-            </span>
-            <span className="truncate font-medium text-[#EAD8C9]">
-              <strong className="font-extrabold text-[#FF9254]">ADMIN OVERRIDE:</strong>{' '}
-              Logged into{' '}
-              <strong className="text-white">{impersonatedProfile.display_name}</strong> (
-              <span className="text-[#FF9254]">@{impersonatedProfile.username}</span>) without
-              password · Universal Edit / Delete / Forward active
-            </span>
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => setIsAdminPanelOpen(true)}
-              className="inline-flex items-center gap-1 rounded-full border border-[#5A3721] bg-[#2B1A10] px-3 py-1 text-[0.6875rem] font-bold text-[#FFE8D9] hover:border-[#FF7A2F] hover:text-white cursor-pointer"
-            >
-              <Flame className="h-3 w-3 text-[#FF7A2F]" />
-              <span>Admin Panel / Switch User</span>
-            </button>
-            <button
-              type="button"
-              onClick={stopImpersonatingUser}
-              className="inline-flex items-center gap-1 rounded-full bg-gradient-to-r from-[#FF7A2F] to-[#E85D04] px-3 py-1 text-[0.6875rem] font-bold text-white shadow-xs hover:brightness-110 cursor-pointer"
-            >
-              <LogOut className="h-3 w-3" />
-              <span>Exit User Account</span>
-            </button>
-          </div>
-        </div>
-      )}
 
       <ContactProfileModal
         open={inspectedListProfile !== null}
@@ -2199,6 +2371,7 @@ export function AppShell() {
                   <StoriesTray
                     currentUserProfile={profile}
                     storyGroups={storyGroups}
+                    isLoading={Boolean(user && storiesState.userId !== user.id)}
                     onAddStory={() => setIsAddStoryOpen(true)}
                     onOpenStoryGroup={(idx) => setViewerStoryGroupIndex(idx)}
                   />
@@ -2722,7 +2895,7 @@ export function AppShell() {
                   <Button
                     variant="destructive"
                     size="sm"
-                    onClick={() => signOut()}
+                    onClick={() => void handleLogout()}
                     className="w-full justify-start gap-2.5 text-xs h-10 rounded-xl mt-3 cursor-pointer"
                   >
                     <LogOut className="h-4 w-4" />
@@ -2790,7 +2963,7 @@ export function AppShell() {
                   <ConversationDetailsPanel
                     conversation={null}
                     currentUserProfile={profile}
-                    isSuperAdmin={Boolean(isAdmin || isImpersonating)}
+                    isSuperAdmin={Boolean(isAdmin)}
                     messages={[]}
                     onStartNewChat={() => setIsSearchDialogOpen(true)}
                     onJoinGroupByInvite={handleJoinGroupByInvite}

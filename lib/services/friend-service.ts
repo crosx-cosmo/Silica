@@ -3,6 +3,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   onSnapshot,
   query,
   serverTimestamp,
@@ -130,13 +131,14 @@ export async function sendFriendRequest(
  */
 export async function confirmFriendRequest(
   currentUserId: string,
-  otherUserId: string
+  otherUserId: string,
+  friendshipDocId?: string
 ): Promise<{ success: boolean; error: string | null }> {
   if (!currentUserId || !otherUserId || currentUserId === otherUserId) {
     return { success: false, error: 'Invalid friend request.' };
   }
 
-  const friendshipId = buildFriendshipDocId(currentUserId, otherUserId);
+  const friendshipId = friendshipDocId || buildFriendshipDocId(currentUserId, otherUserId);
   const friendshipRef = doc(db, 'friendships', friendshipId);
 
   try {
@@ -161,24 +163,55 @@ export async function confirmFriendRequest(
 
 /**
  * Decline a pending friend request or cancel/remove an existing friendship.
+ * Deletes canonical, explicit, and any lingering duplicate docs for this participant pair.
  */
 export async function removeOrCancelFriendship(
   currentUserId: string,
-  otherUserId: string
+  otherUserId: string,
+  friendshipDocId?: string
 ): Promise<{ success: boolean; error: string | null }> {
   if (!currentUserId || !otherUserId) {
     return { success: false, error: 'Invalid user ID.' };
   }
 
-  const friendshipId = buildFriendshipDocId(currentUserId, otherUserId);
-  const friendshipRef = doc(db, 'friendships', friendshipId);
+  const canonicalId = buildFriendshipDocId(currentUserId, otherUserId);
+  const targetIds = new Set<string>([canonicalId]);
+  if (friendshipDocId && friendshipDocId.trim()) {
+    targetIds.add(friendshipDocId.trim());
+  }
 
   try {
-    await deleteDoc(friendshipRef);
+    // Also discover any legacy/non-canonical duplicate docs linking these two users
+    try {
+      const q = query(
+        collection(db, 'friendships'),
+        where('participants', 'array-contains', currentUserId)
+      );
+      const snap = await getDocs(q);
+      snap.docs.forEach((docSnap) => {
+        const data = docSnap.data();
+        const participants = Array.isArray(data.participants) ? data.participants : [];
+        const matchesOther =
+          participants.includes(otherUserId) ||
+          data.participantA === otherUserId ||
+          data.participantB === otherUserId ||
+          data.requesterId === otherUserId ||
+          data.receiverId === otherUserId;
+        if (matchesOther) {
+          targetIds.add(docSnap.id);
+        }
+      });
+    } catch {
+      // Proceed with deleting known explicit/canonical doc IDs
+    }
+
+    await Promise.all(
+      Array.from(targetIds).map((id) => deleteDoc(doc(db, 'friendships', id)))
+    );
     return { success: true, error: null };
   } catch (err) {
     try {
-      handleFirestoreError(err, OperationType.DELETE, `friendships/${friendshipId}`);
+      handleFirestoreError(err, OperationType.DELETE, `friendships/${canonicalId}`);
     } catch (formatted) {
       return {
         success: false,
@@ -331,18 +364,20 @@ export function subscribeUserFriendships(
       const outgoingRequests: FriendshipRecord[] = [];
       const relationByUserId: Record<string, FriendshipRelationState> = {};
 
+      const seenIncomingIds = new Set<string>();
+      const seenOutgoingIds = new Set<string>();
+
       snap.docs.forEach((docSnap) => {
         const data = docSnap.data();
         const participantA = String(data.participantA || '');
         const participantB = String(data.participantB || '');
         const requesterId = String(data.requesterId || '');
         const receiverId = String(data.receiverId || '');
-        const status: 'pending' | 'accepted' | 'blocked' =
-          data.status === 'blocked'
-            ? 'blocked'
-            : data.status === 'accepted'
-            ? 'accepted'
-            : 'pending';
+        const rawStatus = data.status;
+        if (rawStatus !== 'blocked' && rawStatus !== 'accepted' && rawStatus !== 'pending') {
+          return;
+        }
+        const status: 'pending' | 'accepted' | 'blocked' = rawStatus;
         const previousStatus: 'pending' | 'accepted' | 'none' | undefined =
           data.previousStatus === 'accepted'
             ? 'accepted'
@@ -352,7 +387,7 @@ export function subscribeUserFriendships(
             ? 'none'
             : undefined;
         const otherUserId = participantA === currentUserId ? participantB : participantA;
-        if (!otherUserId) return;
+        if (!otherUserId || otherUserId === currentUserId) return;
 
         const record: FriendshipRecord = {
           id: docSnap.id,
@@ -381,11 +416,17 @@ export function subscribeUserFriendships(
         } else if (status === 'accepted') {
           friendIds.add(otherUserId);
           relationByUserId[otherUserId] = 'friends';
-        } else if (receiverId === currentUserId) {
-          incomingRequests.push(record);
+        } else if (receiverId === currentUserId && requesterId !== currentUserId) {
+          if (!seenIncomingIds.has(otherUserId)) {
+            seenIncomingIds.add(otherUserId);
+            incomingRequests.push(record);
+          }
           relationByUserId[otherUserId] = 'pending_incoming';
-        } else {
-          outgoingRequests.push(record);
+        } else if (requesterId === currentUserId && receiverId !== currentUserId) {
+          if (!seenOutgoingIds.has(otherUserId)) {
+            seenOutgoingIds.add(otherUserId);
+            outgoingRequests.push(record);
+          }
           relationByUserId[otherUserId] = 'pending_outgoing';
         }
       });

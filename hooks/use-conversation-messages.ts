@@ -1,7 +1,19 @@
 'use client';
 
 import * as React from 'react';
-import { collection, onSnapshot, query, where } from 'firebase/firestore';
+import {
+  collection,
+  doc,
+  getDocs,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  startAfter,
+  where,
+  type DocumentData,
+  type QueryDocumentSnapshot,
+} from 'firebase/firestore';
 import {
   db,
   getSortedParticipants,
@@ -121,13 +133,30 @@ export function useConversationMessages({
     entries: Array<{ uid: string; typingMs: number }>;
   }>({ conversationId: null, entries: [] });
 
-  // Older-message pagination window per conversation
-  const INITIAL_PAGE_SIZE = 50;
-  const PAGE_INCREMENT = 40;
+  // Older-message pagination window per conversation (opens at latest 30, lazily loads 25 older on scroll up)
+  const INITIAL_PAGE_SIZE = 30;
+  const PAGE_INCREMENT = 25;
   const [pageLimitState, setPageLimitState] = React.useState<{
     conversationId: string | null;
     limit: number;
   }>({ conversationId: null, limit: INITIAL_PAGE_SIZE });
+  const [olderState, setOlderState] = React.useState<{
+    conversationId: string | null;
+    mode: 'cursor' | 'client';
+    messages: ExtendedMessage[];
+    hasMore: boolean;
+    isLoadingMore: boolean;
+  }>({
+    conversationId: null,
+    mode: 'cursor',
+    messages: [],
+    hasMore: false,
+    isLoadingMore: false,
+  });
+  const serverPaginationModeRef = React.useRef<'cursor' | 'client'>('cursor');
+  const oldestCursorDocRef = React.useRef<QueryDocumentSnapshot<DocumentData> | null>(null);
+  const olderLoadingLockRef = React.useRef<boolean>(false);
+  const olderMessagesConvRef = React.useRef<string | null>(null);
 
   // Track message IDs already queued/marked as read for the active conversation
   const markedReadIdsRef = React.useRef<Set<string>>(new Set());
@@ -262,7 +291,19 @@ export function useConversationMessages({
     const legacyReactionsPath = `conversations/${activeConvId}/reactions`;
     const membersPath = `conversations/${activeConvId}/members`;
 
-    const messagesQuery = query(
+    serverPaginationModeRef.current = 'cursor';
+    oldestCursorDocRef.current = null;
+    olderLoadingLockRef.current = false;
+    olderMessagesConvRef.current = activeConvId;
+
+    const latestMessagesQuery = query(
+      collection(db, 'conversations', activeConvId, 'messages'),
+      where('participants', 'array-contains', currentUserId),
+      orderBy('createdAt', 'desc'),
+      limit(INITIAL_PAGE_SIZE)
+    );
+
+    const fallbackMessagesQuery = query(
       collection(db, 'conversations', activeConvId, 'messages'),
       where('participants', 'array-contains', currentUserId)
     );
@@ -358,65 +399,130 @@ export function useConversationMessages({
     // Proactively sync E2EE keys & wrapped device entries when opening the conversation
     void ensureConversationKeysSynced(activeConvId, participantsList || undefined);
 
-    const unsubMessages = onSnapshot(
-      messagesQuery,
-      (snapshot) => {
-        if (!isEffectActive) return;
-        const parsed = snapshot.docs.map((docSnap) =>
-          mapFirestoreMessageDoc(
-            docSnap.id,
-            docSnap.data() as Record<string, unknown>,
-            emptyReactions
-          )
-        );
+    let hasSwitchedToFallback = false;
+    let unsubMessages: () => void = () => undefined;
 
-        // Chronological sort client-side (avoids composite index requirements)
-        parsed.sort(
-          (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
-        );
+    const handleMessagesSnapshot = (
+      snapshot: { docs: Array<QueryDocumentSnapshot<DocumentData>> },
+      isCursorMode: boolean
+    ) => {
+      if (!isEffectActive) return;
+      const parsed = snapshot.docs.map((docSnap) =>
+        mapFirestoreMessageDoc(
+          docSnap.id,
+          docSnap.data() as Record<string, unknown>,
+          emptyReactions
+        )
+      );
 
-        // Preserve raw ciphertexts so incoming key updates can immediately re-decrypt pending messages
-        rawMappedMessagesRef.current = {
-          conversationId: activeConvId,
-          docs: parsed,
-        };
+      // Chronological sort client-side (oldest -> newest)
+      parsed.sort(
+        (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+      );
 
-        decryptAndApplyDocs(parsed);
-        resolveAndCacheAttachments(parsed);
-
-        // Only update conversation read cursor when tab is actively visible
-        const lastMsg = parsed[parsed.length - 1];
-        if (
-          typeof document !== 'undefined' &&
-          document.visibilityState === 'visible' &&
-          (!lastMsg || lastMsg.sender_id !== currentUserId)
-        ) {
-          void markConversationAsRead(
-            activeConvId,
-            currentUserId,
-            participantsList || undefined
+      if (isCursorMode) {
+        if (!oldestCursorDocRef.current && snapshot.docs.length > 0) {
+          oldestCursorDocRef.current = snapshot.docs[snapshot.docs.length - 1] || null;
+          const mightHaveMore = snapshot.docs.length >= INITIAL_PAGE_SIZE;
+          setOlderState((prev) =>
+            prev.conversationId === activeConvId
+              ? { ...prev, mode: 'cursor', hasMore: mightHaveMore }
+              : {
+                  conversationId: activeConvId,
+                  mode: 'cursor',
+                  messages: [],
+                  hasMore: mightHaveMore,
+                  isLoadingMore: false,
+                }
           );
+        } else if (snapshot.docs.length === 0) {
+          setOlderState({
+            conversationId: activeConvId,
+            mode: 'cursor',
+            messages: [],
+            hasMore: false,
+            isLoadingMore: false,
+          });
         }
-      },
+      }
+
+      // Preserve raw ciphertexts so incoming key updates can immediately re-decrypt pending messages
+      rawMappedMessagesRef.current = {
+        conversationId: activeConvId,
+        docs: parsed,
+      };
+
+      decryptAndApplyDocs(parsed);
+      resolveAndCacheAttachments(parsed);
+
+      // Only update conversation read cursor when tab is actively visible
+      const lastMsg = parsed[parsed.length - 1];
+      if (
+        typeof document !== 'undefined' &&
+        document.visibilityState === 'visible' &&
+        (!lastMsg || lastMsg.sender_id !== currentUserId)
+      ) {
+        void markConversationAsRead(
+          activeConvId,
+          currentUserId,
+          participantsList || undefined
+        );
+      }
+    };
+
+    const handleMessagesError = (err: { code?: string; message: string }) => {
+      if (!isEffectActive) return;
+      let errorMessage = err.message;
+      try {
+        handleFirestoreError(err, OperationType.LIST, messagesPath);
+      } catch (wrapped) {
+        errorMessage = wrapped instanceof Error ? wrapped.message : err.message;
+      }
+      setThreadState((prev) => ({
+        conversationId: activeConvId,
+        rawMessages: prev.conversationId === activeConvId ? prev.rawMessages : [],
+        nestedReactionsByMsg:
+          prev.conversationId === activeConvId ? prev.nestedReactionsByMsg : {},
+        legacyReactionsByMsg:
+          prev.conversationId === activeConvId ? prev.legacyReactionsByMsg : {},
+        otherLastReadAt:
+          prev.conversationId === activeConvId ? prev.otherLastReadAt : null,
+        error: errorMessage,
+      }));
+    };
+
+    const attachFallbackListener = () => {
+      if (!isEffectActive || hasSwitchedToFallback) return;
+      hasSwitchedToFallback = true;
+      serverPaginationModeRef.current = 'client';
+      oldestCursorDocRef.current = null;
+      setOlderState({
+        conversationId: activeConvId,
+        mode: 'client',
+        messages: [],
+        hasMore: false,
+        isLoadingMore: false,
+      });
+      unsubMessages();
+      unsubMessages = onSnapshot(
+        fallbackMessagesQuery,
+        (snap) => handleMessagesSnapshot(snap, false),
+        handleMessagesError
+      );
+    };
+
+    unsubMessages = onSnapshot(
+      latestMessagesQuery,
+      (snap) => handleMessagesSnapshot(snap, true),
       (err) => {
         if (!isEffectActive) return;
-        let errorMessage = err.message;
-        try {
-          handleFirestoreError(err, OperationType.LIST, messagesPath);
-        } catch (wrapped) {
-          errorMessage = wrapped instanceof Error ? wrapped.message : err.message;
+        const code = String((err as { code?: string })?.code || '');
+        const msg = String(err?.message || '').toLowerCase();
+        if (code === 'failed-precondition' || msg.includes('index')) {
+          attachFallbackListener();
+          return;
         }
-        setThreadState((prev) => ({
-          conversationId: activeConvId,
-          rawMessages: prev.conversationId === activeConvId ? prev.rawMessages : [],
-          nestedReactionsByMsg:
-            prev.conversationId === activeConvId ? prev.nestedReactionsByMsg : {},
-          legacyReactionsByMsg:
-            prev.conversationId === activeConvId ? prev.legacyReactionsByMsg : {},
-          otherLastReadAt:
-            prev.conversationId === activeConvId ? prev.otherLastReadAt : null,
-          error: errorMessage,
-        }));
+        handleMessagesError(err);
       }
     );
 
@@ -994,7 +1100,20 @@ export function useConversationMessages({
     const localStarredSet = currentUserId
       ? getLocallyStarredMessageIds(currentUserId)
       : new Set<string>();
-    const activeRaw = isCurrentThreadLoaded ? threadState.rawMessages : [];
+    const liveRaw = isCurrentThreadLoaded ? threadState.rawMessages : [];
+    const olderRaw =
+      olderState.conversationId === conversationId ? olderState.messages : [];
+    const activeRaw =
+      olderRaw.length > 0
+        ? (() => {
+            const byId = new Map<string, ExtendedMessage>();
+            for (const m of olderRaw) byId.set(m.id, m);
+            for (const m of liveRaw) byId.set(m.id, m);
+            return Array.from(byId.values()).sort(
+              (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+            );
+          })()
+        : liveRaw;
     const persistedIds = new Set(activeRaw.map((m) => m.id));
 
     const hydratedPersisted = activeRaw
@@ -1049,16 +1168,38 @@ export function useConversationMessages({
         };
       });
 
-    const stillPending = optimisticMessages.filter(
-      (opt) =>
-        opt.conversation_id === conversationId &&
-        !persistedIds.has(opt.id) &&
-        !localHiddenSet.has(opt.id)
-    );
+    const stillPending = optimisticMessages.filter((opt) => {
+      if (opt.conversation_id !== conversationId) return false;
+      if (persistedIds.has(opt.id)) return false;
+      if (opt.client_id && persistedIds.has(opt.client_id)) return false;
+      if (localHiddenSet.has(opt.id)) return false;
+      // Fallback match in case a persisted doc arrives before client_id mapping completes
+      if (opt.status === 'sending') {
+        const optMs = new Date(opt.created_at).getTime();
+        const optContent = (opt.content || '').trim();
+        const optAttCount = opt.attachments?.length || 0;
+        const matchedPersisted = hydratedPersisted.some((p) => {
+          if (p.sender_id !== opt.sender_id) return false;
+          if (p.message_type !== opt.message_type) return false;
+          if ((p.attachments?.length || 0) !== optAttCount) return false;
+          if ((p.content || '').trim() !== optContent) return false;
+          const pMs = new Date(p.created_at).getTime();
+          return (
+            !Number.isNaN(optMs) &&
+            !Number.isNaN(pMs) &&
+            Math.abs(pMs - optMs) <= 15_000
+          );
+        });
+        if (matchedPersisted) return false;
+      }
+      return true;
+    });
     return [...hydratedPersisted, ...stillPending];
   }, [
     isCurrentThreadLoaded,
     threadState.rawMessages,
+    olderState.conversationId,
+    olderState.messages,
     groupedReactionsByMsg,
     optimisticMessages,
     conversationId,
@@ -1135,12 +1276,24 @@ export function useConversationMessages({
     return () => window.clearInterval(intervalId);
   }, [conversationId, isCurrentThreadLoaded, threadState.rawMessages]);
 
-  const hasMore = allMessages.length > currentPageLimit;
+  const activePaginationMode =
+    olderState.conversationId === conversationId ? olderState.mode : 'cursor';
+  const activeOlderHasMore =
+    olderState.conversationId === conversationId && olderState.hasMore;
+  const activeIsLoadingMore =
+    olderState.conversationId === conversationId && olderState.isLoadingMore;
+  const hasMore =
+    activePaginationMode === 'cursor'
+      ? activeOlderHasMore
+      : allMessages.length > currentPageLimit;
 
   const messages = React.useMemo<ExtendedMessage[]>(() => {
-    if (!hasMore) return allMessages;
+    if (activePaginationMode === 'cursor') {
+      return allMessages;
+    }
+    if (allMessages.length <= currentPageLimit) return allMessages;
     return allMessages.slice(allMessages.length - currentPageLimit);
-  }, [allMessages, hasMore, currentPageLimit]);
+  }, [allMessages, activePaginationMode, currentPageLimit]);
 
   React.useEffect(() => {
     allMessagesRef.current = allMessages;
@@ -1257,7 +1410,10 @@ export function useConversationMessages({
         else resolvedType = 'file';
       }
 
-      const tempId = `temp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const clientMessageId = doc(
+        collection(db, 'conversations', conversationId, 'messages')
+      ).id;
+      const tempId = `temp_${clientMessageId}`;
       const nowMs = Date.now();
       const nowIso = new Date(nowMs).toISOString();
       const activeTtlSeconds = normalizeDisappearingTimerSeconds(disappearingTimerSeconds);
@@ -1277,7 +1433,7 @@ export function useConversationMessages({
 
       const optimisticEntry: ExtendedMessage = {
         id: tempId,
-        client_id: tempId,
+        client_id: clientMessageId,
         conversation_id: conversationId,
         sender_id: currentUserId,
         content: trimmed,
@@ -1344,6 +1500,7 @@ export function useConversationMessages({
         ttlSeconds: activeTtlSeconds,
         viewOnce: Boolean(options?.viewOnce && hasAttachments),
         isSilent: Boolean(options?.isSilent),
+        clientMessageId,
       });
 
       if (result.error || !result.message) {
@@ -1545,13 +1702,127 @@ export function useConversationMessages({
   );
 
   const loadOlderMessages = React.useCallback(async () => {
-    if (!conversationId || !hasMore) return 0;
-    const prevVisible = Math.min(allMessages.length, currentPageLimit);
-    const nextLimit = currentPageLimit + PAGE_INCREMENT;
-    setPageLimitState({ conversationId, limit: nextLimit });
-    const nextVisible = Math.min(allMessages.length, nextLimit);
-    return Math.max(0, nextVisible - prevVisible);
-  }, [conversationId, hasMore, allMessages.length, currentPageLimit]);
+    if (!conversationId || !currentUserId || !hasMore || olderLoadingLockRef.current) {
+      return 0;
+    }
+
+    if (serverPaginationModeRef.current === 'client') {
+      const prevVisible = Math.min(allMessages.length, currentPageLimit);
+      const nextLimit = currentPageLimit + PAGE_INCREMENT;
+      setPageLimitState({ conversationId, limit: nextLimit });
+      const nextVisible = Math.min(allMessages.length, nextLimit);
+      return Math.max(0, nextVisible - prevVisible);
+    }
+
+    const cursorDoc = oldestCursorDocRef.current;
+    if (!cursorDoc) {
+      setOlderState((prev) =>
+        prev.conversationId === conversationId ? { ...prev, hasMore: false } : prev
+      );
+      return 0;
+    }
+
+    const activeConvId = conversationId;
+    olderLoadingLockRef.current = true;
+    setOlderState((prev) => ({
+      conversationId: activeConvId,
+      mode: 'cursor',
+      messages: prev.conversationId === activeConvId ? prev.messages : [],
+      hasMore: prev.conversationId === activeConvId ? prev.hasMore : true,
+      isLoadingMore: true,
+    }));
+
+    try {
+      const olderQuery = query(
+        collection(db, 'conversations', activeConvId, 'messages'),
+        where('participants', 'array-contains', currentUserId),
+        orderBy('createdAt', 'desc'),
+        startAfter(cursorDoc),
+        limit(PAGE_INCREMENT)
+      );
+      const snap = await getDocs(olderQuery);
+
+      if (olderMessagesConvRef.current !== activeConvId) {
+        return 0;
+      }
+
+      if (snap.docs.length === 0) {
+        setOlderState((prev) => ({
+          conversationId: activeConvId,
+          mode: 'cursor',
+          messages: prev.conversationId === activeConvId ? prev.messages : [],
+          hasMore: false,
+          isLoadingMore: false,
+        }));
+        return 0;
+      }
+
+      oldestCursorDocRef.current = snap.docs[snap.docs.length - 1] || cursorDoc;
+      const emptyReactions = new Map<string, MessageReactionGroup[]>();
+      const mappedOlder = snap.docs.map((docSnap) =>
+        mapFirestoreMessageDoc(
+          docSnap.id,
+          docSnap.data() as Record<string, unknown>,
+          emptyReactions
+        )
+      );
+      const decryptedOlder = await Promise.all(
+        mappedOlder.map((m) =>
+          isE2eePayload(m.content) || isE2eePayload(m.reply_to?.content)
+            ? decryptExtendedMessage(m)
+            : Promise.resolve(m)
+        )
+      );
+
+      if (olderMessagesConvRef.current !== activeConvId) {
+        return 0;
+      }
+
+      // Resolve signed media URLs in the background without blocking upward scroll reveal
+      const olderAtts = decryptedOlder.flatMap((m) => m.attachments || []);
+      if (olderAtts.length > 0) {
+        void resolveAttachmentsSignedUrls(olderAtts, activeConvId).then((hydrated) => {
+          if (olderMessagesConvRef.current !== activeConvId) return;
+          const updates: Record<string, string> = {};
+          hydrated.forEach((att) => {
+            if (att.signedUrl) updates[att.storage_path] = att.signedUrl;
+          });
+          if (Object.keys(updates).length > 0) {
+            setSignedUrlsByPath((prev) => ({ ...prev, ...updates }));
+          }
+        });
+      }
+
+      const nextHasMore = snap.docs.length >= PAGE_INCREMENT;
+      setOlderState((prev) => {
+        const existing = prev.conversationId === activeConvId ? prev.messages : [];
+        const byId = new Map<string, ExtendedMessage>();
+        for (const m of decryptedOlder) byId.set(m.id, m);
+        for (const m of existing) byId.set(m.id, m);
+        const merged = Array.from(byId.values()).sort(
+          (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+        );
+        return {
+          conversationId: activeConvId,
+          mode: 'cursor',
+          messages: merged,
+          hasMore: nextHasMore,
+          isLoadingMore: false,
+        };
+      });
+
+      return decryptedOlder.length;
+    } catch {
+      setOlderState((prev) =>
+        prev.conversationId === activeConvId
+          ? { ...prev, isLoadingMore: false }
+          : prev
+      );
+      return 0;
+    } finally {
+      olderLoadingLockRef.current = false;
+    }
+  }, [conversationId, currentUserId, hasMore, allMessages.length, currentPageLimit]);
 
   const ensureMessageLoaded = React.useCallback(
     (messageId: string): boolean => {
@@ -1608,7 +1879,7 @@ export function useConversationMessages({
     allMessages,
     totalMessagesCount: allMessages.length,
     isLoading,
-    isLoadingMore: false,
+    isLoadingMore: activeIsLoadingMore,
     hasMore,
     error,
     migrationNeeded: false,

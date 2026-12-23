@@ -1,11 +1,16 @@
 import type { MetadataRoute } from 'next';
+import {
+  APP_TITLE,
+  APP_SHORT_NAME,
+  APP_DESCRIPTION,
+  OFFICIAL_LOGO_PATH,
+} from '@/lib/seo/site-config';
 
 export default function manifest(): MetadataRoute.Manifest {
   return {
-    name: 'Silica — Official Personal High Security Web Messenger',
-    short_name: 'Silica',
-    description:
-      'High Security Protected real-time web messenger for 1:1 chats, group workspaces, High Quality video & vocal-boosted calls, 60fps screen sharing, and 24h stories by CrosX Dev Studio.',
+    name: APP_TITLE,
+    short_name: APP_SHORT_NAME,
+    description: APP_DESCRIPTION,
     start_url: '/',
     scope: '/',
     display: 'standalone',
@@ -15,13 +20,13 @@ export default function manifest(): MetadataRoute.Manifest {
     categories: ['communication', 'social', 'productivity'],
     icons: [
       {
-        src: '/assets/silica-logo.png',
+        src: OFFICIAL_LOGO_PATH,
         sizes: '192x192',
         type: 'image/png',
         purpose: 'any',
       },
       {
-        src: '/assets/silica-logo.png',
+        src: OFFICIAL_LOGO_PATH,
         sizes: '512x512',
         type: 'image/png',
         purpose: 'maskable',

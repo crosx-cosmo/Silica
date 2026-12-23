@@ -73,7 +73,7 @@ export class FirestoreRulesEvaluator {
     );
   }
 
-  isVerifiedUser(auth: MockAuthContext | null): boolean {
+  isVerifiedUser(auth: MockAuthContext | null): auth is MockAuthContext {
     if (!this.isSignedIn(auth)) return false;
     return (
       auth.token.email_verified === true ||

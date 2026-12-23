@@ -1,14 +1,8 @@
 import { ImageResponse } from 'next/og';
 
-export const alt =
-  'Silica Messenger — Private High-Security Web Messenger by CrosX Dev Studio';
-export const size = {
-  width: 1200,
-  height: 630,
-};
-export const contentType = 'image/png';
+export const runtime = 'nodejs';
 
-export default function TwitterImage() {
+export async function GET() {
   return new ImageResponse(
     (
       <div
@@ -147,6 +141,12 @@ export default function TwitterImage() {
         </div>
       </div>
     ),
-    { ...size }
+    {
+      width: 1200,
+      height: 630,
+      headers: {
+        'Cache-Control': 'public, max-age=86400, stale-while-revalidate=604800',
+      },
+    }
   );
 }

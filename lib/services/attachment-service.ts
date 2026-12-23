@@ -304,7 +304,8 @@ export function getCachedSignedAttachmentUrl(storagePath: string): string | null
 export async function uploadAttachmentToStorage(
   conversationId: string,
   rawFile: File,
-  onProgress?: (percent: number) => void
+  onProgress?: (percent: number) => void,
+  options?: { skipClientEncryption?: boolean }
 ): Promise<{ payload: NewAttachmentPayload | null; error?: string }> {
   const initialValidation = validateAttachmentFile(rawFile);
   if (!initialValidation.valid) return { payload: null, error: initialValidation.error };
@@ -342,8 +343,14 @@ export async function uploadAttachmentToStorage(
 
     onProgress?.(10);
 
-    // Client-side AES-256-GCM encryption BEFORE uploading to R2
-    const encryptedBundle = await encryptFileForR2Upload(file, conversationId);
+    // Stories are 24-hour multi-viewer broadcasts without per-room ECDH key sharing.
+    // Skip per-device binary E2EE wrapping on story_ scopes so media stays playable for all authorized viewers
+    // (still protected behind authenticated private R2 signed URLs).
+    const isStoryBroadcastScope =
+      Boolean(options?.skipClientEncryption) || conversationId.trim().startsWith('story_');
+    const encryptedBundle = isStoryBroadcastScope
+      ? null
+      : await encryptFileForR2Upload(file, conversationId);
     const fileToUpload = encryptedBundle ? encryptedBundle.encryptedFile : file;
     const isClientEncrypted = Boolean(
       encryptedBundle && encryptedBundle.encryptedFileKey && encryptedBundle.fileIvB64

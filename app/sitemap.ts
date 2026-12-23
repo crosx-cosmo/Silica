@@ -1,20 +1,18 @@
 import type { MetadataRoute } from 'next';
-
-const appBaseUrl =
-  process.env.APP_URL ||
-  'https://ais-pre-yajavjypntxlkyoged3fhu-972943682516.asia-southeast1.run.app';
+import {
+  SITE_URL,
+  OG_IMAGE_URL,
+  OFFICIAL_LOGO_PATH,
+} from '@/lib/seo/site-config';
 
 export default function sitemap(): MetadataRoute.Sitemap {
   return [
     {
-      url: appBaseUrl,
+      url: SITE_URL,
       lastModified: new Date(),
       changeFrequency: 'daily',
       priority: 1.0,
-      images: [
-        `${appBaseUrl}/opengraph-image`,
-        `${appBaseUrl}/assets/silica-logo.png`,
-      ],
+      images: [OG_IMAGE_URL, `${SITE_URL}${OFFICIAL_LOGO_PATH}`],
     },
   ];
 }

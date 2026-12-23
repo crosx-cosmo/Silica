@@ -134,14 +134,10 @@ export function ContactsView({
 
   const incomingRequestProfiles = React.useMemo(
     () =>
-      incomingRequests
-        .map((req) => ({
-          request: req,
-          profile: profilesById[req.otherUserId],
-        }))
-        .filter((item): item is { request: FriendshipRecord; profile: UserProfile } =>
-          Boolean(item.profile)
-        ),
+      incomingRequests.map((req) => ({
+        request: req,
+        profile: profilesById[req.otherUserId] || null,
+      })),
     [incomingRequests, profilesById]
   );
 
@@ -232,8 +228,56 @@ export function ContactsView({
             </div>
 
             <div className="space-y-1.5">
-              {incomingRequestProfiles.map(({ profile }) => {
-                const isBusy = activeUserId === profile.id;
+              {incomingRequestProfiles.map(({ request, profile }) => {
+                const targetUid = profile?.id || request.otherUserId;
+                const isBusy = activeUserId === targetUid;
+                if (!profile) {
+                  if (isLoading) return null;
+                  return (
+                    <div
+                      key={request.id}
+                      className="flex items-center justify-between gap-2.5 rounded-2xl border border-amber-500/30 bg-amber-500/5 p-2.5 dark:border-amber-400/25 dark:bg-amber-500/10"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <Avatar
+                          fallbackText="?"
+                          size="md"
+                          status="offline"
+                        />
+                        <div className="min-w-0">
+                          <p className="truncate text-xs font-bold text-[#1D1B2B] dark:text-white">
+                            Pending Friend Request
+                          </p>
+                          <p className="truncate text-[0.625rem] text-[#7E7999] dark:text-[#9D98B5]">
+                            Profile unavailable &middot; {targetUid.slice(0, 8)}...
+                          </p>
+                        </div>
+                      </div>
+
+                      {onDeclineOrCancelRequest && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={async () => {
+                            setActiveUserId(targetUid);
+                            await onDeclineOrCancelRequest(targetUid);
+                            setActiveUserId(null);
+                          }}
+                          className="inline-flex h-8 items-center gap-1 rounded-xl border border-red-300/60 bg-white px-2.5 text-[0.6875rem] font-bold text-red-600 hover:bg-red-50 dark:border-red-500/40 dark:bg-[#1C1A2E] dark:text-red-400 cursor-pointer shrink-0"
+                          title="Remove Pending Friend Request"
+                        >
+                          {isBusy ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <UserX className="h-3.5 w-3.5" />
+                          )}
+                          <span>Remove</span>
+                        </button>
+                      )}
+                    </div>
+                  );
+                }
+
                 return (
                   <div
                     key={profile.id}

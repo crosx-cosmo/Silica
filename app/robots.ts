@@ -1,8 +1,5 @@
 import type { MetadataRoute } from 'next';
-
-const appBaseUrl =
-  process.env.APP_URL ||
-  'https://ais-pre-yajavjypntxlkyoged3fhu-972943682516.asia-southeast1.run.app';
+import { SITE_URL } from '@/lib/seo/site-config';
 
 export default function robots(): MetadataRoute.Robots {
   return {
@@ -26,7 +23,7 @@ export default function robots(): MetadataRoute.Robots {
         disallow: ['/api/'],
       },
     ],
-    sitemap: `${appBaseUrl}/sitemap.xml`,
-    host: appBaseUrl,
+    sitemap: `${SITE_URL}/sitemap.xml`,
+    host: SITE_URL,
   };
 }

@@ -4,6 +4,7 @@ import * as React from 'react';
 import { motion, useReducedMotion } from 'motion/react';
 import { Plus, Sparkles } from 'lucide-react';
 import { Avatar } from '@/components/ui/avatar';
+import { StoriesTraySkeleton } from '@/components/ui/chat-skeletons';
 import type { StoryGroup } from '@/types/chat.types';
 import type { UserProfile } from '@/types/database.types';
 import { cn } from '@/lib/utils';
@@ -11,6 +12,7 @@ import { cn } from '@/lib/utils';
 interface StoriesTrayProps {
   currentUserProfile: UserProfile | null;
   storyGroups: StoryGroup[];
+  isLoading?: boolean;
   onAddStory: () => void;
   onOpenStoryGroup: (groupIndex: number) => void;
 }
@@ -25,6 +27,7 @@ const INTERACTIVE_SPRING = {
 export function StoriesTray({
   currentUserProfile,
   storyGroups,
+  isLoading = false,
   onAddStory,
   onOpenStoryGroup,
 }: StoriesTrayProps) {
@@ -44,13 +47,16 @@ export function StoriesTray({
           <Sparkles className="h-3 w-3 text-[#7A68F0] dark:text-[#C5BAFF]" />
           <span>Stories · 24h</span>
         </span>
-        {storyGroups.length > 0 && (
+        {!isLoading && storyGroups.length > 0 && (
           <span className="text-[0.625rem] font-mono tabular-nums text-[#9B96B2] dark:text-[#7C7896]">
             {storyGroups.reduce((acc, g) => acc + g.stories.length, 0)} live
           </span>
         )}
       </div>
 
+      {isLoading ? (
+        <StoriesTraySkeleton count={5} />
+      ) : (
       <div className="flex items-start gap-3 overflow-x-auto px-0.5 pt-1.5 pb-1 no-scrollbar">
         {/* Slot 1: Your Story */}
         <div className="flex w-[3.625rem] shrink-0 flex-col items-center gap-1">
@@ -250,6 +256,7 @@ export function StoriesTray({
           );
         })}
       </div>
+      )}
     </div>
   );
 }

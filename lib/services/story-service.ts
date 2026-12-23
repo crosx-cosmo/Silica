@@ -302,7 +302,12 @@ export async function createMediaStory(params: {
   }
 
   const scopeId = `story_${params.author.id}`;
-  const uploadRes = await uploadAttachmentToStorage(scopeId, params.file, params.onProgress);
+  const uploadRes = await uploadAttachmentToStorage(
+    scopeId,
+    params.file,
+    params.onProgress,
+    { skipClientEncryption: true }
+  );
   if (uploadRes.error || !uploadRes.payload) {
     return {
       storyId: null,
@@ -330,6 +335,16 @@ export async function createMediaStory(params: {
     createdAt: serverTimestamp(),
     expiresAt,
   };
+
+  if (
+    uploadRes.payload.isEncrypted &&
+    uploadRes.payload.encryptedFileKey &&
+    uploadRes.payload.fileIv
+  ) {
+    storyDocPayload.isEncrypted = true;
+    storyDocPayload.encryptedFileKey = uploadRes.payload.encryptedFileKey;
+    storyDocPayload.fileIv = uploadRes.payload.fileIv;
+  }
 
   if (
     uploadRes.payload.inlineData &&

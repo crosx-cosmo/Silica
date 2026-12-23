@@ -17,6 +17,8 @@ import {
   VolumeX,
   Maximize2,
   Film,
+  RefreshCw,
+  AlertCircle,
 } from 'lucide-react';
 import { Avatar } from '@/components/ui/avatar';
 import {
@@ -177,7 +179,22 @@ export function StoryViewerModal({
     return () => unsub();
   }, [isOpen, isOwnStory, currentStoryId, currentUserProfile]);
 
-  const shouldPause = isPaused || showViewers || replyText.trim().length > 0 || isSendingReply;
+  const [mediaLoadStateMap, setMediaLoadStateMap] = React.useState<
+    Record<string, 'loading' | 'ready' | 'error'>
+  >({});
+  const isMediaStory = Boolean(
+    currentStory && (currentStory.media_type === 'image' || currentStory.media_type === 'video')
+  );
+  const currentMediaLoadState: 'loading' | 'ready' | 'error' = !isMediaStory
+    ? 'ready'
+    : (currentStory && mediaLoadStateMap[currentStory.id]) || 'loading';
+
+  const shouldPause =
+    isPaused ||
+    showViewers ||
+    replyText.trim().length > 0 ||
+    isSendingReply ||
+    (isMediaStory && currentMediaLoadState !== 'ready');
 
   // Synchronize HTML5 <video> play/pause with story viewer pause state
   React.useEffect(() => {
@@ -353,29 +370,101 @@ export function StoryViewerModal({
 
   const [fallbackMediaMap, setFallbackMediaMap] = React.useState<Record<string, string>>({});
   const recoveringStoryIdsRef = React.useRef<Set<string>>(new Set());
+  const retryCountMapRef = React.useRef<Map<string, number>>(new Map());
 
-  const handleRecoverStoryMedia = React.useCallback(async (story: StoryItem) => {
-    if (!story) return;
-    if (story.inline_data && fallbackMediaMap[story.id] !== story.inline_data) {
-      setFallbackMediaMap((prev) => ({ ...prev, [story.id]: story.inline_data! }));
-      return;
-    }
-    if (!story.storage_path || recoveringStoryIdsRef.current.has(story.id)) return;
-    recoveringStoryIdsRef.current.add(story.id);
-    try {
-      const blobUrl = await fetchAttachmentBlobUrl(story.storage_path, 'story_media');
-      if (blobUrl) {
-        setFallbackMediaMap((prev) => ({ ...prev, [story.id]: blobUrl }));
+  const setStoryMediaState = React.useCallback(
+    (storyId: string, state: 'loading' | 'ready' | 'error') => {
+      setMediaLoadStateMap((prev) => (prev[storyId] === state ? prev : { ...prev, [storyId]: state }));
+    },
+    []
+  );
+
+  const handleRecoverStoryMedia = React.useCallback(
+    async (story: StoryItem, forceRetry = false) => {
+      if (!story) return;
+      if (story.inline_data && fallbackMediaMap[story.id] !== story.inline_data) {
+        setFallbackMediaMap((prev) => ({ ...prev, [story.id]: story.inline_data! }));
+        setStoryMediaState(story.id, 'loading');
         return;
       }
-      const freshSigned = await getSignedAttachmentUrl(story.storage_path);
-      if (freshSigned) {
-        setFallbackMediaMap((prev) => ({ ...prev, [story.id]: freshSigned }));
+      if (!story.storage_path) {
+        setStoryMediaState(story.id, 'error');
+        return;
       }
-    } finally {
-      recoveringStoryIdsRef.current.delete(story.id);
+      if (recoveringStoryIdsRef.current.has(story.id)) return;
+
+      const attempts = forceRetry ? 0 : retryCountMapRef.current.get(story.id) || 0;
+      if (attempts >= 2) {
+        setStoryMediaState(story.id, 'error');
+        return;
+      }
+
+      retryCountMapRef.current.set(story.id, attempts + 1);
+      recoveringStoryIdsRef.current.add(story.id);
+      setStoryMediaState(story.id, 'loading');
+
+      const encryptionMeta = {
+        encryptedFileKey: story.encrypted_file_key,
+        fileIv: story.file_iv,
+        isEncrypted: story.is_encrypted,
+        mimeType: story.media_type === 'video' ? 'video/mp4' : 'image/jpeg',
+        scopeId: `story_${story.author_id}`,
+      };
+
+      try {
+        // Prefer fresh signed R2 URL first for smoother video streaming
+        const freshSigned = await getSignedAttachmentUrl(story.storage_path, encryptionMeta);
+        if (freshSigned && freshSigned !== fallbackMediaMap[story.id]) {
+          setFallbackMediaMap((prev) => ({ ...prev, [story.id]: freshSigned }));
+          return;
+        }
+        const blobUrl = await fetchAttachmentBlobUrl(
+          story.storage_path,
+          story.media_type === 'video' ? 'story.mp4' : 'story.jpg',
+          encryptionMeta
+        );
+        if (blobUrl) {
+          setFallbackMediaMap((prev) => ({ ...prev, [story.id]: blobUrl }));
+          return;
+        }
+        setStoryMediaState(story.id, 'error');
+      } catch {
+        setStoryMediaState(story.id, 'error');
+      } finally {
+        recoveringStoryIdsRef.current.delete(story.id);
+      }
+    },
+    [fallbackMediaMap, setStoryMediaState]
+  );
+
+  // Automatically trigger recovery if a photo/video story opens without an initial signed_url or inline_data
+  React.useEffect(() => {
+    if (!isOpen || !currentStory || currentStory.media_type === 'text') return;
+    const hasSrc = Boolean(
+      fallbackMediaMap[currentStory.id] || currentStory.inline_data || currentStory.signed_url
+    );
+    if (!hasSrc) {
+      let cancelled = false;
+      queueMicrotask(() => {
+        if (!cancelled) {
+          void handleRecoverStoryMedia(currentStory);
+        }
+      });
+      return () => {
+        cancelled = true;
+      };
     }
-  }, [fallbackMediaMap]);
+  }, [isOpen, currentStory, fallbackMediaMap, handleRecoverStoryMedia]);
+
+  // Safety timeout: never let a story stay stuck in 'loading' state forever
+  React.useEffect(() => {
+    if (!isOpen || !currentStory || currentStory.media_type === 'text') return;
+    if (currentMediaLoadState !== 'loading') return;
+    const timerId = window.setTimeout(() => {
+      setStoryMediaState(currentStory.id, 'error');
+    }, 12_000);
+    return () => window.clearTimeout(timerId);
+  }, [isOpen, currentStory, currentMediaLoadState, setStoryMediaState]);
 
   if (!isOpen || !activeGroup || !currentStory) return null;
 
@@ -435,6 +524,8 @@ export function StoryViewerModal({
                 autoPlay
                 playsInline
                 muted={isMuted}
+                onCanPlay={() => setStoryMediaState(currentStory.id, 'ready')}
+                onLoadedData={() => setStoryMediaState(currentStory.id, 'ready')}
                 onError={() => {
                   void handleRecoverStoryMedia(currentStory);
                 }}
@@ -445,6 +536,7 @@ export function StoryViewerModal({
                       Math.min(MAX_VIDEO_STORY_DURATION_SECONDS, Math.round(vid.duration))
                     );
                   }
+                  setStoryMediaState(currentStory.id, 'ready');
                 }}
                 onTimeUpdate={(e) => {
                   const vid = e.currentTarget;
@@ -477,6 +569,7 @@ export function StoryViewerModal({
                 src={mediaSrc}
                 alt={currentStory.text_content || `${activeGroup.author_name}'s story`}
                 referrerPolicy="no-referrer"
+                onLoad={() => setStoryMediaState(currentStory.id, 'ready')}
                 onError={() => {
                   void handleRecoverStoryMedia(currentStory);
                 }}
@@ -489,6 +582,44 @@ export function StoryViewerModal({
             </div>
           ) : (
             <div className={`absolute inset-0 ${bgConfig.gradientClass}`} />
+          )}
+
+          {/* Story Media Loading / Error Overlay (Prevents Infinite Stuck Loading) */}
+          {isMediaStory && currentMediaLoadState === 'loading' && (
+            <div className="pointer-events-none absolute inset-0 z-[15] flex flex-col items-center justify-center gap-2 bg-black/35">
+              <Loader2 className="h-8 w-8 animate-spin text-white/90" />
+              <span className="text-xs font-medium text-white/80">
+                Loading {currentStory.media_type === 'video' ? 'video' : 'photo'} story...
+              </span>
+            </div>
+          )}
+
+          {isMediaStory && currentMediaLoadState === 'error' && (
+            <div className="absolute inset-0 z-[18] flex flex-col items-center justify-center gap-3 bg-[#141322]/92 px-6 text-center">
+              <div className="flex h-12 w-12 items-center justify-center rounded-full bg-white/10">
+                <AlertCircle className="h-6 w-6 text-amber-300" />
+              </div>
+              <div className="space-y-1">
+                <p className="text-sm font-semibold text-white">
+                  Could not load this story media
+                </p>
+                <p className="text-xs text-white/65 max-w-[16rem]">
+                  The story file may still be syncing, unavailable, or from an older encrypted upload.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  retryCountMapRef.current.delete(currentStory.id);
+                  void handleRecoverStoryMedia(currentStory, true);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-full bg-[#D9F99D] px-4 py-2 text-xs font-bold text-[#1A2E05] hover:bg-[#CCF582] transition-colors cursor-pointer"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                <span>Retry</span>
+              </button>
+            </div>
           )}
 
           {/* Top Segmented Progress Bars */}

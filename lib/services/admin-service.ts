@@ -23,7 +23,60 @@ import {
 } from '@/lib/crypto/e2ee-service';
 import { cleanupOrphanedStorageFile } from '@/lib/services/attachment-service';
 import type { UserProfile, UserStatus } from '@/types/database.types';
-import type { ExtendedMessage } from '@/types/chat.types';
+
+export interface AdminReportRecord {
+  id: string;
+  reporterId: string;
+  targetUserId: string;
+  reason: string;
+  status: 'open' | 'reviewed' | 'resolved' | 'dismissed';
+  details: string | null;
+  conversationId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AdminBanRecord {
+  uid: string;
+  reason: string;
+  bannedBy: string;
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+function sanitizeSafeAvatarUrl(raw: string | null): { valid: boolean; value: string; error?: string } {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) {
+    return { valid: true, value: '' };
+  }
+  if (trimmed.length > 150000) {
+    return {
+      valid: false,
+      value: '',
+      error: 'Avatar image is too large. Please upload a smaller image (compressed max ~150KB).',
+    };
+  }
+  if (/^data:image\/(webp|jpeg|jpg|png|gif);base64,[a-zA-Z0-9+/=]+$/i.test(trimmed)) {
+    return { valid: true, value: trimmed };
+  }
+  if (trimmed.startsWith('/')) {
+    return { valid: true, value: trimmed };
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return { valid: true, value: parsed.toString() };
+    }
+  } catch {
+    // Fall through to invalid URL error
+  }
+  return {
+    valid: false,
+    value: '',
+    error: 'Invalid avatar URL. Upload an image file or enter a valid https:// image link.',
+  };
+}
 
 export interface AdminUserRecord extends UserProfile {
   isDiscoverable: boolean;
@@ -180,40 +233,61 @@ export async function adminUpdateUserProfile(
   }
 ): Promise<{ success: boolean; error?: string }> {
   try {
+    const { isSuperAdmin } = await getCurrentAuthSession();
+    if (!isSuperAdmin) {
+      return { success: false, error: 'Super Admin authentication required.' };
+    }
+
     const publicRef = doc(db, 'publicProfiles', uid);
     const snap = await getDoc(publicRef);
     const existing = snap.exists() ? (snap.data() as Record<string, unknown>) : {};
-    const oldUsername = typeof existing.username === 'string' ? existing.username : '';
+    const oldUsername =
+      typeof existing.username === 'string' ? existing.username.trim().toLowerCase() : '';
 
     const payload: Record<string, unknown> = {
       updatedAt: serverTimestamp(),
     };
 
     if (updates.display_name !== undefined) {
-      const cleanName = updates.display_name.trim().slice(0, 80) || 'Silica User';
+      const cleanName = updates.display_name.trim().slice(0, 80);
+      if (!cleanName) {
+        return { success: false, error: 'Display name cannot be empty.' };
+      }
       payload.displayName = cleanName;
       payload.displayNameLower = cleanName.toLowerCase();
     }
 
+    let newHandleToClaim: string | null = null;
     if (updates.username !== undefined) {
       const cleanHandle = updates.username
         .trim()
         .toLowerCase()
         .replace(/[^a-z0-9_.]/g, '')
         .slice(0, 30);
-      if (cleanHandle.length >= 3) {
-        payload.username = cleanHandle;
-        payload.usernameLower = cleanHandle;
+      if (cleanHandle.length < 3 || !/^[a-z0-9_.]{3,30}$/.test(cleanHandle)) {
+        return {
+          success: false,
+          error: 'Username must be 3-30 characters using letters, numbers, dots, or underscores.',
+        };
+      }
+      payload.username = cleanHandle;
+      payload.usernameLower = cleanHandle;
 
+      // Only claim a new username doc when the handle actually changes
+      // (Firestore rules disallow overwriting existing /usernames/{handle} docs).
+      if (cleanHandle !== oldUsername) {
         const claimRef = doc(db, 'usernames', cleanHandle);
-        await setDoc(claimRef, {
-          uid,
-          username: cleanHandle,
-          createdAt: serverTimestamp(),
-        });
-
-        if (oldUsername && oldUsername !== cleanHandle) {
-          await deleteDoc(doc(db, 'usernames', oldUsername)).catch(() => {});
+        const claimSnap = await getDoc(claimRef);
+        if (claimSnap.exists()) {
+          const claimedBy = (claimSnap.data() as Record<string, unknown>).uid;
+          if (claimedBy && claimedBy !== uid) {
+            return {
+              success: false,
+              error: `Username @${cleanHandle} is already taken by another account.`,
+            };
+          }
+        } else {
+          newHandleToClaim = cleanHandle;
         }
       }
     }
@@ -223,22 +297,41 @@ export async function adminUpdateUserProfile(
     }
 
     if (updates.avatar_url !== undefined) {
-      payload.avatarUrl = (updates.avatar_url || '').trim();
+      const safeAvatar = sanitizeSafeAvatarUrl(updates.avatar_url);
+      if (!safeAvatar.valid) {
+        return { success: false, error: safeAvatar.error };
+      }
+      payload.avatarUrl = safeAvatar.value;
     }
 
     if (updates.status !== undefined) {
-      payload.status = updates.status;
+      const validStatus: UserStatus =
+        updates.status === 'online' || updates.status === 'away' ? updates.status : 'offline';
+      payload.status = validStatus;
     }
 
     if (updates.isDiscoverable !== undefined) {
-      payload.isDiscoverable = updates.isDiscoverable;
+      payload.isDiscoverable = Boolean(updates.isDiscoverable);
     }
 
     if (updates.read_receipts_enabled !== undefined) {
-      payload.readReceiptsEnabled = updates.read_receipts_enabled;
+      payload.readReceiptsEnabled = Boolean(updates.read_receipts_enabled);
+    }
+
+    if (newHandleToClaim) {
+      await setDoc(doc(db, 'usernames', newHandleToClaim), {
+        uid,
+        username: newHandleToClaim,
+        createdAt: serverTimestamp(),
+      });
     }
 
     await setDoc(publicRef, { uid, ...payload }, { merge: true });
+
+    if (newHandleToClaim && oldUsername && oldUsername !== newHandleToClaim) {
+      await deleteDoc(doc(db, 'usernames', oldUsername)).catch(() => {});
+    }
+
     return { success: true };
   } catch (err) {
     return {
@@ -249,20 +342,35 @@ export async function adminUpdateUserProfile(
 }
 
 /**
- * Admin override: Permanently delete a user's profile, presence, private doc, and username claim.
+ * Admin override: Permanently delete a user's profile, presence, private doc, ban record, and username claim.
  */
 export async function adminDeleteUserAccount(
   uid: string,
   username?: string
 ): Promise<{ success: boolean; error?: string }> {
   try {
+    const { isSuperAdmin } = await getCurrentAuthSession();
+    if (!isSuperAdmin) {
+      return { success: false, error: 'Super Admin authentication required.' };
+    }
+
+    let handleToDelete = (username || '').trim().toLowerCase();
+    if (!handleToDelete) {
+      const profileSnap = await getDoc(doc(db, 'publicProfiles', uid)).catch(() => null);
+      if (profileSnap && profileSnap.exists()) {
+        const rawHandle = (profileSnap.data() as Record<string, unknown>).username;
+        if (typeof rawHandle === 'string') {
+          handleToDelete = rawHandle.trim().toLowerCase();
+        }
+      }
+    }
+
     const results = await Promise.allSettled([
       deleteDoc(doc(db, 'publicProfiles', uid)),
       deleteDoc(doc(db, 'users', uid)),
       deleteDoc(doc(db, 'presence', uid)),
-      username
-        ? deleteDoc(doc(db, 'usernames', username.toLowerCase()))
-        : Promise.resolve(),
+      deleteDoc(doc(db, 'bans', uid)),
+      handleToDelete ? deleteDoc(doc(db, 'usernames', handleToDelete)) : Promise.resolve(),
     ]);
     const publicProfileFailed = results[0].status === 'rejected';
     if (publicProfileFailed) {
@@ -535,16 +643,6 @@ export async function fetchAllConversationsForAdmin(
 }
 
 /**
- * Under E2EE v2 security architecture, Admins CANNOT read, decrypt, edit, delete, or inject
- * message content or private media in user conversations.
- */
-export async function fetchConversationMessagesForAdmin(
-  _conversationId: string
-): Promise<ExtendedMessage[]> {
-  return [];
-}
-
-/**
  * Admin Delete Entire Conversation (including messages and member docs).
  */
 export async function adminDeleteConversation(conversationId: string): Promise<boolean> {
@@ -729,3 +827,162 @@ export async function adminTerminateCall(callId: string): Promise<boolean> {
     return false;
   }
 }
+
+/**
+ * Fetches user-submitted safety reports for Super Admin review.
+ */
+export async function fetchReportsForAdmin(): Promise<AdminReportRecord[]> {
+  const { isSuperAdmin } = await getCurrentAuthSession();
+  if (!isSuperAdmin) {
+    return [];
+  }
+  const snap = await getDocs(query(collection(db, 'reports'), limit(150))).catch(() => null);
+  if (!snap) {
+    return [];
+  }
+  const records: AdminReportRecord[] = snap.docs.map((d) => {
+    const raw = d.data() as Record<string, unknown>;
+    const rawStatus = raw.status;
+    const status: AdminReportRecord['status'] =
+      rawStatus === 'reviewed' || rawStatus === 'resolved' || rawStatus === 'dismissed'
+        ? rawStatus
+        : 'open';
+    return {
+      id: d.id,
+      reporterId: typeof raw.reporterId === 'string' ? raw.reporterId : '',
+      targetUserId: typeof raw.targetUserId === 'string' ? raw.targetUserId : '',
+      reason: typeof raw.reason === 'string' ? raw.reason : 'Unspecified report',
+      status,
+      details: typeof raw.details === 'string' ? raw.details : null,
+      conversationId: typeof raw.conversationId === 'string' ? raw.conversationId : null,
+      createdAt: timestampToIso(raw.createdAt),
+      updatedAt: timestampToIso(raw.updatedAt || raw.createdAt),
+    };
+  });
+  records.sort(
+    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+  );
+  return records;
+}
+
+export async function adminUpdateReportStatus(
+  reportId: string,
+  status: AdminReportRecord['status']
+): Promise<{ success: boolean; error?: string }> {
+  try {
+    const { isSuperAdmin } = await getCurrentAuthSession();
+    if (!isSuperAdmin) {
+      return { success: false, error: 'Super Admin authentication required.' };
+    }
+    await updateDoc(doc(db, 'reports', reportId), {
+      status,
+      updatedAt: serverTimestamp(),
+    });
+    return { success: true };
+  } catch (err) {
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : 'Failed to update report status.',
+    };
+  }
+}
+
+export async function adminDeleteReport(reportId: string): Promise<boolean> {
+  try {
+    const { isSuperAdmin } = await getCurrentAuthSession();
+    if (!isSuperAdmin) return false;
+    await deleteDoc(doc(db, 'reports', reportId));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Fetches active user bans from `/bans`.
+ */
+export async function fetchBansForAdmin(): Promise<AdminBanRecord[]> {
+  const { isSuperAdmin } = await getCurrentAuthSession();
+  if (!isSuperAdmin) {
+    return [];
+  }
+  const snap = await getDocs(query(collection(db, 'bans'), limit(200))).catch(() => null);
+  if (!snap) {
+    return [];
+  }
+  const records: AdminBanRecord[] = snap.docs.map((d) => {
+    const raw = d.data() as Record<string, unknown>;
+    return {
+      uid: d.id,
+      reason:
+        typeof raw.reason === 'string' && raw.reason.trim()
+          ? raw.reason.trim()
+          : 'Suspended by Admin',
+      bannedBy: typeof raw.bannedBy === 'string' ? raw.bannedBy : OWNER_ADMIN_EMAIL,
+      active: raw.active !== false,
+      createdAt: timestampToIso(raw.createdAt),
+      updatedAt: timestampToIso(raw.updatedAt || raw.createdAt),
+    };
+  });
+  return records;
+}
+
+export async function adminBanUser(
+  uid: string,
+  reason: string
+): Promise<{ success: boolean; error?: string }> {
+  try {
+    const { uid: actorUid, isSuperAdmin } = await getCurrentAuthSession();
+    if (!isSuperAdmin || !actorUid) {
+      return { success: false, error: 'Super Admin authentication required.' };
+    }
+    const cleanReason = reason.trim().slice(0, 500) || 'Violated platform safety policy';
+    await setDoc(
+      doc(db, 'bans', uid),
+      {
+        uid,
+        reason: cleanReason,
+        bannedBy: auth.currentUser?.email || actorUid,
+        active: true,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+    await setDoc(
+      doc(db, 'publicProfiles', uid),
+      { isDiscoverable: false, status: 'offline', updatedAt: serverTimestamp() },
+      { merge: true }
+    ).catch(() => {});
+    return { success: true };
+  } catch (err) {
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : 'Failed to ban user.',
+    };
+  }
+}
+
+export async function adminUnbanUser(
+  uid: string
+): Promise<{ success: boolean; error?: string }> {
+  try {
+    const { isSuperAdmin } = await getCurrentAuthSession();
+    if (!isSuperAdmin) {
+      return { success: false, error: 'Super Admin authentication required.' };
+    }
+    await deleteDoc(doc(db, 'bans', uid));
+    await setDoc(
+      doc(db, 'publicProfiles', uid),
+      { isDiscoverable: true, updatedAt: serverTimestamp() },
+      { merge: true }
+    ).catch(() => {});
+    return { success: true };
+  } catch (err) {
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : 'Failed to unban user.',
+    };
+  }
+}
+
