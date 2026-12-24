@@ -942,7 +942,7 @@ function MessageBubbleComponent({
               }
             }}
             title={`View ${displayName}'s profile & photo`}
-            className="rounded-full transition-transform hover:scale-105 active:scale-95 focus:outline-none"
+            className="inline-flex items-center justify-center leading-none rounded-full transition-transform hover:scale-105 active:scale-95 focus:outline-none"
           >
             <Avatar
               src={avatarUrl}

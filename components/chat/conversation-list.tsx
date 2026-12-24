@@ -570,7 +570,7 @@ export const ConversationList = React.memo(function ConversationList({
                         onInspectProfile(chat.other_participant);
                       }
                     }}
-                    className="shrink-0 rounded-full transition-transform hover:scale-105 active:scale-95"
+                    className="inline-flex items-center justify-center leading-none shrink-0 rounded-full transition-transform hover:scale-105 active:scale-95"
                     title={
                       !isGroup
                         ? isBlockedByThem

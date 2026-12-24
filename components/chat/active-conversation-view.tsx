@@ -1124,10 +1124,10 @@ export const ActiveConversationView = React.memo(function ActiveConversationView
                   ? `View ${displayName}'s profile & full-screen DP`
                   : 'View group details'
               }
-              className="rounded-full p-[0.125rem] bg-[#242235] shadow-xs shrink-0 transition-transform hover:scale-105 active:scale-95 cursor-pointer focus:outline-none"
+              className="inline-flex aspect-square items-center justify-center leading-none rounded-full p-[0.125rem] bg-[#242235] shadow-xs shrink-0 transition-transform hover:scale-105 active:scale-95 cursor-pointer focus:outline-none"
             >
               {isGroup && !conversation.avatar_url ? (
-                <div className="flex h-[2.375rem] w-[2.375rem] sm:h-[2.5rem] sm:w-[2.5rem] items-center justify-center rounded-full bg-gradient-to-br from-[#6D5CE7] to-[#A78BFA] text-white">
+                <div className="flex h-10 w-10 aspect-square shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#6D5CE7] to-[#A78BFA] text-white">
                   <Users className="h-[1rem] w-[1rem]" />
                 </div>
               ) : (

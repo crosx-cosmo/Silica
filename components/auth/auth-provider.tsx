@@ -3,6 +3,7 @@
 import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
 import {
   onAuthStateChanged,
+  getAdditionalUserInfo,
   signInWithPopup,
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
@@ -14,13 +15,9 @@ import {
   type User as FirebaseUser,
 } from 'firebase/auth';
 import {
-  collection,
   deleteDoc,
   doc,
   getDoc,
-  getDocs,
-  limit,
-  query,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -93,6 +90,7 @@ interface AuthContextType {
     username: string
   ) => Promise<{ isAvailable: boolean; message?: string }>;
   refreshProfile: () => Promise<void>;
+  dismissProfileOnboarding: () => void;
   isAdmin: boolean;
   signInAdminConsole: (
     email: string,
@@ -148,6 +146,29 @@ function formatFirebaseAuthError(err: unknown): string {
 
 export const ADMIN_PORTAL_UNLOCKED_STORAGE_KEY = 'silica_admin_portal_unlocked_v1';
 const PROFILE_CACHE_PREFIX = 'silica_profile_cache_v2_';
+const ONBOARDING_PENDING_PREFIX = 'silica_onboarding_pending_v1_';
+
+function getOnboardingPending(uid: string): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.localStorage.getItem(`${ONBOARDING_PENDING_PREFIX}${uid}`) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function setOnboardingPending(uid: string, pending: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (pending) {
+      window.localStorage.setItem(`${ONBOARDING_PENDING_PREFIX}${uid}`, '1');
+    } else {
+      window.localStorage.removeItem(`${ONBOARDING_PENDING_PREFIX}${uid}`);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 function getCachedUserProfile(uid: string): UserProfile | null {
   if (typeof window === 'undefined') return null;
@@ -200,6 +221,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [hasAdminCustomClaim, setHasAdminCustomClaim] = useState<boolean>(false);
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [pendingOnboardingUid, setPendingOnboardingUid] = useState<string | null>(null);
   const inFlightProfileSyncRef = React.useRef<Map<string, Promise<UserProfile>>>(new Map());
 
   const syncOrCreateUserProfile = useCallback(
@@ -467,6 +489,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           updated_at: nowIso,
         };
         setCachedUserProfile(uid, createdProfile);
+        setOnboardingPending(uid, true);
+        setPendingOnboardingUid(uid);
         return createdProfile;
       })();
 
@@ -502,6 +526,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setUser(null);
         setProfile(null);
         setHasAdminCustomClaim(false);
+        setPendingOnboardingUid(null);
         setIsLoading(false);
         return;
       }
@@ -515,6 +540,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       const mappedUser: AppUser = mapFirebaseUser(fbUser);
       const cached = getCachedUserProfile(fbUser.uid);
+
+      if (getOnboardingPending(fbUser.uid)) {
+        setPendingOnboardingUid(fbUser.uid);
+      }
 
       if (cached) {
         setProfile(cached);
@@ -553,11 +582,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setIsLoading(true);
       const result = await signInWithPopup(auth, googleProvider);
       if (result.user) {
+        const isBrandNewGoogleAccount = Boolean(
+          getAdditionalUserInfo(result)?.isNewUser
+        );
+        if (isBrandNewGoogleAccount) {
+          setOnboardingPending(result.user.uid, true);
+          setPendingOnboardingUid(result.user.uid);
+        }
         setUser(mapFirebaseUser(result.user));
         const userProfile = await syncOrCreateUserProfile(result.user);
         await ensureDeviceKeyPairPublished(result.user.uid).catch(() => null);
         setProfile(userProfile);
-        toast.success('Signed in with Google.');
+        toast.success(
+          isBrandNewGoogleAccount
+            ? 'Account created! Customize your profile or skip to start chatting.'
+            : 'Signed in with Google.'
+        );
       }
       return { success: true };
     } catch (err: unknown) {
@@ -863,6 +903,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       await firebaseSignOut(auth);
       lockBiometricVaultSession(current?.uid || null);
       setHasAdminCustomClaim(false);
+      setPendingOnboardingUid(null);
       setUser(null);
       setProfile(null);
       toast.success('Signed out.');
@@ -906,11 +947,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         .trim()
         .slice(0, 80);
       const fallbackGmailAvatar = (activeUser.photoURL || '').trim();
-      const rawAvatarInput =
+      const cleanAvatar = (
         updates.avatar_url !== undefined
           ? updates.avatar_url || ''
-          : activeProfile?.avatar_url || '';
-      const cleanAvatar = (rawAvatarInput.trim() || fallbackGmailAvatar).slice(0, 150000);
+          : activeProfile?.avatar_url || fallbackGmailAvatar
+      )
+        .trim()
+        .slice(0, 150000);
       const cleanBio = (
         updates.bio !== undefined ? updates.bio || '' : activeProfile?.bio || ''
       )
@@ -1007,6 +1050,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           };
       setCachedUserProfile(uid, updatedProfile);
       setProfile(updatedProfile);
+      setOnboardingPending(uid, false);
+      setPendingOnboardingUid((prev) => (prev === uid ? null : prev));
 
       toast.success('Profile updated.');
       return { success: true };
@@ -1070,12 +1115,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const needsEmailVerification = Boolean(
     activeUser && hasPasswordProvider && !activeUser.emailVerified
   );
+  const dismissProfileOnboarding = useCallback(() => {
+    const uid = activeUser?.uid;
+    if (uid) {
+      setOnboardingPending(uid, false);
+    }
+    setPendingOnboardingUid(null);
+  }, [activeUser?.uid]);
+
   const isProfileIncomplete = Boolean(
     !isLoading &&
       activeUser &&
       activeProfile &&
       !needsEmailVerification &&
-      (!activeProfile.username ||
+      (pendingOnboardingUid === activeUser.uid ||
+        !activeProfile.username ||
         activeProfile.username.startsWith('user_') ||
         !activeProfile.display_name)
   );
@@ -1102,6 +1156,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setReadReceiptsEnabled,
         checkUsernameAvailability,
         refreshProfile,
+        dismissProfileOnboarding,
         isAdmin,
         signInAdminConsole,
         signInAdminConsoleWithGoogle,

@@ -602,7 +602,7 @@ export function ConversationDetailsPanel({
                         : `Click to view ${displayName}'s full-size DP`
                       : displayName
                   }
-                  className={`aspect-square shrink-0 rounded-full p-1 bg-white/8 ring-1 ring-white/15 ${
+                  className={`inline-flex items-center justify-center leading-none aspect-square shrink-0 rounded-full p-1 bg-white/8 ring-1 ring-white/15 ${
                     !isGroup && !isBlockedByThem && otherUser && onInspectProfile
                       ? 'cursor-pointer transition-transform hover:scale-105 active:scale-95'
                       : ''

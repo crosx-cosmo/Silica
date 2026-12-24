@@ -50,8 +50,10 @@ import {
   acknowledgeIncomingCallAccepted,
   addCallIceCandidate,
   answerIncomingCallSession,
+  applyAdaptiveReceiverJitterBuffer,
+  applyAdaptiveSenderParameters,
+  applySmoothVideoCodecPreferences,
   buildCallDocId,
-  createNoiseSuppressedVocalStream,
   enhanceSdpForSmoothMedia,
   fetchCallSession,
   getCallAudioMasterOutputNode,
@@ -67,6 +69,7 @@ import {
   unlockCallAudioOutput,
   updateCallRecordingStatus,
   updateCallSessionStatus,
+  type CallNetworkQualityTier,
   type CallSessionDoc,
   type OnlineCallMode,
 } from '@/lib/services/call-service';
@@ -95,6 +98,58 @@ function dataUrlToArrayBuffer(dataUrl: string): ArrayBuffer | null {
     return null;
   }
 }
+
+function formatCallDuration(sec: number): string {
+  const safe = Math.max(0, Math.floor(sec));
+  const hrs = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const secs = safe % 60;
+  if (hrs > 0) {
+    return `${hrs}:${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
+  }
+  return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
+}
+
+/**
+ * Isolated 1Hz call duration clock so the heavy WebRTC video modal
+ * NEVER re-renders every second during an active call.
+ */
+const CallDurationTimer = React.memo(function CallDurationTimer({
+  active,
+  connectedAtMs,
+  elapsedRef,
+  className,
+}: {
+  active: boolean;
+  connectedAtMs: number;
+  elapsedRef: React.MutableRefObject<number>;
+  className?: string;
+}) {
+  const [seconds, setSeconds] = React.useState<number>(() =>
+    active && connectedAtMs > 0
+      ? Math.max(0, Math.floor((Date.now() - connectedAtMs) / 1000))
+      : 0
+  );
+
+  React.useEffect(() => {
+    if (!active || connectedAtMs <= 0) {
+      return;
+    }
+    const sync = () => {
+      const next = Math.max(0, Math.floor((Date.now() - connectedAtMs) / 1000));
+      elapsedRef.current = next;
+      setSeconds(next);
+    };
+    const initialTick = window.setTimeout(sync, 0);
+    const id = window.setInterval(sync, 1000);
+    return () => {
+      window.clearTimeout(initialTick);
+      window.clearInterval(id);
+    };
+  }, [active, connectedAtMs, elapsedRef]);
+
+  return <span className={className}>{formatCallDuration(active ? seconds : 0)}</span>;
+});
 
 interface OnlineCallModalProps {
   open: boolean;
@@ -137,11 +192,11 @@ export function OnlineCallModal({
   const [hasRelayVideo, setHasRelayVideo] = React.useState(false);
   const [isRelayActive, setIsRelayActive] = React.useState(false);
   const [hasLocalVideo, setHasLocalVideo] = React.useState(false);
-  const [elapsedSeconds, setElapsedSeconds] = React.useState(0);
+  const [connectedAtMs, setConnectedAtMs] = React.useState(0);
   const [safetyEmojis, setSafetyEmojis] = React.useState<string[]>(['🔒', '⚡', '🛡️', '✨']);
   const [streamRevision, setStreamRevision] = React.useState(0);
   const [showDiagnostics, setShowDiagnostics] = React.useState(false);
-  const [networkQuality, setNetworkQuality] = React.useState<'excellent' | 'good' | 'low'>('excellent');
+  const [networkQuality, setNetworkQuality] = React.useState<CallNetworkQualityTier>('excellent');
   const [networkRttMs, setNetworkRttMs] = React.useState<number | null>(null);
   const [packetLossPct, setPacketLossPct] = React.useState<number>(0);
   const [isBrowserFullscreen, setIsBrowserFullscreen] = React.useState(false);
@@ -161,7 +216,13 @@ export function OnlineCallModal({
   const faceTrackerRef = React.useRef<SmoothFaceTracker | null>(null);
   const activeFaceFilterRef = React.useRef<VideoFaceFilterId>('none');
   const hasRelayVideoRef = React.useRef<boolean>(false);
-  const networkQualityRef = React.useRef<'excellent' | 'good' | 'low'>('excellent');
+  const networkQualityRef = React.useRef<CallNetworkQualityTier>('excellent');
+  const smoothedRttMsRef = React.useRef<number | null>(null);
+  const lastTierChangeAtMsRef = React.useRef<number>(0);
+  const lastStatsUiPushAtMsRef = React.useRef<number>(0);
+  const lastReportedRttRef = React.useRef<number | null>(null);
+  const lastReportedLossRef = React.useRef<number>(0);
+  const lastAudioRxPacketAtMsRef = React.useRef<number>(0);
   const lastPacketsReceivedRef = React.useRef<number>(0);
   const lastPacketsLostRef = React.useRef<number>(0);
 
@@ -212,8 +273,6 @@ export function OnlineCallModal({
 
   const audioCtxRef = React.useRef<AudioContext | null>(null);
   const playbackAudioCtxRef = React.useRef<AudioContext | null>(null);
-  const remoteWebAudioSourceRef = React.useRef<MediaStreamAudioSourceNode | null>(null);
-  const remoteWebAudioGainRef = React.useRef<GainNode | null>(null);
   const nextAudioPlayTimeRef = React.useRef<number>(0);
   const analyserFrameRef = React.useRef<number | null>(null);
   const elapsedRef = React.useRef<number>(0);
@@ -536,22 +595,6 @@ export function OnlineCallModal({
       audioCtxRef.current.close().catch(() => {});
       audioCtxRef.current = null;
     }
-    if (remoteWebAudioSourceRef.current) {
-      try {
-        remoteWebAudioSourceRef.current.disconnect();
-      } catch {
-        // Ignore
-      }
-      remoteWebAudioSourceRef.current = null;
-    }
-    if (remoteWebAudioGainRef.current) {
-      try {
-        remoteWebAudioGainRef.current.disconnect();
-      } catch {
-        // Ignore
-      }
-      remoteWebAudioGainRef.current = null;
-    }
     nextAudioPlayTimeRef.current = 0;
     webrtcInboundAudioActiveRef.current = false;
     webrtcBidirectionalAudioHealthyRef.current = false;
@@ -561,6 +604,12 @@ export function OnlineCallModal({
     lastSentVideoFramesRef.current = 0;
     bidirectionalAudioStreakRef.current = 0;
     bidirectionalVideoStreakRef.current = 0;
+    lastAudioRxPacketAtMsRef.current = 0;
+    smoothedRttMsRef.current = null;
+    lastTierChangeAtMsRef.current = 0;
+    lastStatsUiPushAtMsRef.current = 0;
+    lastReportedRttRef.current = null;
+    lastReportedLossRef.current = 0;
     if (relayFallbackAudioRef.current) {
       try {
         relayFallbackAudioRef.current.pause();
@@ -731,7 +780,7 @@ export function OnlineCallModal({
       setHasRelayVideo(false);
       setIsRelayActive(false);
       setHasLocalVideo(false);
-      setElapsedSeconds(0);
+      setConnectedAtMs(role === 'receiver' ? Date.now() : 0);
       setIsCallRecording(false);
       setRecordingActorId('');
       setRecordingActorLabel('');
@@ -848,14 +897,12 @@ export function OnlineCallModal({
         return;
       }
 
-      let localStream: MediaStream | null = rawStream;
+      const localStream: MediaStream | null = rawStream;
       if (rawStream) {
         rawHardwareStreamRef.current = rawStream;
-        const { processedStream, cleanup } = createNoiseSuppressedVocalStream(rawStream);
-        vocalDspCleanupRef.current = cleanup;
-        localStream = processedStream;
-
-        localStream.getAudioTracks().forEach((track) => {
+        // Use the direct hardware-AEC microphone track for native WebRTC to eliminate JS AudioContext
+        // latency/underruns and keep browser acoustic echo cancellation locked to the hardware speaker clock.
+        localStream!.getAudioTracks().forEach((track) => {
           try {
             if ('contentHint' in track) {
               track.contentHint = 'speech';
@@ -864,7 +911,7 @@ export function OnlineCallModal({
             // Ignore
           }
         });
-        localStream.getVideoTracks().forEach((track) => {
+        localStream!.getVideoTracks().forEach((track) => {
           try {
             if ('contentHint' in track) {
               track.contentHint = 'motion';
@@ -875,12 +922,12 @@ export function OnlineCallModal({
         });
 
         localStreamRef.current = localStream;
-        const hasVid = localStream.getVideoTracks().length > 0;
+        const hasVid = localStream!.getVideoTracks().length > 0;
         setHasLocalVideo(hasVid);
         if (hasVid) {
           bindAndPlayMedia(localVideoRef.current, localStream, true);
         }
-        attachVoiceActivityMeter(localStream);
+        attachVoiceActivityMeter(localStream!);
         setStreamRevision((n) => n + 1);
       }
 
@@ -889,7 +936,9 @@ export function OnlineCallModal({
       if (cancelled) return;
       const pc = new RTCPeerConnection({
         iceServers,
-        iceCandidatePoolSize: 4,
+        iceCandidatePoolSize: 6,
+        bundlePolicy: 'max-bundle',
+        rtcpMuxPolicy: 'require',
       });
       peerConnectionRef.current = pc;
 
@@ -918,28 +967,8 @@ export function OnlineCallModal({
             .join(',');
           if (!remoteAudioStreamRef.current || currentAudioIds !== nextAudioIds) {
             remoteAudioStreamRef.current = new MediaStream(audioTracks);
-            try {
-              const ctx = ensurePlaybackAudioContext();
-              if (ctx && remoteAudioStreamRef.current) {
-                if (remoteWebAudioSourceRef.current) {
-                  remoteWebAudioSourceRef.current.disconnect();
-                }
-                if (remoteWebAudioGainRef.current) {
-                  remoteWebAudioGainRef.current.disconnect();
-                }
-                const srcNode = ctx.createMediaStreamSource(remoteAudioStreamRef.current);
-                const gainNode = ctx.createGain();
-                gainNode.gain.value = callMetaRef.current.isSpeakerOn ? 1.22 : 0;
-                const masterOut = getCallAudioMasterOutputNode(ctx);
-                srcNode.connect(gainNode);
-                gainNode.connect(masterOut);
-                remoteWebAudioSourceRef.current = srcNode;
-                remoteWebAudioGainRef.current = gainNode;
-              }
-            } catch {
-              // WebAudio MediaStream bridge fallback
-            }
           }
+          // Single-path native <audio> playback keeps hardware AEC aligned with zero double-audio echo/stutter.
           bindAndPlayMedia(
             remoteAudioRef.current,
             remoteAudioStreamRef.current,
@@ -962,20 +991,12 @@ export function OnlineCallModal({
           bindAndPlayMedia(remoteVideoRef.current, remoteVideoStreamRef.current, true);
         }
 
+        applyAdaptiveReceiverJitterBuffer(pc, networkQualityRef.current);
         setStreamRevision((n) => n + 1);
       };
 
       pc.ontrack = (event) => {
-        try {
-          const recv = event.receiver as RTCRtpReceiver & {
-            playoutDelayHint?: number;
-          };
-          if (recv && 'playoutDelayHint' in recv) {
-            recv.playoutDelayHint = 0.035;
-          }
-        } catch {
-          // Ignore if unsupported
-        }
+        applyAdaptiveReceiverJitterBuffer(pc, networkQualityRef.current);
 
         const incomingTracks =
           event.streams && event.streams[0]
@@ -1042,29 +1063,39 @@ export function OnlineCallModal({
 
         if (state === 'connected' || state === 'completed') {
           setConnectionFailed(false);
+          setConnectedAtMs((prev) => (prev > 0 ? prev : Date.now()));
           setCallState('connected');
+          applyAdaptiveSenderParameters({
+            pc,
+            tier: networkQualityRef.current,
+            isScreenSharing: callMetaRef.current.isScreenSharing,
+          });
+          applyAdaptiveReceiverJitterBuffer(pc, networkQualityRef.current);
           syncRemoteTracksToDom();
         } else if (state === 'failed') {
           webrtcInboundVideoActiveRef.current = false;
           setHasRemoteVideo(false);
           setConnectionFailed(true);
-          if (role === 'caller') {
+          if (role === 'caller' && Date.now() - lastIceRestartAtMsRef.current > 3500) {
+            lastIceRestartAtMsRef.current = Date.now();
             void triggerProperCallerIceRestart();
           }
         } else if (state === 'disconnected') {
-          webrtcInboundVideoActiveRef.current = false;
-          setHasRemoteVideo(false);
+          // Tolerate brief mobile Wi-Fi/4G handoffs without blanking live video immediately
           iceRestartTimerRef.current = window.setTimeout(() => {
             if (
               !cancelled &&
               (pc.iceConnectionState === 'disconnected' || pc.iceConnectionState === 'failed')
             ) {
+              webrtcInboundVideoActiveRef.current = false;
+              setHasRemoteVideo(false);
               setConnectionFailed(true);
-              if (role === 'caller') {
+              if (role === 'caller' && Date.now() - lastIceRestartAtMsRef.current > 3500) {
+                lastIceRestartAtMsRef.current = Date.now();
                 void triggerProperCallerIceRestart();
               }
             }
-          }, 5000);
+          }, 4500);
         }
       };
 
@@ -1098,23 +1129,7 @@ export function OnlineCallModal({
       const addedVideo =
         localStream &&
         localStream.getVideoTracks().length > 0 &&
-        localStream.getVideoTracks().map((track) => {
-          const sender = pc.addTrack(track, localStream!);
-          try {
-            const params = sender.getParameters();
-            params.degradationPreference = 'balanced';
-            if (!params.encodings || params.encodings.length === 0) {
-              params.encodings = [{}];
-            }
-            // Start at high-clarity 1.25 Mbps HD (@ 30fps) and dynamically adapt across network tiers
-            params.encodings[0].maxBitrate = 1_250_000;
-            params.encodings[0].maxFramerate = 30;
-            void sender.setParameters(params).catch(() => {});
-          } catch {
-            // Ignore if browser defers setParameters
-          }
-          return sender;
-        });
+        localStream.getVideoTracks().map((track) => pc.addTrack(track, localStream!));
       if (!addedVideo || addedVideo.length === 0) {
         try {
           // Always register a video transceiver even on audio calls so upgrading to screen share or camera works smoothly
@@ -1123,6 +1138,14 @@ export function OnlineCallModal({
           // Ignore
         }
       }
+
+      // Prefer hardware-friendly H.264 / VP8 over heavy software VP9 / AV1 and apply smooth encoding defaults
+      applySmoothVideoCodecPreferences(pc);
+      applyAdaptiveSenderParameters({
+        pc,
+        tier: networkQualityRef.current,
+        isScreenSharing: callMetaRef.current.isScreenSharing,
+      });
 
       const flushPendingIceCandidates = async () => {
         if (!remoteDescSetRef.current || !pc.remoteDescription) return;
@@ -1213,6 +1236,7 @@ export function OnlineCallModal({
             initialCandidates,
           });
           await flushBufferedLocalCandidates();
+          setConnectedAtMs((prev) => (prev > 0 ? prev : Date.now()));
           setCallState('connected');
           syncRemoteTracksToDom();
         } catch {
@@ -1307,6 +1331,7 @@ export function OnlineCallModal({
 
         if (role === 'caller') {
           if (session.status === 'accepted') {
+            setConnectedAtMs((prev) => (prev > 0 ? prev : Date.now()));
             setCallState('connected');
           }
           if (
@@ -1588,6 +1613,7 @@ export function OnlineCallModal({
         let measuredRttMs: number | null = navRtt;
         let totalPacketsReceived = 0;
         let totalPacketsLost = 0;
+        let qualityLimitationReason: string = 'none';
 
         stats.forEach((report) => {
           if (
@@ -1620,6 +1646,10 @@ export function OnlineCallModal({
             } else if (typeof report.packetsSent === 'number') {
               currentVideoFramesSent += report.packetsSent;
             }
+            const lim = (report as { qualityLimitationReason?: string }).qualityLimitationReason;
+            if (lim === 'cpu' || lim === 'bandwidth') {
+              qualityLimitationReason = lim;
+            }
           }
           if (report.type === 'inbound-rtp') {
             if (typeof report.packetsReceived === 'number') {
@@ -1646,20 +1676,31 @@ export function OnlineCallModal({
         lastInboundAudioBytesRef.current = currentAudioBytes;
         lastOutboundAudioBytesRef.current = currentOutboundAudioBytes;
 
+        if (audioDelta > 0) {
+          lastAudioRxPacketAtMsRef.current = nowMs;
+        }
+
         const domAudioPlaying = Boolean(
           remoteAudioRef.current &&
             !remoteAudioRef.current.paused &&
-            remoteAudioRef.current.currentTime > 0
+            (remoteAudioRef.current.currentTime > 0 || currentAudioBytes > 0)
         );
-        const inboundAudioFlowing = audioDelta > 350 && domAudioPlaying;
+        // DTX-safe liveness: quiet speech pauses won't falsely trigger MediaRecorder/Firestore relay writes!
+        const recentAudioRx =
+          currentAudioBytes > 0 && nowMs - lastAudioRxPacketAtMsRef.current < 4500;
+        const inboundAudioFlowing = (audioDelta > 0 || recentAudioRx) && domAudioPlaying;
         webrtcInboundAudioActiveRef.current = inboundAudioFlowing;
 
-        if (inboundAudioFlowing && outboundAudioDelta > 350 && hasSucceededCandidatePair) {
+        if (
+          inboundAudioFlowing &&
+          (outboundAudioDelta > 0 || currentOutboundAudioBytes > 0) &&
+          hasSucceededCandidatePair
+        ) {
           bidirectionalAudioStreakRef.current = Math.min(10, bidirectionalAudioStreakRef.current + 1);
         } else {
           bidirectionalAudioStreakRef.current = 0;
         }
-        webrtcBidirectionalAudioHealthyRef.current = bidirectionalAudioStreakRef.current >= 3;
+        webrtcBidirectionalAudioHealthyRef.current = bidirectionalAudioStreakRef.current >= 2;
 
         // Check if native WebRTC video frames are actively decoding AND sending
         const videoFramesDelta = currentVideoFramesDecoded - lastDecodedVideoFramesRef.current;
@@ -1676,20 +1717,24 @@ export function OnlineCallModal({
           }
         } else if (
           webrtcInboundVideoActiveRef.current &&
-          nowMs - lastVideoAdvanceAtMsRef.current > 1500
+          nowMs - lastVideoAdvanceAtMsRef.current > 3800
         ) {
-          // Native WebRTC video stalled for >1.5s on low network: immediately switch to live Hybrid Relay Canvas!
+          // Only fall back to relay canvas after a real 3.8s video stall (prevents jarring flashing)
           webrtcInboundVideoActiveRef.current = false;
           setHasRemoteVideo(false);
           setIsRelayActive(true);
         }
 
-        if (videoFramesDelta > 0 && videoSentDelta > 0 && hasSucceededCandidatePair) {
+        if (
+          videoFramesDelta > 0 &&
+          (videoSentDelta > 0 || !callMetaRef.current.isVideoEnabled) &&
+          hasSucceededCandidatePair
+        ) {
           bidirectionalVideoStreakRef.current = Math.min(10, bidirectionalVideoStreakRef.current + 1);
-        } else {
+        } else if (nowMs - lastVideoAdvanceAtMsRef.current > 3800) {
           bidirectionalVideoStreakRef.current = 0;
         }
-        webrtcBidirectionalVideoHealthyRef.current = bidirectionalVideoStreakRef.current >= 3;
+        webrtcBidirectionalVideoHealthyRef.current = bidirectionalVideoStreakRef.current >= 2;
 
         const rxDelta = Math.max(0, totalPacketsReceived - lastPacketsReceivedRef.current);
         const lostDelta = Math.max(0, totalPacketsLost - lastPacketsLostRef.current);
@@ -1699,52 +1744,100 @@ export function OnlineCallModal({
         const lossPct =
           totalWindowPackets > 5 ? Math.round((lostDelta / totalWindowPackets) * 100) : 0;
 
-        setPacketLossPct(lossPct);
-        setNetworkRttMs(measuredRttMs);
+        // Smooth RTT with EMA so transient single-packet spikes never cause bitrate ping-pong stutter
+        if (measuredRttMs !== null) {
+          smoothedRttMsRef.current =
+            smoothedRttMsRef.current === null
+              ? measuredRttMs
+              : Math.round(smoothedRttMsRef.current * 0.65 + measuredRttMs * 0.35);
+        }
+        const effectiveRtt = smoothedRttMsRef.current ?? measuredRttMs;
 
-        let nextQuality: 'excellent' | 'good' | 'low' = 'excellent';
-        if (
-          isSlowRadio ||
-          lossPct >= 4 ||
-          (measuredRttMs !== null && measuredRttMs > 240)
-        ) {
-          nextQuality = 'low';
-        } else if (
-          lossPct >= 2 ||
-          (measuredRttMs !== null && measuredRttMs > 130)
-        ) {
-          nextQuality = 'good';
+        // Dual-threshold hysteresis + CPU thermal protection (exact WhatsApp adaptive ladder)
+        const currentTier = networkQualityRef.current;
+        const isCpuOrBwConstrained =
+          qualityLimitationReason === 'cpu' || qualityLimitationReason === 'bandwidth';
+        let targetTier: CallNetworkQualityTier = currentTier;
+
+        if (currentTier === 'excellent') {
+          if (
+            isSlowRadio ||
+            lossPct >= 5 ||
+            (effectiveRtt !== null && effectiveRtt > 260)
+          ) {
+            targetTier = 'low';
+          } else if (
+            lossPct >= 2 ||
+            isCpuOrBwConstrained ||
+            (effectiveRtt !== null && effectiveRtt > 145)
+          ) {
+            targetTier = 'good';
+          }
+        } else if (currentTier === 'good') {
+          if (
+            isSlowRadio ||
+            lossPct >= 5 ||
+            (effectiveRtt !== null && effectiveRtt > 270) ||
+            qualityLimitationReason === 'cpu'
+          ) {
+            targetTier = 'low';
+          } else if (
+            !isSlowRadio &&
+            lossPct < 1 &&
+            !isCpuOrBwConstrained &&
+            (effectiveRtt === null || effectiveRtt < 105)
+          ) {
+            targetTier = 'excellent';
+          }
+        } else {
+          if (
+            !isSlowRadio &&
+            lossPct < 2 &&
+            qualityLimitationReason !== 'cpu' &&
+            (effectiveRtt === null || effectiveRtt < 190)
+          ) {
+            targetTier = 'good';
+          }
         }
 
-        if (networkQualityRef.current !== nextQuality) {
-          networkQualityRef.current = nextQuality;
-          setNetworkQuality(nextQuality);
+        const tierRank: Record<CallNetworkQualityTier, number> = {
+          low: 0,
+          good: 1,
+          excellent: 2,
+        };
+        const isDowngrade = tierRank[targetTier] < tierRank[currentTier];
+        const minDwellMs = isDowngrade ? 1600 : 5000;
+        const tierChanged =
+          targetTier !== currentTier &&
+          nowMs - lastTierChangeAtMsRef.current >= minDwellMs;
 
-          const videoSender = pc.getSenders().find((s) => s.track?.kind === 'video');
-          if (videoSender && typeof videoSender.getParameters === 'function') {
-            try {
-              const params = videoSender.getParameters();
-              if (!params.encodings || params.encodings.length === 0) {
-                params.encodings = [{}];
-              }
-              if (nextQuality === 'low') {
-                params.encodings[0].maxBitrate = 320_000;
-                params.encodings[0].scaleResolutionDownBy = 1.5;
-                params.encodings[0].maxFramerate = 20;
-              } else if (nextQuality === 'good') {
-                params.encodings[0].maxBitrate = 850_000;
-                params.encodings[0].scaleResolutionDownBy = 1.15;
-                params.encodings[0].maxFramerate = 28;
-              } else {
-                params.encodings[0].maxBitrate = 1_800_000;
-                params.encodings[0].scaleResolutionDownBy = 1.0;
-                params.encodings[0].maxFramerate = 30;
-              }
-              void videoSender.setParameters(params).catch(() => {});
-            } catch {
-              // Ignore
-            }
-          }
+        if (tierChanged) {
+          lastTierChangeAtMsRef.current = nowMs;
+          networkQualityRef.current = targetTier;
+          setNetworkQuality(targetTier);
+          applyAdaptiveSenderParameters({
+            pc,
+            tier: targetTier,
+            isScreenSharing: callMetaRef.current.isScreenSharing,
+          });
+          applyAdaptiveReceiverJitterBuffer(pc, targetTier);
+        }
+
+        // Throttle stats React state updates so the heavy video call modal stays silky smooth (zero 800ms thrash)
+        const rttDelta =
+          effectiveRtt === null || lastReportedRttRef.current === null
+            ? 999
+            : Math.abs(effectiveRtt - lastReportedRttRef.current);
+        const lossDelta = Math.abs(lossPct - lastReportedLossRef.current);
+        if (
+          tierChanged ||
+          (nowMs - lastStatsUiPushAtMsRef.current >= 2400 && (rttDelta >= 18 || lossDelta >= 1))
+        ) {
+          lastStatsUiPushAtMsRef.current = nowMs;
+          lastReportedRttRef.current = effectiveRtt;
+          lastReportedLossRef.current = lossPct;
+          setPacketLossPct(lossPct);
+          setNetworkRttMs(effectiveRtt);
         }
       } catch {
         webrtcInboundAudioActiveRef.current = false;
@@ -1753,13 +1846,13 @@ export function OnlineCallModal({
       }
     }, 800);
 
-    // Watchdog-protected adaptive WebP/JPEG video frame relay loop (never gets stuck or holds 1 frame for 10s)
+    // Watchdog-protected adaptive WebP/JPEG video frame relay loop (paused completely when native WebRTC is healthy)
     const videoRelayInterval = window.setInterval(() => {
       if (!active) return;
 
       const now = Date.now();
-      // 680ms in-flight watchdog: if a previous frame push is still waiting on a slow 4G packet, release lock
-      if (isVideoPushInFlightRef.current && now - videoPushStartedAtRef.current < 680) {
+      // 760ms in-flight watchdog: if a previous frame push is still waiting on a slow 4G packet, release lock
+      if (isVideoPushInFlightRef.current && now - videoPushStartedAtRef.current < 760) {
         return;
       }
 
@@ -1865,7 +1958,7 @@ export function OnlineCallModal({
           isVideoPushInFlightRef.current = false;
         }
       }
-    }, 220);
+    }, 260);
 
     return () => {
       active = false;
@@ -1892,7 +1985,7 @@ export function OnlineCallModal({
         relayAudioStreamRef.current = null;
       }
     };
-  }, [open, callState, conversationId, currentUserId, mode, role, streamRevision]);
+  }, [open, callState, conversationId, currentUserId, mode, role]);
 
   // Keep media elements bound and playing whenever stream/layout state changes
   React.useEffect(() => {
@@ -1906,9 +1999,6 @@ export function OnlineCallModal({
     if (remoteAudioRef.current && remoteAudioStreamRef.current) {
       bindAndPlayMedia(remoteAudioRef.current, remoteAudioStreamRef.current, !isSpeakerOn);
     }
-    if (remoteWebAudioGainRef.current) {
-      remoteWebAudioGainRef.current.gain.value = isSpeakerOn ? 1.15 : 0;
-    }
   }, [
     isVideoEnabled,
     isMinimized,
@@ -1919,19 +2009,6 @@ export function OnlineCallModal({
     streamRevision,
     bindAndPlayMedia,
   ]);
-
-  // Call duration timer once connected
-  React.useEffect(() => {
-    if (!open || callState !== 'connected') return;
-    const interval = window.setInterval(() => {
-      setElapsedSeconds((prev) => {
-        const next = prev + 1;
-        elapsedRef.current = next;
-        return next;
-      });
-    }, 1000);
-    return () => window.clearInterval(interval);
-  }, [open, callState]);
 
   // Subtle outgoing dual-tone ringing pulse while waiting for recipient to answer
   React.useEffect(() => {
@@ -2123,6 +2200,11 @@ export function OnlineCallModal({
         if (sender) {
           void sender.replaceTrack(camTrack);
         }
+        applyAdaptiveSenderParameters({
+          pc: peerConnectionRef.current,
+          tier: networkQualityRef.current,
+          isScreenSharing: false,
+        });
       }
       setIsScreenSharing(false);
       if (!camTrack) {
@@ -2169,6 +2251,13 @@ export function OnlineCallModal({
           // Ignore
         }
         await renegotiateLiveVideoTrackOnPeerConnection(screenTrack);
+        if (peerConnectionRef.current) {
+          applyAdaptiveSenderParameters({
+            pc: peerConnectionRef.current,
+            tier: networkQualityRef.current,
+            isScreenSharing: true,
+          });
+        }
       }
 
       bindAndPlayMedia(localVideoRef.current, displayStream, true);
@@ -2240,16 +2329,11 @@ export function OnlineCallModal({
     );
   };
 
-  const formatDuration = (sec: number) => {
-    const mins = Math.floor(sec / 60);
-    const secs = sec % 60;
-    return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
-  };
-
   if (!open) return null;
 
   const showLocalVideoFeed = (isVideoEnabled && hasLocalVideo) || isScreenSharing;
   const hasAnyRemoteVideo = hasRemoteVideo || hasRelayVideo;
+  const isVideoStageLayout = mode === 'video' || showLocalVideoFeed || hasAnyRemoteVideo;
 
   // Compact Picture-in-Picture Floating Bar when minimized
   if (isMinimized) {
@@ -2263,7 +2347,15 @@ export function OnlineCallModal({
         <div className="min-w-0">
           <p className="text-xs font-bold truncate max-w-[8.125rem]">{title}</p>
           <p className="font-mono text-[0.65625rem] text-[#D9F99D]">
-            {callState === 'connected' ? formatDuration(elapsedSeconds) : 'Ringing...'}
+            {callState === 'connected' ? (
+              <CallDurationTimer
+                active={callState === 'connected'}
+                connectedAtMs={connectedAtMs}
+                elapsedRef={elapsedRef}
+              />
+            ) : (
+              'Ringing...'
+            )}
           </p>
         </div>
         <div className="flex items-center gap-1.5 ml-2">
@@ -2406,26 +2498,52 @@ export function OnlineCallModal({
           )}
         </div>
 
-        {/* Top Bar: E2EE Verification Badge + Network Quality Indicator + Fullscreen & PiP Controls */}
+        {/* Top Bar: Protected Call Badge + Participant Name & Live Timer (Video Calls) + Network Quality & Controls */}
         <div className="relative z-10 flex flex-col gap-2">
-          <div className="flex items-center justify-between gap-1.5 sm:gap-2">
-            <div className="flex items-center gap-1.5 sm:gap-2 rounded-full border border-white/12 bg-black/45 px-2.5 sm:px-3.5 py-1.5 backdrop-blur-md shrink-0">
-              <Lock className="h-3.5 w-3.5 shrink-0 text-[#D9F99D]" />
-              <span className="text-[0.6875rem] font-semibold tracking-wide text-[#E5E0FF] whitespace-nowrap">
-                <span className="hidden sm:inline">High Security </span>Protected Call
-              </span>
-              <span className="hidden md:inline text-white/30">|</span>
-              <span
-                className="hidden md:inline-flex items-center gap-1 text-xs"
-                title="End-to-End Verification Key Emojis"
-              >
-                {safetyEmojis.map((em, i) => (
-                  <span key={i}>{em}</span>
-                ))}
-              </span>
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5 sm:gap-2">
+              <div className="flex items-center gap-1.5 sm:gap-2 rounded-full border border-white/12 bg-black/45 px-2.5 sm:px-3.5 py-1.5 backdrop-blur-md shrink-0">
+                <Lock className="h-3.5 w-3.5 shrink-0 text-[#D9F99D]" />
+                <span className="text-[0.6875rem] font-semibold tracking-wide text-[#E5E0FF] whitespace-nowrap">
+                  <span className="hidden sm:inline">High Security </span>Protected Call
+                </span>
+                <span className="hidden lg:inline text-white/30">|</span>
+                <span
+                  className="hidden lg:inline-flex items-center gap-1 text-xs"
+                  title="End-to-End Verification Key Emojis"
+                >
+                  {safetyEmojis.map((em, i) => (
+                    <span key={i}>{em}</span>
+                  ))}
+                </span>
+              </div>
+
+              {isVideoStageLayout && (
+                <div className="flex min-w-0 items-center gap-2 rounded-full border border-white/15 bg-black/50 px-3 py-1 backdrop-blur-md shadow-lg">
+                  <span className="max-w-[9.5rem] sm:max-w-[14rem] truncate text-xs sm:text-sm font-bold tracking-tight text-white">
+                    {title}
+                  </span>
+                  <span className="text-white/30">•</span>
+                  {callState === 'ringing' ? (
+                    <span className="inline-flex shrink-0 items-center gap-1 text-[0.6875rem] font-medium text-[#D5CEFF] whitespace-nowrap">
+                      <Radio className="h-3 w-3 text-[#A855F7] animate-pulse" />
+                      <span>Ringing...</span>
+                    </span>
+                  ) : (
+                    <span className="inline-flex shrink-0 items-center gap-1.5 font-mono text-[0.71875rem] font-bold text-[#D9F99D] whitespace-nowrap">
+                      <ShieldCheck className="h-3 w-3 shrink-0 text-[#D9F99D]" />
+                      <CallDurationTimer
+                        active={callState === 'connected'}
+                        connectedAtMs={connectedAtMs}
+                        elapsedRef={elapsedRef}
+                      />
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
 
-            <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
               {/* Real-Time Network Quality & Low Network Indicator Badge */}
               <div
                 className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[0.6875rem] font-semibold backdrop-blur-md whitespace-nowrap ${
@@ -2634,31 +2752,33 @@ export function OnlineCallModal({
             </div>
           )}
 
-          <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-white drop-shadow-sm">
-            {title}
-          </h2>
+          {!isVideoStageLayout && (
+            <>
+              <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-white drop-shadow-sm">
+                {title}
+              </h2>
 
-          <div className="mt-1.5 flex items-center gap-2">
-            {callState === 'ringing' ? (
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3.5 py-1 text-xs font-medium text-[#D5CEFF] backdrop-blur-md">
-                <Radio className="h-3.5 w-3.5 text-[#A855F7] animate-pulse" />
-                <span>Ringing recipient device...</span>
-              </span>
-            ) : (
-              <span className="inline-flex items-center gap-2 rounded-full bg-black/50 border border-white/15 px-3.5 py-1 font-mono text-xs font-bold text-[#D9F99D] backdrop-blur-md">
-                <ShieldCheck className="h-3.5 w-3.5 text-[#D9F99D]" />
-                <span>{formatDuration(elapsedSeconds)}</span>
-                <span className="text-white/30">•</span>
-                <span className="font-sans font-medium text-white/85">
-                  {isScreenSharing
-                    ? 'Screen Sharing'
-                    : isVideoEnabled
-                    ? 'HD Video'
-                    : 'HD Voice'}
-                </span>
-              </span>
-            )}
-          </div>
+              <div className="mt-1.5 flex items-center gap-2">
+                {callState === 'ringing' ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3.5 py-1 text-xs font-medium text-[#D5CEFF] backdrop-blur-md">
+                    <Radio className="h-3.5 w-3.5 text-[#A855F7] animate-pulse" />
+                    <span>Ringing recipient device...</span>
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-2 rounded-full bg-black/50 border border-white/15 px-3.5 py-1 font-mono text-xs font-bold text-[#D9F99D] backdrop-blur-md">
+                    <ShieldCheck className="h-3.5 w-3.5 text-[#D9F99D]" />
+                    <CallDurationTimer
+                      active={callState === 'connected'}
+                      connectedAtMs={connectedAtMs}
+                      elapsedRef={elapsedRef}
+                    />
+                    <span className="text-white/30">•</span>
+                    <span className="font-sans font-medium text-white/85">HD Voice</span>
+                  </span>
+                )}
+              </div>
+            </>
+          )}
         </div>
 
         {/* Bottom Section: AR Face Filters Carousel Tray + Call Control Dock */}

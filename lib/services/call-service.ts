@@ -316,46 +316,247 @@ export function createNoiseSuppressedVocalStream(rawStream: MediaStream): {
 }
 
 /**
- * Enhances WebRTC Offer/Answer SDP to enable 48kHz studio Opus vocal clarity,
- * In-Band Forward Error Correction (FEC), discontinuous transmission (DTX),
- * and high-clarity 96kbps speech bitrate.
+ * Dynamically detects the Opus payload type in an Offer/Answer SDP and configures
+ * WhatsApp-grade voice resilience:
+ * - In-Band Forward Error Correction (useinbandfec=1) to recover lost packets without retransmission delay
+ * - Discontinuous Transmission (usedtx=1) to cut silence bandwidth on weak networks
+ * - 20ms framing (minptime=20) to halve UDP/SRTP header overhead vs 10ms on 3G/4G
+ * - VBR (cbr=0) mono speech capped at 48kbps wideband so voice stays crystal-clear without starving video
  */
-export function enhanceSdpForSmoothMedia(sdp: string): string {
+export function enhanceSdpForSmoothMedia(
+  sdp: string,
+  options?: { audioMaxBitrateBps?: number }
+): string {
   if (!sdp) return sdp;
+  const maxAudioBitrate = Math.max(
+    16000,
+    Math.min(64000, options?.audioMaxBitrateBps ?? 48000)
+  );
   try {
-    return sdp
-      .split('\r\n')
-      .map((line) => {
-        if (line.startsWith('a=fmtp:111 ')) {
-          let nextLine = line;
-          if (!nextLine.includes('useinbandfec=')) {
-            nextLine += ';useinbandfec=1';
-          }
-          if (!nextLine.includes('usedtx=')) {
-            nextLine += ';usedtx=1';
-          }
-          if (!nextLine.includes('minptime=')) {
-            nextLine += ';minptime=10';
-          }
-          if (!nextLine.includes('maxaveragebitrate=')) {
-            nextLine += ';maxaveragebitrate=96000';
-          }
-          if (!nextLine.includes('maxplaybackrate=')) {
-            nextLine += ';maxplaybackrate=48000';
-          }
-          if (!nextLine.includes('sprop-maxcapturerate=')) {
-            nextLine += ';sprop-maxcapturerate=48000';
-          }
-          if (!nextLine.includes('stereo=')) {
-            nextLine += ';stereo=0';
-          }
-          return nextLine;
-        }
-        return line;
-      })
-      .join('\r\n');
+    const lines = sdp.split('\r\n');
+    const opusPts = new Set<string>();
+
+    for (const line of lines) {
+      const match = line.match(/^a=rtpmap:(\d+)\s+opus\/48000/i);
+      if (match && match[1]) {
+        opusPts.add(match[1]);
+      }
+    }
+
+    // Fallback to standard PT 111 if rtpmap wasn't present
+    if (opusPts.size === 0) {
+      opusPts.add('111');
+    }
+
+    const upsertFmtpParam = (fmtpLine: string, key: string, value: string): string => {
+      const regex = new RegExp(`([;\\s])${key}=[^;\\r\\n]*`, 'i');
+      if (regex.test(fmtpLine)) {
+        return fmtpLine.replace(regex, `$1${key}=${value}`);
+      }
+      return `${fmtpLine};${key}=${value}`;
+    };
+
+    const touchedFmtp = new Set<string>();
+    const updated = lines.map((line) => {
+      const match = line.match(/^a=fmtp:(\d+)\s+/);
+      if (match && opusPts.has(match[1])) {
+        touchedFmtp.add(match[1]);
+        let nextLine = line;
+        nextLine = upsertFmtpParam(nextLine, 'minptime', '20');
+        nextLine = upsertFmtpParam(nextLine, 'useinbandfec', '1');
+        nextLine = upsertFmtpParam(nextLine, 'usedtx', '1');
+        nextLine = upsertFmtpParam(nextLine, 'cbr', '0');
+        nextLine = upsertFmtpParam(nextLine, 'stereo', '0');
+        nextLine = upsertFmtpParam(nextLine, 'sprop-stereo', '0');
+        nextLine = upsertFmtpParam(nextLine, 'maxaveragebitrate', String(maxAudioBitrate));
+        nextLine = upsertFmtpParam(nextLine, 'maxplaybackrate', '48000');
+        nextLine = upsertFmtpParam(nextLine, 'sprop-maxcapturerate', '48000');
+        return nextLine;
+      }
+      return line;
+    });
+
+    // If an Opus rtpmap had no fmtp line at all, append one right after its rtpmap
+    const finalLines: string[] = [];
+    for (const line of updated) {
+      finalLines.push(line);
+      const rtpmapMatch = line.match(/^a=rtpmap:(\d+)\s+opus\/48000/i);
+      if (rtpmapMatch && !touchedFmtp.has(rtpmapMatch[1])) {
+        finalLines.push(
+          `a=fmtp:${rtpmapMatch[1]} minptime=20;useinbandfec=1;usedtx=1;cbr=0;stereo=0;sprop-stereo=0;maxaveragebitrate=${maxAudioBitrate};maxplaybackrate=48000;sprop-maxcapturerate=48000`
+        );
+      }
+    }
+
+    return finalLines.join('\r\n');
   } catch {
     return sdp;
+  }
+}
+
+/**
+ * Prefers hardware-friendly video codecs (H.264 / VP8) before heavier software codecs (VP9 / AV1)
+ * while keeping every browser-supported codec as fallback so negotiation never fails.
+ * Eliminates mobile CPU overheating and frame freezes caused by software VP9/AV1 encoding.
+ */
+export function applySmoothVideoCodecPreferences(pc: RTCPeerConnection): void {
+  try {
+    if (
+      typeof RTCRtpReceiver === 'undefined' ||
+      typeof RTCRtpReceiver.getCapabilities !== 'function'
+    ) {
+      return;
+    }
+    const caps = RTCRtpReceiver.getCapabilities('video');
+    if (!caps || !Array.isArray(caps.codecs) || caps.codecs.length === 0) return;
+
+    const scoreCodec = (mimeType: string, sdpFmtpLine?: string): number => {
+      const m = mimeType.toLowerCase();
+      if (m === 'video/h264') {
+        // Prefer constrained baseline / main profile for universal hardware decode
+        const fmtp = (sdpFmtpLine || '').toLowerCase();
+        if (fmtp.includes('profile-level-id=42e01f') || fmtp.includes('profile-level-id=42001f')) {
+          return 1;
+        }
+        return 2;
+      }
+      if (m === 'video/vp8') return 3;
+      if (m === 'video/vp9') return 4;
+      if (m === 'video/av1') return 5;
+      // Keep RTX / RED / ULPFEC retransmission & FEC codecs right behind media codecs
+      if (m === 'video/rtx' || m === 'video/red' || m === 'video/ulpfec') return 6;
+      return 7;
+    };
+
+    const sorted = [...caps.codecs].sort(
+      (a, b) => scoreCodec(a.mimeType, a.sdpFmtpLine) - scoreCodec(b.mimeType, b.sdpFmtpLine)
+    );
+
+    pc.getTransceivers().forEach((transceiver) => {
+      const kind =
+        transceiver.receiver?.track?.kind || transceiver.sender?.track?.kind || '';
+      if (kind === 'video' && typeof transceiver.setCodecPreferences === 'function') {
+        try {
+          transceiver.setCodecPreferences(sorted);
+        } catch {
+          // Ignore if browser locks codec order mid-negotiation
+        }
+      }
+    });
+  } catch {
+    // Non-fatal codec preference hint
+  }
+}
+
+export type CallNetworkQualityTier = 'excellent' | 'good' | 'low';
+
+/**
+ * Computes WhatsApp-style adaptive WebRTC sender encoding profiles.
+ * Uses 'maintain-framerate' for camera video so motion never freezes/stutters on weak links,
+ * and 'maintain-resolution' for screen sharing so shared text stays razor sharp.
+ * Gives audio 'high' priority so voice ALWAYS preempts video under congestion.
+ */
+export function applyAdaptiveSenderParameters(params: {
+  pc: RTCPeerConnection;
+  tier: CallNetworkQualityTier;
+  isScreenSharing: boolean;
+}): void {
+  const { pc, tier, isScreenSharing } = params;
+  const senders = pc.getSenders();
+
+  for (const sender of senders) {
+    const kind = sender.track?.kind;
+    if (!kind || typeof sender.getParameters !== 'function') continue;
+
+    try {
+      const p = sender.getParameters() as RTCRtpSendParameters & {
+        degradationPreference?: RTCDegradationPreference;
+      };
+      if (!p.encodings || p.encodings.length === 0) {
+        p.encodings = [{}];
+      }
+      const enc = p.encodings[0] as RTCRtpEncodingParameters & {
+        priority?: RTCPriorityType;
+        networkPriority?: RTCPriorityType;
+      };
+
+      if (kind === 'audio') {
+        enc.maxBitrate =
+          tier === 'low' ? 20_000 : tier === 'good' ? 32_000 : 48_000;
+        enc.priority = 'high';
+        enc.networkPriority = 'high';
+      } else if (kind === 'video') {
+        enc.priority = 'medium';
+        enc.networkPriority = 'medium';
+        if (isScreenSharing) {
+          p.degradationPreference = 'maintain-resolution';
+          if (tier === 'low') {
+            enc.maxBitrate = 450_000;
+            enc.scaleResolutionDownBy = 1.35;
+            enc.maxFramerate = 12;
+          } else if (tier === 'good') {
+            enc.maxBitrate = 1_100_000;
+            enc.scaleResolutionDownBy = 1.0;
+            enc.maxFramerate = 20;
+          } else {
+            enc.maxBitrate = 2_200_000;
+            enc.scaleResolutionDownBy = 1.0;
+            enc.maxFramerate = 30;
+          }
+        } else {
+          p.degradationPreference = 'maintain-framerate';
+          if (tier === 'low') {
+            enc.maxBitrate = 300_000;
+            enc.scaleResolutionDownBy = 1.75;
+            enc.maxFramerate = 20;
+          } else if (tier === 'good') {
+            enc.maxBitrate = 800_000;
+            enc.scaleResolutionDownBy = 1.25;
+            enc.maxFramerate = 24;
+          } else {
+            enc.maxBitrate = 1_650_000;
+            enc.scaleResolutionDownBy = 1.0;
+            enc.maxFramerate = 30;
+          }
+        }
+      }
+
+      void sender.setParameters(p).catch(() => {});
+    } catch {
+      // Ignore if browser rejects parameter mutation during negotiation
+    }
+  }
+}
+
+/**
+ * Dynamically tunes receiver playoutDelayHint & jitterBufferTarget (where supported)
+ * so audio/video absorb network packet jitter cleanly without drops, pops, or frame freezes.
+ */
+export function applyAdaptiveReceiverJitterBuffer(
+  pc: RTCPeerConnection,
+  tier: CallNetworkQualityTier
+): void {
+  const audioDelaySec = tier === 'low' ? 0.19 : tier === 'good' ? 0.11 : 0.06;
+  const videoDelaySec = tier === 'low' ? 0.24 : tier === 'good' ? 0.14 : 0.08;
+
+  for (const receiver of pc.getReceivers()) {
+    const kind = receiver.track?.kind;
+    if (!kind) continue;
+    const targetSec = kind === 'audio' ? audioDelaySec : videoDelaySec;
+    try {
+      const ext = receiver as RTCRtpReceiver & {
+        playoutDelayHint?: number;
+        jitterBufferTarget?: number;
+      };
+      if ('playoutDelayHint' in ext) {
+        ext.playoutDelayHint = targetSec;
+      }
+      if ('jitterBufferTarget' in ext) {
+        ext.jitterBufferTarget = Math.round(targetSec * 1000);
+      }
+    } catch {
+      // Ignore unsupported receiver properties
+    }
   }
 }
 

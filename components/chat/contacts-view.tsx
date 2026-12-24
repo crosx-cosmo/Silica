@@ -466,7 +466,7 @@ export function ContactsView({
                           setInspectedProfile(hydratedContact);
                         }}
                         title={`View ${contact.display_name}'s profile & photo`}
-                        className="shrink-0 rounded-full transition-transform hover:scale-105 active:scale-95 cursor-pointer focus:outline-none"
+                        className="inline-flex items-center justify-center leading-none shrink-0 rounded-full transition-transform hover:scale-105 active:scale-95 cursor-pointer focus:outline-none"
                       >
                         <Avatar
                           src={contact.avatar_url}

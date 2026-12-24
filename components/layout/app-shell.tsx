@@ -243,6 +243,7 @@ export function AppShell() {
     isProfileIncomplete,
     needsEmailVerification,
     setReadReceiptsEnabled,
+    dismissProfileOnboarding,
     signOut,
     isAdmin,
   } = useAuth();
@@ -2107,7 +2108,11 @@ export function AppShell() {
   return (
     <div className="flex h-dvh w-full max-w-[100vw] flex-col overflow-hidden bg-[#ECEEFF] text-[#1D1B2B] antialiased dark:bg-[#0C0C14] dark:text-[#F4F3FA] md:p-3 lg:p-4">
       {/* Modals */}
-      <ProfileSetupDialog isOpen={isProfileIncomplete} />
+      <ProfileSetupDialog
+        isOpen={isProfileIncomplete}
+        onCompleted={dismissProfileOnboarding}
+        onSkip={dismissProfileOnboarding}
+      />
 
       <ProfileSettingsDialog
         open={isProfileSettingsOpen}
