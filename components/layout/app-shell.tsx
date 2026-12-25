@@ -2172,6 +2172,7 @@ export function AppShell() {
         onOpenChange={setIsCreateGroupOpen}
         currentUserId={user.id}
         currentUserName={profile?.display_name || 'Silica User'}
+        friendIds={Array.from(friendshipsState.friendIds)}
         onGroupCreated={handleGroupCreated}
       />
 

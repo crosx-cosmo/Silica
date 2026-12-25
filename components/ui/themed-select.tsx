@@ -154,28 +154,30 @@ export const ThemedSelect = React.memo(function ThemedSelect({
   // Theme palette classes
   const triggerThemeClasses =
     themeVariant === 'admin-light'
-      ? 'border-[#E2D4C6] bg-white text-[#1E140E] hover:border-[#FF7A2F] focus:ring-2 focus:ring-[#FF7A2F]/30'
+      ? 'border-[#E2E5F0] bg-white text-[#141522] hover:border-[#6E63EE] focus:ring-2 focus:ring-[#6E63EE]/25'
       : themeVariant === 'admin-dark'
-      ? 'border-[#3A2416] bg-[#1D120B] text-[#F9EFE8] hover:border-[#FF7A2F] focus:ring-2 focus:ring-[#FF7A2F]/35'
+      ? 'border-[#2B2E47] bg-[#1A1C2E] text-[#F3F4FA] hover:border-[#8C82F9] focus:ring-2 focus:ring-[#8C82F9]/30'
       : 'border-[#E2DCF7] bg-white text-[#1D1B2B] hover:border-[#7A68F0] focus:ring-2 focus:ring-[#7A68F0]/30 dark:border-[#2E294A] dark:bg-[#1B192B] dark:text-[#F4F3FA] dark:hover:border-[#A855F7] reading:border-[#DECBB0] reading:bg-[#FBF6EC] reading:text-[#3A2814]';
 
   const popoverThemeClasses =
     themeVariant === 'admin-light'
-      ? 'border-[#E2D4C6] bg-[#FFFDFB] text-[#1E140E] shadow-[0_20px_50px_rgba(40,22,12,0.18)]'
+      ? 'border-[#E4E7F2] bg-white text-[#141522] shadow-[0_18px_45px_rgba(20,21,46,0.14)]'
       : themeVariant === 'admin-dark'
-      ? 'border-[#4A2E1B] bg-[#180F09] text-[#F9EFE8] shadow-[0_22px_55px_rgba(0,0,0,0.75)]'
+      ? 'border-[#2B2E47] bg-[#151626] text-[#F3F4FA] shadow-[0_22px_55px_rgba(0,0,0,0.65)]'
       : 'border-[#E4DFF6] bg-white text-[#1D1B2B] shadow-[0_20px_50px_rgba(35,28,74,0.18)] dark:border-[#2E294A] dark:bg-[#171625] dark:text-[#F4F3FA] dark:shadow-[0_22px_55px_rgba(0,0,0,0.7)] reading:border-[#DECBB0] reading:bg-[#FBF6EC] reading:text-[#3A2814]';
 
   const searchInputThemeClasses =
     themeVariant === 'admin-light'
-      ? 'border-[#E8DCD0] bg-[#FAF4EE] text-[#1E140E] placeholder:text-[#8F7664]'
+      ? 'border-[#E5E8F2] bg-[#F5F6FA] text-[#141522] placeholder:text-[#7E84A0]'
       : themeVariant === 'admin-dark'
-      ? 'border-[#382315] bg-[#22150D] text-[#F9EFE8] placeholder:text-[#9E826E]'
+      ? 'border-[#2B2E47] bg-[#1E2033] text-[#F3F4FA] placeholder:text-[#868BA6]'
       : 'border-[#ECE8FA] bg-[#F8F6FF] text-[#1D1B2B] placeholder:text-[#8E89A6] dark:border-[#2B2742] dark:bg-[#211F33] dark:text-white dark:placeholder:text-[#8E89A6] reading:border-[#E2D0B5] reading:bg-[#F4E9D5] reading:text-[#3A2814]';
 
   const chevronColorClass =
-    themeVariant === 'admin-light' || themeVariant === 'admin-dark'
-      ? 'text-[#FF7A2F]'
+    themeVariant === 'admin-light'
+      ? 'text-[#6E63EE]'
+      : themeVariant === 'admin-dark'
+      ? 'text-[#9A92FF]'
       : 'text-[#6D5CE7] dark:text-[#D9F99D] reading:text-[#8C5E24]';
 
   const heightClass = size === 'sm' ? 'h-[2.125rem] px-[0.6875rem]' : 'h-[2.375rem] px-[0.8125rem]';
@@ -205,8 +207,10 @@ export const ThemedSelect = React.memo(function ThemedSelect({
           {selectedOption?.badge && (
             <span
               className={`shrink-0 rounded-md px-[0.375rem] py-[0.0625rem] font-mono text-[0.59375rem] font-bold ${
-                themeVariant === 'admin-light' || themeVariant === 'admin-dark'
-                  ? 'bg-[#FF7A2F]/15 text-[#FF7A2F]'
+                themeVariant === 'admin-light'
+                  ? 'bg-[#6E63EE]/12 text-[#5E52E0]'
+                  : themeVariant === 'admin-dark'
+                  ? 'bg-[#8C82F9]/18 text-[#B4ACFF]'
                   : 'bg-[#6D5CE7]/15 text-[#6D5CE7] dark:bg-[#D9F99D]/15 dark:text-[#D9F99D]'
               }`}
             >
@@ -279,13 +283,15 @@ export const ThemedSelect = React.memo(function ThemedSelect({
                     filteredOptions.map((opt) => {
                       const isSelected = opt.value === value;
                       const optionItemClass = isSelected
-                        ? themeVariant === 'admin-light' || themeVariant === 'admin-dark'
-                          ? 'bg-gradient-to-r from-[#FF7A2F] to-[#E85D04] text-white font-bold shadow-2xs'
+                        ? themeVariant === 'admin-light'
+                          ? 'bg-[#6E63EE] text-white font-semibold'
+                          : themeVariant === 'admin-dark'
+                          ? 'bg-[#7C72F6] text-white font-semibold'
                           : 'bg-[#6D5CE7] text-white font-bold dark:bg-[#D9F99D] dark:text-[#1A2E05] reading:bg-[#8C5E24] reading:text-white'
                         : themeVariant === 'admin-light'
-                        ? 'text-[#2B1D14] hover:bg-[#FAF1E8]'
+                        ? 'text-[#242638] hover:bg-[#F3F4FA]'
                         : themeVariant === 'admin-dark'
-                        ? 'text-[#EFE0D4] hover:bg-[#281910]'
+                        ? 'text-[#E3E5F2] hover:bg-[#212338]'
                         : 'text-[#252238] hover:bg-[#F3F0FF] dark:text-[#E5E2F5] dark:hover:bg-[#242138] reading:text-[#3A2814] reading:hover:bg-[#F2E5CE]';
 
                       return (
@@ -314,9 +320,10 @@ export const ThemedSelect = React.memo(function ThemedSelect({
                                     className={`shrink-0 rounded px-[0.3125rem] py-[0.0625rem] font-mono text-[0.5625rem] font-bold ${
                                       isSelected
                                         ? 'bg-white/20 text-current'
-                                        : themeVariant === 'admin-light' ||
-                                          themeVariant === 'admin-dark'
-                                        ? 'bg-[#FF7A2F]/15 text-[#FF7A2F]'
+                                        : themeVariant === 'admin-light'
+                                        ? 'bg-[#6E63EE]/12 text-[#5E52E0]'
+                                        : themeVariant === 'admin-dark'
+                                        ? 'bg-[#8C82F9]/18 text-[#B4ACFF]'
                                         : 'bg-[#6D5CE7]/15 text-[#6D5CE7] dark:bg-[#D9F99D]/15 dark:text-[#D9F99D]'
                                     }`}
                                   >

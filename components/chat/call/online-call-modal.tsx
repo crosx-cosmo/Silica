@@ -263,6 +263,9 @@ export function OnlineCallModal({
   const lastOutboundAudioBytesRef = React.useRef<number>(0);
   const lastDecodedVideoFramesRef = React.useRef<number>(0);
   const lastSentVideoFramesRef = React.useRef<number>(0);
+  const lastFreezeCountRef = React.useRef<number>(0);
+  const lastRelayedVideoTimeRef = React.useRef<number>(-1);
+  const lastRelayPushAtMsRef = React.useRef<number>(0);
   const bidirectionalAudioStreakRef = React.useRef<number>(0);
   const bidirectionalVideoStreakRef = React.useRef<number>(0);
   const lastVideoAdvanceAtMsRef = React.useRef<number>(0);
@@ -671,12 +674,45 @@ export function OnlineCallModal({
       window.clearTimeout(iceRestartTimerRef.current);
       iceRestartTimerRef.current = null;
     }
+    const relayCanvas = remoteRelayCanvasRef.current;
+    if (relayCanvas) {
+      const ctx = relayCanvas.getContext('2d');
+      if (ctx) {
+        ctx.clearRect(0, 0, relayCanvas.width, relayCanvas.height);
+      }
+      relayCanvas.width = 0;
+      relayCanvas.height = 0;
+    }
+    if (remoteVideoRef.current) {
+      try {
+        remoteVideoRef.current.pause();
+        remoteVideoRef.current.srcObject = null;
+        remoteVideoRef.current.load();
+      } catch {
+        // Ignore video reset error
+      }
+    }
+    if (localVideoRef.current) {
+      try {
+        localVideoRef.current.pause();
+        localVideoRef.current.srcObject = null;
+        localVideoRef.current.load();
+      } catch {
+        // Ignore video reset error
+      }
+    }
+    hasRelayVideoRef.current = false;
+    lastPlayedRemoteAudioSeqRef.current = 0;
+    lastRenderedRemoteVideoSeqRef.current = 0;
     remoteAudioStreamRef.current = null;
     remoteVideoStreamRef.current = null;
     remoteDescSetRef.current = false;
     settingRemoteDescRef.current = false;
     webrtcInboundVideoActiveRef.current = false;
     lastDecodedVideoFramesRef.current = 0;
+    lastFreezeCountRef.current = 0;
+    lastRelayedVideoTimeRef.current = -1;
+    lastRelayPushAtMsRef.current = 0;
     lastVideoAdvanceAtMsRef.current = 0;
     lastIceRestartAtMsRef.current = 0;
     lastAppliedOfferSdpRef.current = '';
@@ -758,6 +794,16 @@ export function OnlineCallModal({
     lastVideoAdvanceAtMsRef.current = 0;
     lastAppliedOfferSdpRef.current = '';
     lastAppliedAnswerSdpRef.current = '';
+    const sessionStartedAtMs = Date.now();
+    const initialCanvas = remoteRelayCanvasRef.current;
+    if (initialCanvas) {
+      const ctx = initialCanvas.getContext('2d');
+      if (ctx) {
+        ctx.clearRect(0, 0, initialCanvas.width, initialCanvas.height);
+      }
+      initialCanvas.width = 0;
+      initialCanvas.height = 0;
+    }
 
     // Pre-warm playback AudioContext on call modal mount
     ensurePlaybackAudioContext();
@@ -813,10 +859,11 @@ export function OnlineCallModal({
         });
       }
 
-      // Subscribe immediately to isolated remote media relay shards + /api/call-relay memory stream
+      // Subscribe immediately to isolated remote media relay shards (fresh frames only for this session)
       unsubscribeRemoteRelay = subscribeToRemoteRelayMedia({
         callId,
         role,
+        sessionStartedAtMs,
         onVideoFrame: (frameDataUrl, seq) => {
           if (cancelled || seq <= lastRenderedRemoteVideoSeqRef.current) return;
           lastRenderedRemoteVideoSeqRef.current = seq;
@@ -843,13 +890,15 @@ export function OnlineCallModal({
             channelCount: { ideal: 1 },
             sampleRate: { ideal: 48000 },
             sampleSize: { ideal: 16 },
+            // Request low-latency hardware audio capture buffers where supported
+            ...({ latency: { ideal: 0.01 } } as MediaTrackConstraints),
           },
           video:
             mode === 'video'
               ? {
                   width: { ideal: 1280, max: 1920 },
                   height: { ideal: 720, max: 1080 },
-                  frameRate: { ideal: 30, max: 60 },
+                  frameRate: { ideal: 60, min: 20, max: 60 },
                   facingMode: 'user',
                 }
               : false,
@@ -1098,6 +1147,52 @@ export function OnlineCallModal({
           }, 4500);
         }
       };
+
+      // WebKit / Safari parity: catch connectionState failures even when iceConnectionState lingers
+      pc.onconnectionstatechange = () => {
+        if (cancelled) return;
+        if (pc.connectionState === 'connected') {
+          setConnectionFailed(false);
+          applyAdaptiveSenderParameters({
+            pc,
+            tier: networkQualityRef.current,
+            isScreenSharing: callMetaRef.current.isScreenSharing,
+          });
+          applyAdaptiveReceiverJitterBuffer(pc, networkQualityRef.current);
+        } else if (pc.connectionState === 'failed') {
+          webrtcInboundVideoActiveRef.current = false;
+          setHasRemoteVideo(false);
+          setConnectionFailed(true);
+          if (role === 'caller' && Date.now() - lastIceRestartAtMsRef.current > 3000) {
+            lastIceRestartAtMsRef.current = Date.now();
+            void triggerProperCallerIceRestart();
+          }
+        }
+      };
+
+      // Proactive Wi-Fi <-> 4G/5G handoff listener: recover immediately instead of waiting for ICE timeout
+      const handleNetworkHandoff = () => {
+        if (cancelled || pc.signalingState === 'closed') return;
+        if (
+          role === 'caller' &&
+          pc.signalingState === 'stable' &&
+          Date.now() - lastIceRestartAtMsRef.current > 2500
+        ) {
+          lastIceRestartAtMsRef.current = Date.now();
+          void triggerProperCallerIceRestart();
+        }
+      };
+      const navConn =
+        typeof navigator !== 'undefined' && 'connection' in navigator
+          ? (navigator.connection as EventTarget | undefined)
+          : undefined;
+      window.addEventListener('online', handleNetworkHandoff);
+      navConn?.addEventListener('change', handleNetworkHandoff);
+      const cleanupNetworkListeners = () => {
+        window.removeEventListener('online', handleNetworkHandoff);
+        navConn?.removeEventListener('change', handleNetworkHandoff);
+      };
+      (pc as unknown as { __cleanupNet?: () => void }).__cleanupNet = cleanupNetworkListeners;
 
       pc.onicecandidate = (event) => {
         if (!event.candidate || cancelled) return;
@@ -1374,6 +1469,10 @@ export function OnlineCallModal({
 
     return () => {
       cancelled = true;
+      const pcExt = peerConnectionRef.current as
+        | (RTCPeerConnection & { __cleanupNet?: () => void })
+        | null;
+      pcExt?.__cleanupNet?.();
       if (unsubscribeSignaling) {
         unsubscribeSignaling();
       }
@@ -1613,6 +1712,8 @@ export function OnlineCallModal({
         let measuredRttMs: number | null = navRtt;
         let totalPacketsReceived = 0;
         let totalPacketsLost = 0;
+        let maxJitterMs = 0;
+        let currentFreezeCount = 0;
         let qualityLimitationReason: string = 'none';
 
         stats.forEach((report) => {
@@ -1632,10 +1733,15 @@ export function OnlineCallModal({
           }
           if (
             report.type === 'inbound-rtp' &&
-            (report.kind === 'video' || report.mediaType === 'video') &&
-            typeof report.framesDecoded === 'number'
+            (report.kind === 'video' || report.mediaType === 'video')
           ) {
-            currentVideoFramesDecoded += report.framesDecoded;
+            if (typeof report.framesDecoded === 'number') {
+              currentVideoFramesDecoded += report.framesDecoded;
+            }
+            const fc = (report as { freezeCount?: number }).freezeCount;
+            if (typeof fc === 'number') {
+              currentFreezeCount += fc;
+            }
           }
           if (
             report.type === 'outbound-rtp' &&
@@ -1657,6 +1763,9 @@ export function OnlineCallModal({
             }
             if (typeof report.packetsLost === 'number' && report.packetsLost > 0) {
               totalPacketsLost += report.packetsLost;
+            }
+            if (typeof report.jitter === 'number' && report.jitter > 0) {
+              maxJitterMs = Math.max(maxJitterMs, Math.round(report.jitter * 1000));
             }
           }
           if (
@@ -1705,8 +1814,10 @@ export function OnlineCallModal({
         // Check if native WebRTC video frames are actively decoding AND sending
         const videoFramesDelta = currentVideoFramesDecoded - lastDecodedVideoFramesRef.current;
         const videoSentDelta = currentVideoFramesSent - lastSentVideoFramesRef.current;
+        const freezeDelta = Math.max(0, currentFreezeCount - lastFreezeCountRef.current);
         lastDecodedVideoFramesRef.current = currentVideoFramesDecoded;
         lastSentVideoFramesRef.current = currentVideoFramesSent;
+        lastFreezeCountRef.current = currentFreezeCount;
 
         if (videoFramesDelta > 0) {
           lastVideoAdvanceAtMsRef.current = nowMs;
@@ -1753,21 +1864,27 @@ export function OnlineCallModal({
         }
         const effectiveRtt = smoothedRttMsRef.current ?? measuredRttMs;
 
-        // Dual-threshold hysteresis + CPU thermal protection (exact WhatsApp adaptive ladder)
+        // Dual-threshold hysteresis + CPU thermal protection + jitter/freeze early reaction
         const currentTier = networkQualityRef.current;
         const isCpuOrBwConstrained =
           qualityLimitationReason === 'cpu' || qualityLimitationReason === 'bandwidth';
+        const isHighJitter = maxJitterMs >= 75;
+        const isModerateJitter = maxJitterMs >= 40;
         let targetTier: CallNetworkQualityTier = currentTier;
 
         if (currentTier === 'excellent') {
           if (
             isSlowRadio ||
             lossPct >= 5 ||
+            isHighJitter ||
+            freezeDelta >= 2 ||
             (effectiveRtt !== null && effectiveRtt > 260)
           ) {
             targetTier = 'low';
           } else if (
             lossPct >= 2 ||
+            isModerateJitter ||
+            freezeDelta >= 1 ||
             isCpuOrBwConstrained ||
             (effectiveRtt !== null && effectiveRtt > 145)
           ) {
@@ -1777,6 +1894,8 @@ export function OnlineCallModal({
           if (
             isSlowRadio ||
             lossPct >= 5 ||
+            isHighJitter ||
+            freezeDelta >= 2 ||
             (effectiveRtt !== null && effectiveRtt > 270) ||
             qualityLimitationReason === 'cpu'
           ) {
@@ -1784,6 +1903,8 @@ export function OnlineCallModal({
           } else if (
             !isSlowRadio &&
             lossPct < 1 &&
+            !isModerateJitter &&
+            freezeDelta === 0 &&
             !isCpuOrBwConstrained &&
             (effectiveRtt === null || effectiveRtt < 105)
           ) {
@@ -1793,6 +1914,8 @@ export function OnlineCallModal({
           if (
             !isSlowRadio &&
             lossPct < 2 &&
+            !isHighJitter &&
+            freezeDelta === 0 &&
             qualityLimitationReason !== 'cpu' &&
             (effectiveRtt === null || effectiveRtt < 190)
           ) {
@@ -1846,11 +1969,38 @@ export function OnlineCallModal({
       }
     }, 800);
 
-    // Watchdog-protected adaptive WebP/JPEG video frame relay loop (paused completely when native WebRTC is healthy)
+    // Watchdog-protected non-blocking WebP/JPEG video frame relay loop (paused when native WebRTC is healthy)
+    const pushEncodedFrameDataUrl = (frameDataUrl: string, startedAtMs: number) => {
+      if (!active || !frameDataUrl || !frameDataUrl.startsWith('data:image/')) {
+        isVideoPushInFlightRef.current = false;
+        return;
+      }
+      localVideoSeqRef.current += 1;
+      void pushCallVideoRelayFrame({
+        callId,
+        role,
+        videoFrame: frameDataUrl,
+        videoSeq: localVideoSeqRef.current,
+        senderId: currentUserId,
+        participants: getActiveParticipants(),
+        mode,
+      }).finally(() => {
+        isVideoPushInFlightRef.current = false;
+      });
+      lastRelayPushAtMsRef.current = startedAtMs;
+    };
+
     const videoRelayInterval = window.setInterval(() => {
       if (!active) return;
 
       const now = Date.now();
+      const isLowNet = networkQualityRef.current === 'low';
+      // Adaptive cadence keeps fallback smooth on good networks and congestion-free on weak radios
+      const minCadenceMs = isLowNet ? 380 : 180;
+      if (now - lastRelayPushAtMsRef.current < minCadenceMs) {
+        return;
+      }
+
       // 760ms in-flight watchdog: if a previous frame push is still waiting on a slow 4G packet, release lock
       if (isVideoPushInFlightRef.current && now - videoPushStartedAtRef.current < 760) {
         return;
@@ -1858,7 +2008,7 @@ export function OnlineCallModal({
 
       const pc = peerConnectionRef.current;
       const iceState = pc?.iceConnectionState || 'new';
-      // Only pause outgoing relay frames when BOTH inbound & outbound WebRTC video RTP have been verified healthy for 3 consecutive checks!
+      // Only pause outgoing relay frames when BOTH inbound & outbound WebRTC video RTP have been verified healthy
       const isDirectWebRtcVideoHealthy =
         (iceState === 'connected' || iceState === 'completed') &&
         webrtcBidirectionalVideoHealthyRef.current;
@@ -1877,8 +2027,16 @@ export function OnlineCallModal({
         vidEl.videoWidth > 0 &&
         vidEl.videoHeight > 0
       ) {
+        // Skip encoding unchanged duplicate video frames to save CPU and bandwidth
+        if (
+          vidEl.currentTime > 0 &&
+          vidEl.currentTime === lastRelayedVideoTimeRef.current
+        ) {
+          return;
+        }
+        lastRelayedVideoTimeRef.current = vidEl.currentTime;
+
         try {
-          const isLowNet = networkQualityRef.current === 'low';
           const isLandscape = vidEl.videoWidth >= vidEl.videoHeight || meta.isScreenSharing;
           const targetW = meta.isScreenSharing
             ? isLowNet
@@ -1907,7 +2065,7 @@ export function OnlineCallModal({
               ? 0.56
               : 0.72
             : isLowNet
-            ? 0.52
+            ? 0.5
             : 0.68;
 
           if (canvas.width !== targetW || canvas.height !== targetH) {
@@ -1916,7 +2074,7 @@ export function OnlineCallModal({
           }
 
           ctx.imageSmoothingEnabled = true;
-          ctx.imageSmoothingQuality = 'high';
+          ctx.imageSmoothingQuality = isLowNet ? 'low' : 'medium';
           ctx.drawImage(vidEl, 0, 0, canvas.width, canvas.height);
           const currentFilter = activeFaceFilterRef.current;
           if (currentFilter !== 'none' && !meta.isScreenSharing && faceTrackerRef.current) {
@@ -1932,33 +2090,45 @@ export function OnlineCallModal({
             );
           }
 
-          // Hardware WebP encoding is ~45% smaller than JPEG on Chrome/Android, falling back to JPEG if unsupported
-          let frameDataUrl = canvas.toDataURL('image/webp', compressQuality);
-          if (!frameDataUrl.startsWith('data:image/webp')) {
-            frameDataUrl = canvas.toDataURL('image/jpeg', compressQuality);
-          }
+          isVideoPushInFlightRef.current = true;
+          videoPushStartedAtRef.current = now;
 
-          if (frameDataUrl && frameDataUrl.startsWith('data:image/')) {
-            isVideoPushInFlightRef.current = true;
-            videoPushStartedAtRef.current = now;
-            localVideoSeqRef.current += 1;
-            void pushCallVideoRelayFrame({
-              callId,
-              role,
-              videoFrame: frameDataUrl,
-              videoSeq: localVideoSeqRef.current,
-              senderId: currentUserId,
-              participants: getActiveParticipants(),
-              mode,
-            }).finally(() => {
-              isVideoPushInFlightRef.current = false;
-            });
+          // Offload WebP/JPEG compression off the main UI thread via async toBlob()
+          if (typeof canvas.toBlob === 'function') {
+            canvas.toBlob(
+              (blob) => {
+                if (!blob || !active) {
+                  isVideoPushInFlightRef.current = false;
+                  return;
+                }
+                const reader = new FileReader();
+                reader.onloadend = () => {
+                  if (typeof reader.result === 'string') {
+                    pushEncodedFrameDataUrl(reader.result, now);
+                  } else {
+                    isVideoPushInFlightRef.current = false;
+                  }
+                };
+                reader.onerror = () => {
+                  isVideoPushInFlightRef.current = false;
+                };
+                reader.readAsDataURL(blob);
+              },
+              'image/webp',
+              compressQuality
+            );
+          } else {
+            let frameDataUrl = canvas.toDataURL('image/webp', compressQuality);
+            if (!frameDataUrl.startsWith('data:image/webp')) {
+              frameDataUrl = canvas.toDataURL('image/jpeg', compressQuality);
+            }
+            pushEncodedFrameDataUrl(frameDataUrl, now);
           }
         } catch {
           isVideoPushInFlightRef.current = false;
         }
       }
-    }, 260);
+    }, 180);
 
     return () => {
       active = false;
@@ -2427,6 +2597,7 @@ export function OnlineCallModal({
             autoPlay
             playsInline
             muted
+            disableRemotePlayback
             onLoadedMetadata={(e) => {
               e.currentTarget.play().catch(() => {});
             }}
@@ -2470,6 +2641,7 @@ export function OnlineCallModal({
             autoPlay
             playsInline
             muted
+            disableRemotePlayback
             onLoadedMetadata={(e) => {
               e.currentTarget.play().catch(() => {});
             }}

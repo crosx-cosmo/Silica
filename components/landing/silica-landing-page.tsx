@@ -1,7 +1,7 @@
 'use client';
 
 import * as React from 'react';
-import { motion, AnimatePresence } from 'motion/react';
+import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
 import {
   ArrowRight,
   ArrowUpRight,
@@ -109,6 +109,7 @@ export function SilicaLandingPage({
   const [activeGalleryCategory, setActiveGalleryCategory] =
     React.useState<GalleryCategoryId>('all');
   const [isPlayingDemoVoice, setIsPlayingDemoVoice] = React.useState(false);
+  const prefersReducedMotion = useReducedMotion();
 
   const handleActionClick = (mode: 'login' | 'signup') => {
     if (isAuthenticated && onEnterWorkspace) {
@@ -249,10 +250,24 @@ export function SilicaLandingPage({
             transition={{ duration: 0.5, ease: [0.22, 1, 0.36, 1] }}
             className="w-full text-center sm:text-left lg:col-span-6"
           >
-            <div className="mb-4 inline-flex max-w-full items-center justify-center gap-2 rounded-lg border border-[#FF6B35]/25 bg-white/90 px-3 py-1.5 text-[0.65rem] font-extrabold tracking-wide text-[#FF6B35] shadow-xs sm:justify-start sm:text-xs dark:border-[#FF6B35]/30 dark:bg-[#171625]/90">
+            <motion.div
+              animate={
+                prefersReducedMotion
+                  ? undefined
+                  : { y: [0, -2.5, 0] }
+              }
+              transition={{
+                duration: 4.4,
+                repeat: Infinity,
+                ease: 'easeInOut',
+              }}
+              whileHover={{ scale: 1.035, y: -3 }}
+              whileTap={{ scale: 0.985 }}
+              className="mb-4 inline-flex max-w-full cursor-default items-center justify-center gap-2 rounded-lg border border-[#FF6B35]/25 bg-white/90 px-3 py-1.5 text-[0.65rem] font-extrabold tracking-wide text-[#FF6B35] shadow-xs transition-shadow hover:shadow-[0_8px_22px_-8px_rgba(255,107,53,0.45)] sm:justify-start sm:text-xs dark:border-[#FF6B35]/30 dark:bg-[#171625]/90"
+            >
               <Sparkles className="h-3.5 w-3.5 shrink-0" />
               <span className="truncate">OFFICIAL PERSONAL ENCRYPTION WEB MESSENGER</span>
-            </div>
+            </motion.div>
 
             <h1 className="text-[clamp(2rem,1.5rem+2.5vw,3.55rem)] leading-[1.1] font-black tracking-tight text-[#181623] dark:text-white">
               Let&apos;s Connect{' '}
@@ -454,55 +469,101 @@ export function SilicaLandingPage({
 
                 {/* Desktop Floating Glassmorphic Pop-out Bubble 1 (Bottom-Left) */}
                 <motion.div
-                  initial={{ opacity: 0, x: -20 }}
-                  animate={{ opacity: 1, x: 0 }}
-                  whileHover={{ y: -3, scale: 1.02 }}
-                  transition={{ delay: 0.25, duration: 0.45 }}
-                  className="hidden xl:flex xl:absolute xl:-bottom-3 xl:-left-12 z-20 max-w-[15rem] items-start gap-2.5 rounded-2xl border border-white/80 bg-white/92 p-3 shadow-[0_18px_40px_-10px_rgba(24,22,35,0.22)] backdrop-blur-md dark:border-white/15 dark:bg-[#171628]/92"
+                  initial={{ opacity: 0, x: -20, y: 8 }}
+                  animate={{ opacity: 1, x: 0, y: 0 }}
+                  transition={{ delay: 0.25, duration: 0.45, ease: [0.22, 1, 0.36, 1] }}
+                  className="hidden xl:block xl:absolute xl:-bottom-3 xl:-left-12 z-20 will-change-transform"
                 >
-                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#10B981] to-[#047857] text-xs font-extrabold text-white">
-                    AK
-                  </div>
-                  <div className="min-w-0">
-                    <div className="flex items-center justify-between gap-2">
-                      <p className="truncate text-xs font-extrabold text-[#181623] dark:text-white">
-                        Ankan Karmakar
-                      </p>
-                      <span className="text-[0.5625rem] font-bold text-emerald-600 dark:text-emerald-400">
-                        Verified
-                      </span>
-                    </div>
-                    <p className="mt-0.5 text-[0.6875rem] leading-snug text-[#585472] dark:text-[#C5C2DC]">
-                      &ldquo;Private High Security protection with crystal-clear vocal calls!&rdquo;
-                    </p>
-                  </div>
+                  <motion.div
+                    animate={
+                      prefersReducedMotion
+                        ? undefined
+                        : { y: [0, -7, 0], rotate: [0, -0.6, 0.3, 0] }
+                    }
+                    transition={{
+                      duration: 5.2,
+                      repeat: Infinity,
+                      ease: 'easeInOut',
+                    }}
+                    className="will-change-transform"
+                  >
+                    <motion.div
+                      whileHover={{ scale: 1.045, y: -5, rotate: 0 }}
+                      whileTap={{ scale: 0.985 }}
+                      transition={{ type: 'spring', stiffness: 360, damping: 22, mass: 0.75 }}
+                      className="flex max-w-[15rem] cursor-default items-start gap-2.5 rounded-2xl border border-white/80 bg-white/92 p-3 shadow-[0_18px_40px_-10px_rgba(24,22,35,0.22)] backdrop-blur-md transition-shadow hover:shadow-[0_24px_50px_-10px_rgba(16,185,129,0.28)] dark:border-white/15 dark:bg-[#171628]/92 dark:hover:shadow-[0_24px_50px_-10px_rgba(16,185,129,0.22)]"
+                    >
+                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#10B981] to-[#047857] text-xs font-extrabold text-white shadow-xs">
+                        AK
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="truncate text-xs font-extrabold text-[#181623] dark:text-white">
+                            Ankan Karmakar
+                          </p>
+                          <span className="text-[0.5625rem] font-bold text-emerald-600 dark:text-emerald-400">
+                            Verified
+                          </span>
+                        </div>
+                        <p className="mt-0.5 text-[0.6875rem] leading-snug text-[#585472] dark:text-[#C5C2DC]">
+                          &ldquo;Private High Security protection with crystal-clear vocal calls!&rdquo;
+                        </p>
+                      </div>
+                    </motion.div>
+                  </motion.div>
                 </motion.div>
 
                 {/* Desktop Floating Glassmorphic Pop-out Bubble 2 (Top-Right) */}
                 <motion.div
-                  initial={{ opacity: 0, x: 20 }}
-                  animate={{ opacity: 1, x: 0 }}
-                  whileHover={{ y: -3, scale: 1.02 }}
-                  transition={{ delay: 0.35, duration: 0.45 }}
-                  className="hidden xl:flex xl:absolute xl:-top-2 xl:-right-10 z-20 max-w-[14.5rem] items-start gap-2.5 rounded-2xl border border-white/80 bg-white/92 p-3 shadow-[0_18px_40px_-10px_rgba(24,22,35,0.22)] backdrop-blur-md dark:border-white/15 dark:bg-[#171628]/92"
+                  initial={{ opacity: 0, x: 20, y: -8 }}
+                  animate={{ opacity: 1, x: 0, y: 0 }}
+                  transition={{ delay: 0.35, duration: 0.45, ease: [0.22, 1, 0.36, 1] }}
+                  className="hidden xl:block xl:absolute xl:-top-2 xl:-right-10 z-20 will-change-transform"
                 >
-                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#FF6B35] to-[#EC4899] text-xs font-extrabold text-white">
-                    AI
-                  </div>
-                  <div className="min-w-0">
-                    <p className="truncate text-xs font-extrabold text-[#181623] dark:text-white">
-                      Akbarul Islam
-                    </p>
-                    <p className="mt-0.5 text-[0.6875rem] leading-snug text-[#585472] dark:text-[#C5C2DC]">
-                      &ldquo;Instant 60fps screen share &amp; zero-delay media attachments.&rdquo;
-                    </p>
-                  </div>
+                  <motion.div
+                    animate={
+                      prefersReducedMotion
+                        ? undefined
+                        : { y: [0, -8, 0], rotate: [0, 0.65, -0.3, 0] }
+                    }
+                    transition={{
+                      duration: 6.0,
+                      delay: 0.6,
+                      repeat: Infinity,
+                      ease: 'easeInOut',
+                    }}
+                    className="will-change-transform"
+                  >
+                    <motion.div
+                      whileHover={{ scale: 1.045, y: -5, rotate: 0 }}
+                      whileTap={{ scale: 0.985 }}
+                      transition={{ type: 'spring', stiffness: 360, damping: 22, mass: 0.75 }}
+                      className="flex max-w-[14.5rem] cursor-default items-start gap-2.5 rounded-2xl border border-white/80 bg-white/92 p-3 shadow-[0_18px_40px_-10px_rgba(24,22,35,0.22)] backdrop-blur-md transition-shadow hover:shadow-[0_24px_50px_-10px_rgba(255,107,53,0.3)] dark:border-white/15 dark:bg-[#171628]/92 dark:hover:shadow-[0_24px_50px_-10px_rgba(255,107,53,0.25)]"
+                    >
+                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#FF6B35] to-[#EC4899] text-xs font-extrabold text-white shadow-xs">
+                        AI
+                      </div>
+                      <div className="min-w-0">
+                        <p className="truncate text-xs font-extrabold text-[#181623] dark:text-white">
+                          Akbarul Islam
+                        </p>
+                        <p className="mt-0.5 text-[0.6875rem] leading-snug text-[#585472] dark:text-[#C5C2DC]">
+                          &ldquo;Instant 60fps screen share &amp; zero-delay media attachments.&rdquo;
+                        </p>
+                      </div>
+                    </motion.div>
+                  </motion.div>
                 </motion.div>
               </div>
 
               {/* Mobile/Tablet-Aligned Glassmorphic Pop-out Cards (Cleanly Stacked Below Phone) */}
               <div className="grid w-full max-w-[19.5rem] grid-cols-1 gap-2.5 xl:hidden">
-                <div className="flex items-start gap-2.5 rounded-2xl border border-black/[0.07] bg-white/95 p-3 shadow-sm dark:border-white/15 dark:bg-[#171628]/95">
+                <motion.div
+                  whileHover={{ y: -3, scale: 1.025 }}
+                  whileTap={{ scale: 0.985 }}
+                  transition={{ type: 'spring', stiffness: 360, damping: 22 }}
+                  className="flex items-start gap-2.5 rounded-2xl border border-black/[0.07] bg-white/95 p-3 shadow-sm transition-shadow hover:shadow-md dark:border-white/15 dark:bg-[#171628]/95"
+                >
                   <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#10B981] to-[#047857] text-xs font-extrabold text-white">
                     AK
                   </div>
@@ -519,9 +580,14 @@ export function SilicaLandingPage({
                       &ldquo;Private High Security protection with crystal-clear vocal calls!&rdquo;
                     </p>
                   </div>
-                </div>
+                </motion.div>
 
-                <div className="flex items-start gap-2.5 rounded-2xl border border-black/[0.07] bg-white/95 p-3 shadow-sm dark:border-white/15 dark:bg-[#171628]/95">
+                <motion.div
+                  whileHover={{ y: -3, scale: 1.025 }}
+                  whileTap={{ scale: 0.985 }}
+                  transition={{ type: 'spring', stiffness: 360, damping: 22 }}
+                  className="flex items-start gap-2.5 rounded-2xl border border-black/[0.07] bg-white/95 p-3 shadow-sm transition-shadow hover:shadow-md dark:border-white/15 dark:bg-[#171628]/95"
+                >
                   <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#FF6B35] to-[#EC4899] text-xs font-extrabold text-white">
                     AI
                   </div>
@@ -533,7 +599,7 @@ export function SilicaLandingPage({
                       &ldquo;Instant 60fps screen share &amp; zero-delay media attachments.&rdquo;
                     </p>
                   </div>
-                </div>
+                </motion.div>
               </div>
             </div>
           </motion.div>

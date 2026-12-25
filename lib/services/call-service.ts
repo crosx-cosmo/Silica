@@ -2,6 +2,7 @@
 
 import {
   collection,
+  deleteDoc,
   doc,
   onSnapshot,
   query,
@@ -206,116 +207,6 @@ export function getCallAudioMasterOutputNode(ctx: AudioContext): AudioNode {
 }
 
 /**
- * Processes an outgoing local microphone MediaStream through a dedicated 5-stage
- * Noise Suppression & Vocal Clarity DSP chain so the transmitted voice is studio-clear
- * with minimal ambient rumble, room mud, or high-frequency hiss.
- */
-export function createNoiseSuppressedVocalStream(rawStream: MediaStream): {
-  processedStream: MediaStream;
-  cleanup: () => void;
-} {
-  if (typeof window === 'undefined' || rawStream.getAudioTracks().length === 0) {
-    return { processedStream: rawStream, cleanup: () => {} };
-  }
-  try {
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) {
-      return { processedStream: rawStream, cleanup: () => {} };
-    }
-    const ctx = new AudioCtx({ latencyHint: 'interactive' });
-    if (ctx.state === 'suspended') {
-      void ctx.resume().catch(() => {});
-    }
-
-    const source = ctx.createMediaStreamSource(rawStream);
-
-    // Stage 1: Steep High-Pass (100 Hz) removes AC hum, traffic rumble, and mic handling noise
-    const hpFilter = ctx.createBiquadFilter();
-    hpFilter.type = 'highpass';
-    hpFilter.frequency.value = 100;
-    hpFilter.Q.value = 0.8;
-
-    // Stage 2: Low-Mid Mud Attenuation (260 Hz, -3.5 dB) clears muffled voice resonance
-    const mudCut = ctx.createBiquadFilter();
-    mudCut.type = 'peaking';
-    mudCut.frequency.value = 260;
-    mudCut.Q.value = 1.15;
-    mudCut.gain.value = -3.5;
-
-    // Stage 3: Vocal Presence & Articulation Boost (2900 Hz, +4.5 dB) sharpens speech clarity
-    const vocalBoost = ctx.createBiquadFilter();
-    vocalBoost.type = 'peaking';
-    vocalBoost.frequency.value = 2900;
-    vocalBoost.Q.value = 1.0;
-    vocalBoost.gain.value = 4.5;
-
-    // Stage 4: High-Frequency Hiss Filter (7600 Hz Low-Pass) eliminates white noise & fan hiss
-    const lpFilter = ctx.createBiquadFilter();
-    lpFilter.type = 'lowpass';
-    lpFilter.frequency.value = 7600;
-    lpFilter.Q.value = 0.7;
-
-    // Stage 5: Studio Vocal Compressor & Gain Leveler
-    const compressor = ctx.createDynamicsCompressor();
-    compressor.threshold.value = -26;
-    compressor.knee.value = 15;
-    compressor.ratio.value = 4.0;
-    compressor.attack.value = 0.002;
-    compressor.release.value = 0.15;
-
-    const outGain = ctx.createGain();
-    outGain.gain.value = 1.24;
-
-    const destination = ctx.createMediaStreamDestination();
-
-    source.connect(hpFilter);
-    hpFilter.connect(mudCut);
-    mudCut.connect(vocalBoost);
-    vocalBoost.connect(lpFilter);
-    lpFilter.connect(compressor);
-    compressor.connect(outGain);
-    outGain.connect(destination);
-
-    const processedAudioTrack = destination.stream.getAudioTracks()[0];
-    if (!processedAudioTrack) {
-      void ctx.close().catch(() => {});
-      return { processedStream: rawStream, cleanup: () => {} };
-    }
-
-    // Preserve any video tracks from the original stream alongside the DSP-cleaned vocal track
-    const combinedTracks: MediaStreamTrack[] = [
-      processedAudioTrack,
-      ...rawStream.getVideoTracks(),
-    ];
-    const processedStream = new MediaStream(combinedTracks);
-
-    return {
-      processedStream,
-      cleanup: () => {
-        try {
-          source.disconnect();
-          hpFilter.disconnect();
-          mudCut.disconnect();
-          vocalBoost.disconnect();
-          lpFilter.disconnect();
-          compressor.disconnect();
-          outGain.disconnect();
-        } catch {
-          // Ignore disconnect errors
-        }
-        if (ctx.state !== 'closed') {
-          void ctx.close().catch(() => {});
-        }
-      },
-    };
-  } catch {
-    return { processedStream: rawStream, cleanup: () => {} };
-  }
-}
-
-/**
  * Dynamically detects the Opus payload type in an Offer/Answer SDP and configures
  * WhatsApp-grade voice resilience:
  * - In-Band Forward Error Correction (useinbandfec=1) to recover lost packets without retransmission delay
@@ -335,11 +226,17 @@ export function enhanceSdpForSmoothMedia(
   try {
     const lines = sdp.split('\r\n');
     const opusPts = new Set<string>();
+    const videoPts = new Set<string>();
 
     for (const line of lines) {
-      const match = line.match(/^a=rtpmap:(\d+)\s+opus\/48000/i);
-      if (match && match[1]) {
-        opusPts.add(match[1]);
+      const opusMatch = line.match(/^a=rtpmap:(\d+)\s+opus\/48000/i);
+      if (opusMatch && opusMatch[1]) {
+        opusPts.add(opusMatch[1]);
+        continue;
+      }
+      const videoMatch = line.match(/^a=rtpmap:(\d+)\s+(h264|vp8|vp9|av1)\/90000/i);
+      if (videoMatch && videoMatch[1]) {
+        videoPts.add(videoMatch[1]);
       }
     }
 
@@ -359,10 +256,13 @@ export function enhanceSdpForSmoothMedia(
     const touchedFmtp = new Set<string>();
     const updated = lines.map((line) => {
       const match = line.match(/^a=fmtp:(\d+)\s+/);
-      if (match && opusPts.has(match[1])) {
-        touchedFmtp.add(match[1]);
+      if (!match) return line;
+      const pt = match[1];
+      if (opusPts.has(pt)) {
+        touchedFmtp.add(pt);
         let nextLine = line;
         nextLine = upsertFmtpParam(nextLine, 'minptime', '20');
+        nextLine = upsertFmtpParam(nextLine, 'ptime', '20');
         nextLine = upsertFmtpParam(nextLine, 'useinbandfec', '1');
         nextLine = upsertFmtpParam(nextLine, 'usedtx', '1');
         nextLine = upsertFmtpParam(nextLine, 'cbr', '0');
@@ -373,17 +273,33 @@ export function enhanceSdpForSmoothMedia(
         nextLine = upsertFmtpParam(nextLine, 'sprop-maxcapturerate', '48000');
         return nextLine;
       }
+      if (videoPts.has(pt)) {
+        touchedFmtp.add(pt);
+        // Fast ramp-up bitrate hints so calls look sharp immediately without starving weak links
+        let nextLine = line;
+        nextLine = upsertFmtpParam(nextLine, 'x-google-min-bitrate', '250');
+        nextLine = upsertFmtpParam(nextLine, 'x-google-start-bitrate', '1200');
+        nextLine = upsertFmtpParam(nextLine, 'x-google-max-bitrate', '3200');
+        return nextLine;
+      }
       return line;
     });
 
-    // If an Opus rtpmap had no fmtp line at all, append one right after its rtpmap
+    // If an Opus or primary video rtpmap had no fmtp line at all, append one right after it
     const finalLines: string[] = [];
     for (const line of updated) {
       finalLines.push(line);
-      const rtpmapMatch = line.match(/^a=rtpmap:(\d+)\s+opus\/48000/i);
-      if (rtpmapMatch && !touchedFmtp.has(rtpmapMatch[1])) {
+      const opusRtpmap = line.match(/^a=rtpmap:(\d+)\s+opus\/48000/i);
+      if (opusRtpmap && !touchedFmtp.has(opusRtpmap[1])) {
         finalLines.push(
-          `a=fmtp:${rtpmapMatch[1]} minptime=20;useinbandfec=1;usedtx=1;cbr=0;stereo=0;sprop-stereo=0;maxaveragebitrate=${maxAudioBitrate};maxplaybackrate=48000;sprop-maxcapturerate=48000`
+          `a=fmtp:${opusRtpmap[1]} minptime=20;ptime=20;useinbandfec=1;usedtx=1;cbr=0;stereo=0;sprop-stereo=0;maxaveragebitrate=${maxAudioBitrate};maxplaybackrate=48000;sprop-maxcapturerate=48000`
+        );
+        continue;
+      }
+      const videoRtpmap = line.match(/^a=rtpmap:(\d+)\s+(h264|vp8|vp9|av1)\/90000/i);
+      if (videoRtpmap && !touchedFmtp.has(videoRtpmap[1])) {
+        finalLines.push(
+          `a=fmtp:${videoRtpmap[1]} x-google-min-bitrate=250;x-google-start-bitrate=1200;x-google-max-bitrate=3200`
         );
       }
     }
@@ -452,9 +368,12 @@ export type CallNetworkQualityTier = 'excellent' | 'good' | 'low';
 
 /**
  * Computes WhatsApp-style adaptive WebRTC sender encoding profiles.
- * Uses 'maintain-framerate' for camera video so motion never freezes/stutters on weak links,
- * and 'maintain-resolution' for screen sharing so shared text stays razor sharp.
- * Gives audio 'high' priority so voice ALWAYS preempts video under congestion.
+ * - Unlocks up to 60fps on 'excellent' networks when the source camera/screen supplies >35fps.
+ * - Uses 'maintain-framerate' for camera video so motion never freezes/stutters on weak links,
+ *   and 'maintain-resolution' for screen sharing so shared text stays razor sharp.
+ * - Attempts temporal scalability ('L1T3') so packet loss drops a temporal layer cleanly instead
+ *   of stalling the entire stream waiting for a keyframe.
+ * - Gives audio 'high' priority so voice ALWAYS preempts video under congestion.
  */
 export function applyAdaptiveSenderParameters(params: {
   pc: RTCPeerConnection;
@@ -465,7 +384,8 @@ export function applyAdaptiveSenderParameters(params: {
   const senders = pc.getSenders();
 
   for (const sender of senders) {
-    const kind = sender.track?.kind;
+    const track = sender.track;
+    const kind = track?.kind;
     if (!kind || typeof sender.getParameters !== 'function') continue;
 
     try {
@@ -478,50 +398,64 @@ export function applyAdaptiveSenderParameters(params: {
       const enc = p.encodings[0] as RTCRtpEncodingParameters & {
         priority?: RTCPriorityType;
         networkPriority?: RTCPriorityType;
+        scalabilityMode?: string;
       };
 
       if (kind === 'audio') {
         enc.maxBitrate =
-          tier === 'low' ? 20_000 : tier === 'good' ? 32_000 : 48_000;
+          tier === 'low' ? 24_000 : tier === 'good' ? 36_000 : 48_000;
         enc.priority = 'high';
         enc.networkPriority = 'high';
       } else if (kind === 'video') {
+        const sourceFps =
+          typeof track?.getSettings === 'function'
+            ? Number(track.getSettings().frameRate || 0)
+            : 0;
+        const supports60 = sourceFps >= 45;
         enc.priority = 'medium';
         enc.networkPriority = 'medium';
+        enc.scalabilityMode = 'L1T3';
+
         if (isScreenSharing) {
           p.degradationPreference = 'maintain-resolution';
           if (tier === 'low') {
-            enc.maxBitrate = 450_000;
-            enc.scaleResolutionDownBy = 1.35;
-            enc.maxFramerate = 12;
+            enc.maxBitrate = 520_000;
+            enc.scaleResolutionDownBy = 1.25;
+            enc.maxFramerate = 15;
           } else if (tier === 'good') {
-            enc.maxBitrate = 1_100_000;
+            enc.maxBitrate = 1_400_000;
             enc.scaleResolutionDownBy = 1.0;
-            enc.maxFramerate = 20;
+            enc.maxFramerate = 24;
           } else {
-            enc.maxBitrate = 2_200_000;
+            enc.maxBitrate = 3_000_000;
             enc.scaleResolutionDownBy = 1.0;
-            enc.maxFramerate = 30;
+            enc.maxFramerate = supports60 ? 60 : 30;
           }
         } else {
           p.degradationPreference = 'maintain-framerate';
           if (tier === 'low') {
-            enc.maxBitrate = 300_000;
-            enc.scaleResolutionDownBy = 1.75;
+            enc.maxBitrate = 340_000;
+            enc.scaleResolutionDownBy = 1.5;
             enc.maxFramerate = 20;
           } else if (tier === 'good') {
-            enc.maxBitrate = 800_000;
-            enc.scaleResolutionDownBy = 1.25;
-            enc.maxFramerate = 24;
-          } else {
-            enc.maxBitrate = 1_650_000;
-            enc.scaleResolutionDownBy = 1.0;
+            enc.maxBitrate = 1_050_000;
+            enc.scaleResolutionDownBy = 1.15;
             enc.maxFramerate = 30;
+          } else {
+            enc.maxBitrate = 2_400_000;
+            enc.scaleResolutionDownBy = 1.0;
+            enc.maxFramerate = supports60 ? 60 : 30;
           }
         }
       }
 
-      void sender.setParameters(p).catch(() => {});
+      void sender.setParameters(p).catch(() => {
+        // Fallback: retry cleanly without scalabilityMode if browser/codec rejects L1T3
+        if (kind === 'video' && 'scalabilityMode' in enc) {
+          delete enc.scalabilityMode;
+          void sender.setParameters(p).catch(() => {});
+        }
+      });
     } catch {
       // Ignore if browser rejects parameter mutation during negotiation
     }
@@ -536,8 +470,8 @@ export function applyAdaptiveReceiverJitterBuffer(
   pc: RTCPeerConnection,
   tier: CallNetworkQualityTier
 ): void {
-  const audioDelaySec = tier === 'low' ? 0.19 : tier === 'good' ? 0.11 : 0.06;
-  const videoDelaySec = tier === 'low' ? 0.24 : tier === 'good' ? 0.14 : 0.08;
+  const audioDelaySec = tier === 'low' ? 0.18 : tier === 'good' ? 0.1 : 0.04;
+  const videoDelaySec = tier === 'low' ? 0.22 : tier === 'good' ? 0.13 : 0.06;
 
   for (const receiver of pc.getReceivers()) {
     const kind = receiver.track?.kind;
@@ -660,7 +594,7 @@ function parseTimestampMs(val: unknown): number {
   return Date.now();
 }
 
-export function mapCallSessionDoc(
+function mapCallSessionDoc(
   id: string,
   data: Record<string, unknown>
 ): CallSessionDoc {
@@ -773,6 +707,8 @@ export async function preRingOutgoingCallSession(params: {
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
+    // Proactively wipe caller's stale relay media shards from any previous call session
+    void clearCallMediaShards(callId, 'caller');
     return { callId };
   } catch (err) {
     return {
@@ -876,6 +812,8 @@ export async function acknowledgeIncomingCallAccepted(params: {
       acceptedBy: params.receiverId,
       updatedAt: serverTimestamp(),
     });
+    // Proactively wipe receiver's stale relay media shards from any previous call session
+    void clearCallMediaShards(params.callId, 'receiver');
   } catch {
     // Non-fatal pre-accept status update
   }
@@ -957,6 +895,7 @@ export async function addCallIceCandidate(params: {
 }
 
 const initializedShardDocs = new Set<string>();
+const pendingShardClears = new Map<string, Promise<void>>();
 
 async function writeIsolatedMediaShardDoc(params: {
   shardDocId: string;
@@ -966,6 +905,10 @@ async function writeIsolatedMediaShardDoc(params: {
   mode: OnlineCallMode;
   fields: Record<string, unknown>;
 }): Promise<void> {
+  const pendingClear = pendingShardClears.get(params.shardDocId);
+  if (pendingClear) {
+    await pendingClear.catch(() => {});
+  }
   const shardRef = doc(db, 'calls', params.shardDocId);
   if (initializedShardDocs.has(params.shardDocId)) {
     try {
@@ -1111,15 +1054,86 @@ export async function pushCallVideoRelayFrame(params: {
 }
 
 /**
- * Subscribes exclusively to the remote peer's isolated audio & video streams via BOTH:
- * 1. Dedicated remote Firestore shards (`/calls/${callId}_v_${remoteRole}` and `/calls/${callId}_a_${remoteRole}`)
- *    pushed in real time over the single persistent WebSocket.
- * 2. Adaptive `/api/call-relay` memory stream fallback (automatically yields when WebSocket shard pushes are active
- *    so 148 KB/s 4G links never suffer HTTP connection pool congestion).
+ * Deletes (or wipes empty as fallback) isolated Firestore media relay shards for a call
+ * so old video frames and audio chunks from previous sessions can NEVER reappear on future calls.
+ */
+async function clearCallMediaShards(
+  callId: string,
+  role?: 'caller' | 'receiver'
+): Promise<void> {
+  if (!callId) return;
+  const rolesToClear: Array<'caller' | 'receiver'> = role
+    ? [role]
+    : ['caller', 'receiver'];
+
+  await Promise.all(
+    rolesToClear.flatMap((targetRole) => {
+      const videoShardId = `${callId}_v_${targetRole}`;
+      const audioShardId = `${callId}_a_${targetRole}`;
+      initializedShardDocs.delete(videoShardId);
+      initializedShardDocs.delete(audioShardId);
+
+      const clearOne = async (shardId: string, isVideo: boolean) => {
+        const ref = doc(db, 'calls', shardId);
+        const task = (async () => {
+          try {
+            await deleteDoc(ref);
+          } catch {
+            try {
+              await updateDoc(ref, {
+                ...(isVideo
+                  ? targetRole === 'caller'
+                    ? { callerVideoFrame: '', callerVideoSeq: 0 }
+                    : { calleeVideoFrame: '', calleeVideoSeq: 0 }
+                  : targetRole === 'caller'
+                  ? { callerAudioChunk: '', callerAudioSeq: 0 }
+                  : { calleeAudioChunk: '', calleeAudioSeq: 0 }),
+                status: 'ended',
+                updatedAt: serverTimestamp(),
+              });
+            } catch {
+              // Non-fatal cleanup if shard does not exist or permissions restrict peer deletion
+            }
+          }
+        })();
+        pendingShardClears.set(shardId, task);
+        try {
+          await task;
+        } finally {
+          if (pendingShardClears.get(shardId) === task) {
+            pendingShardClears.delete(shardId);
+          }
+        }
+      };
+
+      return [clearOne(videoShardId, true), clearOne(audioShardId, false)];
+    })
+  );
+}
+
+function readTimestampMillis(val: unknown): number {
+  if (val && typeof val === 'object' && 'toMillis' in val) {
+    const fn = (val as { toMillis?: () => number }).toMillis;
+    if (typeof fn === 'function') {
+      try {
+        return Number(fn.call(val)) || 0;
+      } catch {
+        return 0;
+      }
+    }
+  }
+  return 0;
+}
+
+/**
+ * Subscribes exclusively to the remote peer's isolated audio & video streams via
+ * dedicated remote Firestore shards (`/calls/${callId}_v_${remoteRole}` and `/calls/${callId}_a_${remoteRole}`).
+ * Filters out offline-cached snapshots and stale frames left over from earlier call sessions.
  */
 export function subscribeToRemoteRelayMedia(params: {
   callId: string;
   role: 'caller' | 'receiver';
+  sessionStartedAtMs?: number;
   onVideoFrame: (frameDataUrl: string, seq: number) => void;
   onAudioChunk: (audioDataUrl: string, seq: number) => void;
 }): () => void {
@@ -1128,33 +1142,106 @@ export function subscribeToRemoteRelayMedia(params: {
   const remoteRole = params.role === 'caller' ? 'receiver' : 'caller';
   const remoteVideoShardId = `${params.callId}_v_${remoteRole}`;
   const remoteAudioShardId = `${params.callId}_a_${remoteRole}`;
+  const sessionStartedAtMs = params.sessionStartedAtMs || Date.now();
+  const STALE_GRACE_MS = 20_000;
 
   let latestVideoSeq = 0;
   let latestAudioSeq = 0;
+  let sawFirstVideoSnap = false;
+  let sawFirstAudioSnap = false;
+  let staleVideoSig: { seq: number; updatedMs: number; sig: string } | null = null;
+  let staleAudioSig: { seq: number; updatedMs: number; sig: string } | null = null;
   let active = true;
 
-  const deliverVideo = (frame: unknown, seq: unknown, _fromFirestore = false) => {
+  const makePayloadSig = (payload: string) =>
+    `${payload.length}:${payload.slice(0, 48)}:${payload.slice(-24)}`;
+
+  const deliverVideo = (
+    frame: unknown,
+    seq: unknown,
+    updatedMs: number,
+    status: unknown
+  ) => {
     if (
       !active ||
+      status !== 'accepted' ||
       typeof frame !== 'string' ||
       !frame.startsWith('data:image/') ||
       typeof seq !== 'number' ||
-      seq <= latestVideoSeq
+      seq <= 0
     ) {
+      return;
+    }
+
+    const sig = makePayloadSig(frame);
+    if (!sawFirstVideoSnap) {
+      sawFirstVideoSnap = true;
+      // Ignore any leftover frame from a previous call session (older than 20s before this call started)
+      if (updatedMs > 0 && updatedMs < sessionStartedAtMs - STALE_GRACE_MS) {
+        staleVideoSig = { seq, updatedMs, sig };
+        return;
+      }
+    }
+
+    if (staleVideoSig) {
+      if (
+        seq === staleVideoSig.seq &&
+        updatedMs <= staleVideoSig.updatedMs &&
+        sig === staleVideoSig.sig
+      ) {
+        return;
+      }
+      // Fresh frame from current session arrived -> reset seq watermark (handles seq restarting at 1!)
+      staleVideoSig = null;
+      latestVideoSeq = 0;
+    }
+
+    if (seq <= latestVideoSeq) {
       return;
     }
     latestVideoSeq = seq;
     params.onVideoFrame(frame, seq);
   };
 
-  const deliverAudio = (chunk: unknown, seq: unknown, _fromFirestore = false) => {
+  const deliverAudio = (
+    chunk: unknown,
+    seq: unknown,
+    updatedMs: number,
+    status: unknown
+  ) => {
     if (
       !active ||
+      status !== 'accepted' ||
       typeof chunk !== 'string' ||
       !chunk.startsWith('data:audio/') ||
       typeof seq !== 'number' ||
-      seq <= latestAudioSeq
+      seq <= 0
     ) {
+      return;
+    }
+
+    const sig = makePayloadSig(chunk);
+    if (!sawFirstAudioSnap) {
+      sawFirstAudioSnap = true;
+      if (updatedMs > 0 && updatedMs < sessionStartedAtMs - STALE_GRACE_MS) {
+        staleAudioSig = { seq, updatedMs, sig };
+        return;
+      }
+    }
+
+    if (staleAudioSig) {
+      if (
+        seq === staleAudioSig.seq &&
+        updatedMs <= staleAudioSig.updatedMs &&
+        sig === staleAudioSig.sig
+      ) {
+        return;
+      }
+      staleAudioSig = null;
+      latestAudioSeq = 0;
+    }
+
+    if (seq <= latestAudioSeq) {
       return;
     }
     latestAudioSeq = seq;
@@ -1164,12 +1251,13 @@ export function subscribeToRemoteRelayMedia(params: {
   const unsubVideoShard = onSnapshot(
     doc(db, 'calls', remoteVideoShardId),
     (snap) => {
-      if (!snap.exists()) return;
+      if (!snap.exists() || snap.metadata.fromCache) return;
       const data = snap.data() as Record<string, unknown>;
+      const updatedMs = readTimestampMillis(data.updatedAt);
       if (remoteRole === 'caller') {
-        deliverVideo(data.callerVideoFrame, data.callerVideoSeq, true);
+        deliverVideo(data.callerVideoFrame, data.callerVideoSeq, updatedMs, data.status);
       } else {
-        deliverVideo(data.calleeVideoFrame, data.calleeVideoSeq, true);
+        deliverVideo(data.calleeVideoFrame, data.calleeVideoSeq, updatedMs, data.status);
       }
     },
     () => {}
@@ -1178,12 +1266,13 @@ export function subscribeToRemoteRelayMedia(params: {
   const unsubAudioShard = onSnapshot(
     doc(db, 'calls', remoteAudioShardId),
     (snap) => {
-      if (!snap.exists()) return;
+      if (!snap.exists() || snap.metadata.fromCache) return;
       const data = snap.data() as Record<string, unknown>;
+      const updatedMs = readTimestampMillis(data.updatedAt);
       if (remoteRole === 'caller') {
-        deliverAudio(data.callerAudioChunk, data.callerAudioSeq, true);
+        deliverAudio(data.callerAudioChunk, data.callerAudioSeq, updatedMs, data.status);
       } else {
-        deliverAudio(data.calleeAudioChunk, data.calleeAudioSeq, true);
+        deliverAudio(data.calleeAudioChunk, data.calleeAudioSeq, updatedMs, data.status);
       }
     },
     () => {}
@@ -1197,7 +1286,7 @@ export function subscribeToRemoteRelayMedia(params: {
 }
 
 /**
- * Updates call status to 'declined' or 'ended'.
+ * Updates call status to 'declined' or 'ended' and clears all isolated media relay shards.
  */
 export async function updateCallSessionStatus(
   callId: string,
@@ -1215,11 +1304,16 @@ export async function updateCallSessionStatus(
       calleeVideoFrame: '',
       callerAudioChunk: '',
       calleeAudioChunk: '',
+      callerVideoSeq: 0,
+      calleeVideoSeq: 0,
+      callerAudioSeq: 0,
+      calleeAudioSeq: 0,
       updatedAt: serverTimestamp(),
     });
   } catch {
     // Ignore if call doc doesn't exist
   }
+  void clearCallMediaShards(callId);
 }
 
 /**

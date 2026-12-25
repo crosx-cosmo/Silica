@@ -7,6 +7,8 @@
  */
 
 import {
+  base64ToBytes,
+  bytesToBase64,
   generateConversationSafetyFingerprint,
   getConversationPassphrase,
 } from '@/lib/crypto/e2ee-service';
@@ -87,23 +89,6 @@ export interface ExportChatArchiveOptions {
   includeAttachmentsMeta?: boolean;
   includeReactions?: boolean;
   encryptJsonPayload?: boolean;
-}
-
-function bytesToBase64(bytes: Uint8Array): string {
-  let binary = '';
-  for (let i = 0; i < bytes.byteLength; i++) {
-    binary += String.fromCharCode(bytes[i]);
-  }
-  return window.btoa(binary);
-}
-
-function base64ToBytes(base64: string): Uint8Array {
-  const binary = window.atob(base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  return bytes;
 }
 
 async function computeSha256Hex(input: string): Promise<string> {

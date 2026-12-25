@@ -201,7 +201,7 @@ export function UserSearchDialog({
           <div className="relative flex-1 min-w-0">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#7E7999]" />
             <Input
-              placeholder="Enter exact full User ID, @username, or full name..."
+              placeholder="Enter exact full User ID or @username..."
               value={searchQuery}
               onChange={(e) => {
                 setSearchQuery(e.target.value);
@@ -242,10 +242,10 @@ export function UserSearchDialog({
                 <AtSign className="h-5 w-5" />
               </div>
               <p className="text-xs font-semibold text-[#1D1B2B] dark:text-white">
-                Type exact full User ID, @username, or full name
+                Type exact full User ID or @username
               </p>
               <p className="mt-1 text-[0.6875rem] text-[#7E7999] dark:text-[#9D98B5]">
-                Press Search (or Enter). No suggestions appear until an exact match is found.
+                Press Search (or Enter). No profiles appear until an exact ID or @username matches.
               </p>
             </div>
           ) : isSearching ? (
@@ -259,7 +259,7 @@ export function UserSearchDialog({
                 No exact user found for &ldquo;{lastSearchedQuery}&rdquo;
               </p>
               <p className="mt-1 text-[0.6875rem] text-[#7E7999] dark:text-[#9D98B5]">
-                Enter the complete, exact User ID, @username, or full display name.
+                Enter the complete, exact User ID or @username.
               </p>
             </div>
           ) : (

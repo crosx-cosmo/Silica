@@ -128,14 +128,14 @@ export function mapPublicProfileDoc(id: string, data: Record<string, unknown>): 
 }
 
 /**
- * Searches discoverable users strictly by EXACT full User ID (UID), exact @username,
- * or exact full display name. Partial prefixes never return suggestions.
+ * Searches discoverable users strictly by EXACT full User ID (UID) or exact @username.
+ * Partial prefixes and display-name probes never return profiles.
  * Always filters by isDiscoverable == true to comply with Firestore list rules.
  */
 export async function searchUsers(
   searchQuery: string,
   currentUserId?: string,
-  maxResults = 20
+  maxResults = 10
 ): Promise<SearchUsersResult> {
   const rawTrimmed = searchQuery.trim().replace(/^@/, '');
   const clean = rawTrimmed.toLowerCase();
@@ -172,50 +172,36 @@ export async function searchUsers(
           }
         }
       } catch {
-        // Fallback to exact discoverable directory query below
+        // Fallback to exact discoverable usernameLower lookup below
       }
     }
 
-    // 3. Exact match against discoverable profiles (exact UID, exact usernameLower, or exact displayNameLower)
-    if (matched.length === 0) {
+    // 3. Exact match against discoverable profiles strictly by usernameLower
+    if (matched.length === 0 && /^[a-z0-9_.]{3,30}$/.test(clean)) {
       const profilesRef = collection(db, 'publicProfiles');
-      const [byUsernameSnap, byDisplayNameSnap] = await Promise.all([
-        getDocs(
-          query(
-            profilesRef,
-            where('isDiscoverable', '==', true),
-            where('usernameLower', '==', clean),
-            limit(maxResults)
-          )
-        ).catch(() => null),
-        getDocs(
-          query(
-            profilesRef,
-            where('isDiscoverable', '==', true),
-            where('displayNameLower', '==', clean),
-            limit(maxResults)
-          )
-        ).catch(() => null),
-      ]);
+      const byUsernameSnap = await getDocs(
+        query(
+          profilesRef,
+          where('isDiscoverable', '==', true),
+          where('usernameLower', '==', clean),
+          limit(maxResults)
+        )
+      ).catch(() => null);
 
-      const collectExact = (snap: typeof byUsernameSnap) => {
-        if (!snap) return;
-        snap.forEach((docSnap) => {
+      if (byUsernameSnap) {
+        byUsernameSnap.forEach((docSnap) => {
           if (currentUserId && docSnap.id === currentUserId) return;
           if (seenIds.has(docSnap.id)) return;
           const data = docSnap.data() as Record<string, unknown>;
-          const uidLower = docSnap.id.toLowerCase();
-          const uname = String(data.usernameLower || data.username || '').trim().toLowerCase();
-          const dname = String(data.displayNameLower || data.displayName || '').trim().toLowerCase();
-          if (uidLower === clean || uname === clean || dname === clean) {
+          const uname = String(data.usernameLower || data.username || '')
+            .trim()
+            .toLowerCase();
+          if (uname === clean) {
             matched.push(mapPublicProfileDoc(docSnap.id, data));
             seenIds.add(docSnap.id);
           }
         });
-      };
-
-      collectExact(byUsernameSnap);
-      collectExact(byDisplayNameSnap);
+      }
     }
 
     return { users: matched.slice(0, maxResults) };
@@ -232,7 +218,7 @@ export async function searchUsers(
 export async function searchUsersByQuery(
   searchQuery: string,
   currentUserId?: string,
-  maxResults = 20
+  maxResults = 10
 ): Promise<{ data: UserProfile[]; error: string | null }> {
   const res = await searchUsers(searchQuery, currentUserId, maxResults);
   return {
@@ -261,36 +247,6 @@ export async function fetchUserProfilesByIds(
   );
 
   return resultMap;
-}
-
-/**
- * Fetches discoverable users for contact pickers (e.g. Create Group & Add Members).
- */
-export async function fetchDiscoverableUsers(
-  currentUserId?: string,
-  maxCount = 40
-): Promise<SearchUsersResult> {
-  try {
-    const profilesRef = collection(db, 'publicProfiles');
-    const q = query(profilesRef, where('isDiscoverable', '==', true), limit(maxCount));
-    const snapshot = await getDocs(q);
-
-    const users: UserProfile[] = [];
-    snapshot.forEach((docSnap) => {
-      if (currentUserId && docSnap.id === currentUserId) return;
-      users.push(mapPublicProfileDoc(docSnap.id, docSnap.data() as Record<string, unknown>));
-    });
-
-    users.sort((a, b) => a.display_name.localeCompare(b.display_name));
-    return { users };
-  } catch (err: unknown) {
-    try {
-      handleFirestoreError(err, OperationType.LIST, 'publicProfiles');
-    } catch {
-      const msg = err instanceof Error ? err.message : 'Failed to load contacts.';
-      return { users: [], error: msg };
-    }
-  }
 }
 
 /**

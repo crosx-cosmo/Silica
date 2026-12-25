@@ -5,7 +5,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import { Users, Search, X, Check, Loader2, Sparkles, Lock, Camera, Trash2 } from 'lucide-react';
 import { Avatar } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
-import { fetchDiscoverableUsers, searchUsers } from '@/lib/services/user-service';
+import { fetchUserProfilesByIds, searchUsers } from '@/lib/services/user-service';
 import { createGroupConversation } from '@/lib/services/conversation-service';
 import { compressAvatarImageFile } from '@/lib/utils/image-compressor';
 import type { UserProfile } from '@/types/database.types';
@@ -16,6 +16,7 @@ interface CreateGroupDialogProps {
   onOpenChange: (open: boolean) => void;
   currentUserId: string;
   currentUserName: string;
+  friendIds?: string[];
   onGroupCreated: (conversationId: string) => void;
 }
 
@@ -24,6 +25,7 @@ export function CreateGroupDialog({
   onOpenChange,
   currentUserId,
   currentUserName,
+  friendIds = [],
   onGroupCreated,
 }: CreateGroupDialogProps) {
   const [groupTitle, setGroupTitle] = React.useState('');
@@ -32,16 +34,20 @@ export function CreateGroupDialog({
   const [isCompressingDp, setIsCompressingDp] = React.useState(false);
   const [searchQuery, setSearchQuery] = React.useState('');
   const [contacts, setContacts] = React.useState<UserProfile[]>([]);
+  const [exactSearchResults, setExactSearchResults] = React.useState<UserProfile[] | null>(null);
   const [selectedUsers, setSelectedUsers] = React.useState<UserProfile[]>([]);
   const [isLoadingContacts, setIsLoadingContacts] = React.useState(false);
+  const [isSearchingExact, setIsSearchingExact] = React.useState(false);
   const [isCreating, setIsCreating] = React.useState(false);
   const dpInputRef = React.useRef<HTMLInputElement>(null);
+  const friendIdsKey = friendIds.join(',');
 
   const resetForm = React.useCallback(() => {
     setGroupTitle('');
     setGroupDescription('');
     setGroupAvatarUrl('');
     setSearchQuery('');
+    setExactSearchResults(null);
     setSelectedUsers([]);
   }, []);
 
@@ -67,34 +73,48 @@ export function CreateGroupDialog({
     onOpenChange(false);
   }, [isCreating, resetForm, onOpenChange]);
 
-  // Load discoverable contacts when dialog opens or search changes
+  // Load strictly confirmed friends when dialog opens (never list unregistered/stranger profiles)
   React.useEffect(() => {
     if (!open || !currentUserId) return;
     let cancelled = false;
+    const ids = friendIdsKey ? friendIdsKey.split(',').filter(Boolean) : [];
 
     const load = async () => {
+      await Promise.resolve();
+      if (cancelled) return;
+      if (ids.length === 0) {
+        setContacts([]);
+        setIsLoadingContacts(false);
+        return;
+      }
       setIsLoadingContacts(true);
-      const trimmed = searchQuery.trim();
-      const res =
-        trimmed.length >= 2
-          ? await searchUsers(trimmed, currentUserId)
-          : await fetchDiscoverableUsers(currentUserId, 50);
-
+      const map = await fetchUserProfilesByIds(ids);
       if (!cancelled) {
-        setContacts(res.users || []);
+        const list = Object.values(map).filter((u) => u.id !== currentUserId);
+        list.sort((a, b) => a.display_name.localeCompare(b.display_name));
+        setContacts(list);
         setIsLoadingContacts(false);
       }
     };
 
-    const timer = window.setTimeout(() => {
-      void load();
-    }, searchQuery.trim() ? 220 : 0);
+    void load();
 
     return () => {
       cancelled = true;
-      window.clearTimeout(timer);
     };
-  }, [open, currentUserId, searchQuery]);
+  }, [open, currentUserId, friendIdsKey]);
+
+  const handleExactSearch = async () => {
+    const trimmed = searchQuery.trim().replace(/^@/, '');
+    if (!trimmed) {
+      setExactSearchResults(null);
+      return;
+    }
+    setIsSearchingExact(true);
+    const res = await searchUsers(trimmed, currentUserId, 10);
+    setExactSearchResults(res.users || []);
+    setIsSearchingExact(false);
+  };
 
   // Close on Escape
   React.useEffect(() => {
@@ -127,14 +147,18 @@ export function CreateGroupDialog({
   };
 
   const filteredContacts = React.useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q || q.length >= 2) return contacts;
+    if (exactSearchResults !== null) {
+      return exactSearchResults;
+    }
+    const q = searchQuery.trim().replace(/^@/, '').toLowerCase();
+    if (!q) return contacts;
     return contacts.filter(
       (u) =>
         u.display_name.toLowerCase().includes(q) ||
-        u.username.toLowerCase().includes(q)
+        u.username.toLowerCase().includes(q) ||
+        u.id.toLowerCase() === q
     );
-  }, [contacts, searchQuery]);
+  }, [contacts, exactSearchResults, searchQuery]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -337,28 +361,58 @@ export function CreateGroupDialog({
                     {totalMembersCount} / 20 members
                   </span>
                 </div>
-                <div className="relative flex items-center">
-                  <Search className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-[#9893AE]" />
-                  <input
-                    type="text"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Search verified contacts by name or @handle..."
-                    className="h-9 w-full rounded-xl bg-[#F4F3FA] pl-9 pr-3 text-xs text-[#1D1B2B] placeholder:text-[#9893AE] border border-transparent focus:border-[#D4CAFF] focus:bg-white focus:outline-none dark:bg-[#201F30] dark:text-white dark:focus:border-[#5D4EC8]"
-                  />
+                <div className="flex items-center gap-2">
+                  <div className="relative flex-1 flex items-center">
+                    <Search className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-[#9893AE]" />
+                    <input
+                      type="text"
+                      value={searchQuery}
+                      onChange={(e) => {
+                        setSearchQuery(e.target.value);
+                        if (exactSearchResults !== null) {
+                          setExactSearchResults(null);
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          void handleExactSearch();
+                        }
+                      }}
+                      placeholder="Filter friends or enter exact UID / @username..."
+                      className="h-9 w-full rounded-xl bg-[#F4F3FA] pl-9 pr-3 text-xs text-[#1D1B2B] placeholder:text-[#9893AE] border border-transparent focus:border-[#D4CAFF] focus:bg-white focus:outline-none dark:bg-[#201F30] dark:text-white dark:focus:border-[#5D4EC8]"
+                    />
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={isSearchingExact || !searchQuery.trim().replace(/^@/, '')}
+                    onClick={() => void handleExactSearch()}
+                    className="h-9 shrink-0 rounded-xl bg-[#6D5CE7] px-3 text-xs font-bold text-white hover:bg-[#5B4AD1] disabled:opacity-50"
+                  >
+                    {isSearchingExact ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      'Find'
+                    )}
+                  </Button>
                 </div>
               </div>
 
-              {/* Contacts List */}
+              {/* Contacts List (Confirmed Friends Only unless exact UID/@username found) */}
               <div className="flex-1 overflow-y-auto px-3 pb-3 space-y-1 min-h-[10rem] max-h-[15rem]">
-                {isLoadingContacts ? (
+                {isLoadingContacts || isSearchingExact ? (
                   <div className="flex items-center justify-center py-8 text-xs text-[#8D89A6] gap-2">
                     <Loader2 className="h-4 w-4 animate-spin text-[#7A68F0]" />
-                    <span>Loading contacts...</span>
+                    <span>
+                      {isSearchingExact ? 'Searching exact ID...' : 'Loading friends...'}
+                    </span>
                   </div>
                 ) : filteredContacts.length === 0 ? (
-                  <div className="py-8 text-center text-xs text-[#8D89A6]">
-                    No discoverable contacts found.
+                  <div className="py-8 px-4 text-center text-xs text-[#8D89A6]">
+                    {exactSearchResults !== null
+                      ? 'No exact user found. Enter the full User ID or @username.'
+                      : 'No confirmed friends yet. Enter an exact full User ID or @username and press Find.'}
                   </div>
                 ) : (
                   filteredContacts.map((contact) => {

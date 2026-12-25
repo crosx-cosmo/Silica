@@ -10,7 +10,7 @@ import {
   normalizeDisappearingTimerSeconds,
   rotateGroupInviteCode,
 } from '@/lib/services/conversation-service';
-import { fetchDiscoverableUsers } from '@/lib/services/user-service';
+import { searchUsers } from '@/lib/services/user-service';
 import type {
   ConversationSummary,
   ExtendedMessage,
@@ -165,6 +165,8 @@ export function ConversationDetailsPanel({
   const groupDpInputRef = React.useRef<HTMLInputElement>(null);
 
   const [isAddMemberOpen, setIsAddMemberOpen] = React.useState(false);
+  const [memberSearchQuery, setMemberSearchQuery] = React.useState('');
+  const [hasSearchedMember, setHasSearchedMember] = React.useState(false);
   const [availableUsers, setAvailableUsers] = React.useState<UserProfile[]>([]);
   const [isLoadingAvailable, setIsLoadingAvailable] = React.useState(false);
   const [busyMemberId, setBusyMemberId] = React.useState<string | null>(null);
@@ -515,16 +517,29 @@ export function ConversationDetailsPanel({
     }
   };
 
-  const handleToggleAddMember = async () => {
+  const handleToggleAddMember = () => {
     const nextOpen = !isAddMemberOpen;
     setIsAddMemberOpen(nextOpen);
-    if (nextOpen && currentUserId) {
-      setIsLoadingAvailable(true);
-      const res = await fetchDiscoverableUsers(currentUserId, 40);
-      const existingSet = new Set(conversation?.participants || []);
-      setAvailableUsers((res.users || []).filter((u) => !existingSet.has(u.id)));
-      setIsLoadingAvailable(false);
+    if (!nextOpen) {
+      setMemberSearchQuery('');
+      setHasSearchedMember(false);
+      setAvailableUsers([]);
     }
+  };
+
+  const handleSearchMemberExact = async () => {
+    const trimmed = memberSearchQuery.trim().replace(/^@/, '');
+    if (!trimmed || !currentUserId) {
+      setAvailableUsers([]);
+      setHasSearchedMember(false);
+      return;
+    }
+    setIsLoadingAvailable(true);
+    const res = await searchUsers(trimmed, currentUserId, 10);
+    const existingSet = new Set(conversation?.participants || []);
+    setAvailableUsers((res.users || []).filter((u) => !existingSet.has(u.id)));
+    setHasSearchedMember(true);
+    setIsLoadingAvailable(false);
   };
 
   const handleAddSingleMember = async (targetUser: UserProfile) => {
@@ -1003,17 +1018,48 @@ export function ConversationDetailsPanel({
               )}
             </div>
 
-            {/* Expandable Add Member Picker */}
+            {/* Expandable Add Member Picker (Exact UID or @username only) */}
             {isAddMemberOpen && canEditGroupInfo && (
-              <div className="mb-3 rounded-xl border border-white/12 bg-white/5 p-2 space-y-1 max-h-36 overflow-y-auto">
+              <div className="mb-3 rounded-xl border border-white/12 bg-white/5 p-2 space-y-2 max-h-48 overflow-y-auto">
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={memberSearchQuery}
+                    onChange={(e) => {
+                      setMemberSearchQuery(e.target.value);
+                      setHasSearchedMember(false);
+                      setAvailableUsers([]);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        void handleSearchMemberExact();
+                      }
+                    }}
+                    placeholder="Exact UID or @username"
+                    className="h-7 flex-1 min-w-0 rounded-lg border border-white/15 bg-black/25 px-2 text-[0.6875rem] text-white placeholder:text-[#9D98B5] focus:border-[#D9F99D]/60 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    disabled={isLoadingAvailable || !memberSearchQuery.trim().replace(/^@/, '')}
+                    onClick={() => void handleSearchMemberExact()}
+                    className="h-7 shrink-0 rounded-lg bg-[#D9F99D] px-2.5 text-[0.625rem] font-bold text-[#1A2E05] hover:bg-[#CCF582] disabled:opacity-50"
+                  >
+                    {isLoadingAvailable ? '...' : 'Find'}
+                  </button>
+                </div>
                 {isLoadingAvailable ? (
-                  <div className="flex items-center justify-center py-3 text-[0.6875rem] text-[#ABA6C4] gap-1.5">
+                  <div className="flex items-center justify-center py-2 text-[0.6875rem] text-[#ABA6C4] gap-1.5">
                     <Loader2 className="h-3 w-3 animate-spin" />
-                    <span>Loading contacts...</span>
+                    <span>Searching exact ID...</span>
                   </div>
+                ) : !hasSearchedMember ? (
+                  <p className="py-1.5 text-center text-[0.65625rem] text-[#9D98B5]">
+                    Enter exact full User ID or @username to add a member.
+                  </p>
                 ) : availableUsers.length === 0 ? (
-                  <p className="py-2 text-center text-[0.6875rem] text-[#9D98B5]">
-                    No more discoverable contacts to add.
+                  <p className="py-1.5 text-center text-[0.65625rem] text-[#9D98B5]">
+                    No matching user found (or already in group).
                   </p>
                 ) : (
                   availableUsers.map((candidate) => (
@@ -1027,9 +1073,14 @@ export function ConversationDetailsPanel({
                           fallbackText={candidate.display_name}
                           size="xs"
                         />
-                        <span className="text-[0.6875rem] font-medium text-white truncate">
-                          {candidate.display_name}
-                        </span>
+                        <div className="min-w-0">
+                          <span className="block text-[0.6875rem] font-medium text-white truncate">
+                            {candidate.display_name}
+                          </span>
+                          <span className="block text-[0.59375rem] text-[#ABA6C4] truncate">
+                            @{candidate.username}
+                          </span>
+                        </div>
                       </div>
                       <button
                         type="button"

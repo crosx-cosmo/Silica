@@ -15,7 +15,6 @@ import {
 } from 'lucide-react';
 import { Avatar } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
-import { fetchDiscoverableUsers } from '@/lib/services/user-service';
 import { createOrGetDirectConversation } from '@/lib/services/conversation-service';
 import { sendMessage as sendFirestoreMessage } from '@/lib/services/message-service';
 import { getSortedParticipants } from '@/lib/firebase/client';
@@ -52,8 +51,6 @@ export function ForwardMessageDialog({
 }: ForwardMessageDialogProps) {
   const [searchQuery, setSearchQuery] = React.useState('');
   const [selectedKeys, setSelectedKeys] = React.useState<string[]>([]);
-  const [contacts, setContacts] = React.useState<UserProfile[]>([]);
-  const [isLoadingContacts, setIsLoadingContacts] = React.useState(false);
   const [isForwarding, setIsForwarding] = React.useState(false);
 
   const handleClose = React.useCallback(() => {
@@ -63,46 +60,13 @@ export function ForwardMessageDialog({
     onClose();
   }, [isForwarding, onClose]);
 
-  React.useEffect(() => {
-    if (!open || !currentUserId) return;
-
-    let cancelled = false;
-    const loadContacts = async () => {
-      await Promise.resolve();
-      if (cancelled) return;
-      setIsLoadingContacts(true);
-      setSearchQuery('');
-      setSelectedKeys([]);
-      try {
-        const res = await fetchDiscoverableUsers(currentUserId, 50);
-        if (!cancelled) {
-          setContacts(res.users || []);
-        }
-      } finally {
-        if (!cancelled) {
-          setIsLoadingContacts(false);
-        }
-      }
-    };
-
-    void loadContacts();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [open, currentUserId]);
-
   const targetList = React.useMemo<ForwardTargetItem[]>(() => {
     if (!currentUserId) return [];
     const items: ForwardTargetItem[] = [];
-    const existingDirectPartnerIds = new Set<string>();
 
     conversations.forEach((conv) => {
       const isGroup = conv.type === 'group';
       const other = conv.other_participant;
-      if (!isGroup && other?.id) {
-        existingDirectPartnerIds.add(other.id);
-      }
       const participants =
         conv.participants && conv.participants.length > 0
           ? conv.participants
@@ -126,22 +90,6 @@ export function ForwardMessageDialog({
       });
     });
 
-    contacts.forEach((contact) => {
-      if (contact.id === currentUserId || existingDirectPartnerIds.has(contact.id)) {
-        return;
-      }
-      items.push({
-        key: `user_${contact.id}`,
-        type: 'contact',
-        contactUser: contact,
-        title: contact.display_name,
-        subtitle: `@${contact.username}`,
-        avatarUrl: contact.avatar_url,
-        isGroup: false,
-        participants: getSortedParticipants(currentUserId, contact.id),
-      });
-    });
-
     const q = searchQuery.trim().toLowerCase();
     if (!q) return items;
     return items.filter(
@@ -149,7 +97,7 @@ export function ForwardMessageDialog({
         item.title.toLowerCase().includes(q) ||
         item.subtitle.toLowerCase().includes(q)
     );
-  }, [conversations, contacts, currentUserId, searchQuery]);
+  }, [conversations, currentUserId, searchQuery]);
 
   const toggleSelect = (key: string) => {
     setSelectedKeys((prev) => {
@@ -183,9 +131,10 @@ export function ForwardMessageDialog({
       );
 
       let successCount = 0;
+      const targetByKey = new Map(targetList.map((t) => [t.key, t]));
 
       for (const key of selectedKeys) {
-        const target = targetList.find((t) => t.key === key);
+        const target = targetByKey.get(key);
         if (!target) continue;
 
         let targetConvId = target.conversationId || null;
@@ -311,16 +260,11 @@ export function ForwardMessageDialog({
               </div>
             </div>
 
-            {/* Recipient List */}
+            {/* Recipient List (Existing Chats & Groups Only) */}
             <div className="flex-1 overflow-y-auto px-3 pb-3 space-y-1 min-h-[12.5rem] max-h-[19.375rem]">
-              {isLoadingContacts && targetList.length === 0 ? (
-                <div className="flex items-center justify-center py-8 text-xs text-[#8D89A6] gap-2">
-                  <Loader2 className="h-4 w-4 animate-spin text-[#7A68F0]" />
-                  <span>Loading chats...</span>
-                </div>
-              ) : targetList.length === 0 ? (
+              {targetList.length === 0 ? (
                 <div className="py-8 text-center text-xs text-[#8D89A6]">
-                  No matching chats or contacts found.
+                  No matching chats or groups found.
                 </div>
               ) : (
                 targetList.map((item) => {
