@@ -910,7 +910,7 @@ export function getLocallyStarredMessageIds(userId: string): Set<string> {
   }
 }
 
-export function setLocalStarredMessageId(
+function setLocalStarredMessageId(
   userId: string,
   messageId: string,
   starred: boolean

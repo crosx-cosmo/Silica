@@ -2,6 +2,7 @@
 
 import { auth, googleProvider } from '@/lib/firebase/client';
 import { signInWithPopup } from 'firebase/auth';
+import { base64ToBytes, bytesToBase64 } from '@/lib/crypto/e2ee-service';
 
 export interface StoredPasskeyCredential {
   credentialId: string;
@@ -33,13 +34,7 @@ function emitChange() {
 }
 
 function bufferToBase64Url(buffer: ArrayBuffer): string {
-  const bytes = new Uint8Array(buffer);
-  let binary = '';
-  for (let i = 0; i < bytes.byteLength; i++) {
-    binary += String.fromCharCode(bytes[i]);
-  }
-  return window
-    .btoa(binary)
+  return bytesToBase64(new Uint8Array(buffer))
     .replace(/\+/g, '-')
     .replace(/\//g, '_')
     .replace(/=+$/g, '');
@@ -48,13 +43,10 @@ function bufferToBase64Url(buffer: ArrayBuffer): string {
 function base64UrlToUint8Array(base64Url: string): Uint8Array<ArrayBuffer> {
   const padding = '='.repeat((4 - (base64Url.length % 4)) % 4);
   const base64 = (base64Url + padding).replace(/-/g, '+').replace(/_/g, '/');
-  const rawData = window.atob(base64);
-  const buffer = new ArrayBuffer(rawData.length);
-  const outputArray = new Uint8Array(buffer);
-  for (let i = 0; i < rawData.length; ++i) {
-    outputArray[i] = rawData.charCodeAt(i);
-  }
-  return outputArray;
+  const bytes = base64ToBytes(base64);
+  const out = new Uint8Array(new ArrayBuffer(bytes.byteLength));
+  out.set(bytes);
+  return out;
 }
 
 function stringToUint8Array(str: string): Uint8Array<ArrayBuffer> {

@@ -14,6 +14,8 @@ import {
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { formatFileSize } from '@/lib/services/attachment-service';
+import { getLastTurnDiagnostics } from '@/lib/services/call-service';
 
 export interface WebRtcDiagnosticLogEntry {
   id: string;
@@ -43,6 +45,10 @@ export interface WebRtcLiveSnapshot {
   videoBytesReceived: number;
   videoBytesSent: number;
   videoFramesDecoded: number;
+  videoFpsRx: number;
+  videoFpsTx: number;
+  turnProvider: string;
+  turnReason: string;
   relayAudioRxPackets: number;
   relayAudioTxPackets: number;
   relayVideoRxFrames: number;
@@ -93,12 +99,6 @@ function serializeTracks(stream: MediaStream | null): TrackDiagnosticInfo[] {
   }));
 }
 
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-}
-
 export function WebRtcDiagnosticsOverlay({
   open,
   onClose,
@@ -131,6 +131,10 @@ export function WebRtcDiagnosticsOverlay({
     videoBytesReceived: 0,
     videoBytesSent: 0,
     videoFramesDecoded: 0,
+    videoFpsRx: 0,
+    videoFpsTx: 0,
+    turnProvider: 'pending',
+    turnReason: '',
     relayAudioRxPackets: 0,
     relayAudioTxPackets: 0,
     relayVideoRxFrames: 0,
@@ -235,6 +239,8 @@ export function WebRtcDiagnosticsOverlay({
     let videoBytesReceived = 0;
     let videoBytesSent = 0;
     let videoFramesDecoded = 0;
+    let videoFpsRx = 0;
+    let videoFpsTx = 0;
 
     if (pc && pc.signalingState !== 'closed') {
       try {
@@ -271,6 +277,10 @@ export function WebRtcDiagnosticsOverlay({
             } else if (report.kind === 'video') {
               videoBytesReceived += report.bytesReceived || 0;
               videoFramesDecoded += report.framesDecoded || 0;
+              const fps = (report as { framesPerSecond?: number }).framesPerSecond;
+              if (typeof fps === 'number' && fps > 0) {
+                videoFpsRx = Math.round(fps);
+              }
             }
           }
           if (report.type === 'outbound-rtp') {
@@ -278,6 +288,10 @@ export function WebRtcDiagnosticsOverlay({
               audioBytesSent += report.bytesSent || 0;
             } else if (report.kind === 'video') {
               videoBytesSent += report.bytesSent || 0;
+              const fps = (report as { framesPerSecond?: number }).framesPerSecond;
+              if (typeof fps === 'number' && fps > 0) {
+                videoFpsTx = Math.round(fps);
+              }
             }
           }
         });
@@ -327,6 +341,12 @@ export function WebRtcDiagnosticsOverlay({
       videoBytesReceived,
       videoBytesSent,
       videoFramesDecoded,
+      videoFpsRx,
+      videoFpsTx,
+      turnProvider: getLastTurnDiagnostics().hasTurnServer
+        ? getLastTurnDiagnostics().provider
+        : `stun-only`,
+      turnReason: getLastTurnDiagnostics().reason || '',
       relayAudioRxPackets: relayAudioRx,
       relayAudioTxPackets: relayAudioTx,
       relayVideoRxFrames: relayVideoRx,
@@ -362,12 +382,13 @@ export function WebRtcDiagnosticsOverlay({
   ]);
 
   React.useEffect(() => {
+    if (!open) return;
     void pollPeerDiagnostics();
     const timer = window.setInterval(() => {
       void pollPeerDiagnostics();
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [pollPeerDiagnostics]);
+  }, [open, pollPeerDiagnostics]);
 
   const handleCopyReport = async () => {
     const report = {
@@ -529,7 +550,15 @@ export function WebRtcDiagnosticsOverlay({
               {snapshot.candidatePairInfo}
             </p>
             <p className="mt-0.5 font-mono text-[0.625rem] text-white/60">
-              RTT: {snapshot.rttMs !== null ? `${snapshot.rttMs} ms` : 'Measuring...'}
+              RTT: {snapshot.rttMs !== null ? `${snapshot.rttMs} ms` : 'Measuring...'} • TURN:{' '}
+              <strong
+                className={
+                  snapshot.turnProvider === 'stun-only' ? 'text-amber-300' : 'text-emerald-300'
+                }
+              >
+                {snapshot.turnProvider}
+              </strong>
+              {snapshot.turnReason ? ` (${snapshot.turnReason})` : ''}
             </p>
           </div>
 
@@ -539,8 +568,8 @@ export function WebRtcDiagnosticsOverlay({
               <Volume2 className="h-3 w-3 text-[#D9F99D]" />
             </div>
             <p className="mt-1 font-mono text-[0.65625rem] text-white">
-              RTP RX: <strong className="text-[#D9F99D]">{formatBytes(snapshot.audioBytesReceived)}</strong>{' '}
-              • TX: <strong>{formatBytes(snapshot.audioBytesSent)}</strong>
+              RTP RX: <strong className="text-[#D9F99D]">{formatFileSize(snapshot.audioBytesReceived)}</strong>{' '}
+              • TX: <strong>{formatFileSize(snapshot.audioBytesSent)}</strong>
             </p>
             <p className="mt-0.5 font-mono text-[0.625rem] text-white/60">
               Relay Pkts RX: <strong className="text-[#D9F99D]">{snapshot.relayAudioRxPackets}</strong> • TX:{' '}
@@ -555,8 +584,11 @@ export function WebRtcDiagnosticsOverlay({
               <Video className="h-3 w-3 text-[#A855F7]" />
             </div>
             <p className="mt-1 font-mono text-[0.65625rem] text-white">
-              RTP RX: <strong className="text-[#E9D5FF]">{formatBytes(snapshot.videoBytesReceived)}</strong>{' '}
-              • TX: <strong>{formatBytes(snapshot.videoBytesSent)}</strong>
+              RTP RX: <strong className="text-[#E9D5FF]">{formatFileSize(snapshot.videoBytesReceived)}</strong>{' '}
+              • TX: <strong>{formatFileSize(snapshot.videoBytesSent)}</strong> •{' '}
+              <strong className="text-[#D9F99D]">
+                {snapshot.videoFpsRx || 0}/{snapshot.videoFpsTx || 0} FPS
+              </strong>
             </p>
             <p className="mt-0.5 font-mono text-[0.625rem] text-white/60">
               Frames: {snapshot.videoFramesDecoded + snapshot.relayVideoRxFrames} (Relay TX:{' '}

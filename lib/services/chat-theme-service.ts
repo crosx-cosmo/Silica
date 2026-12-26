@@ -115,7 +115,7 @@ function readStoredTheme(storageKey: string): ChatThemeConfig | null {
   }
 }
 
-export function getConversationChatTheme(conversationId?: string | null): ChatThemeConfig {
+function getConversationChatTheme(conversationId?: string | null): ChatThemeConfig {
   if (conversationId) {
     const convTheme = readStoredTheme(`${STORAGE_PREFIX}conv_${conversationId}`);
     if (convTheme && (convTheme.presetId !== 'default' || convTheme.customImageUrl)) {
@@ -176,7 +176,7 @@ export function resetChatThemeConfig(conversationId?: string | null, resetGlobal
   }
 }
 
-export function subscribeChatThemeChanges(callback: () => void): () => void {
+function subscribeChatThemeChanges(callback: () => void): () => void {
   themeListeners.add(callback);
   return () => {
     themeListeners.delete(callback);

@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { checkRateLimitRedis } from '@/lib/redis/upstash';
 
+export const dynamic = 'force-dynamic';
+export const runtime = 'nodejs';
+
 const DEFAULT_TEST_SECRET_KEY = '1x0000000000000000000000000000000AA';
 const MAX_VERIFICATION_TOKEN_LENGTH = 2048;
 
@@ -37,7 +40,7 @@ export async function POST(req: NextRequest) {
     const isUsingRealSiteKey =
       Boolean(configuredSiteKey) && configuredSiteKey !== '1x00000000000000000000AA';
 
-    if (!configuredSecret && isUsingRealSiteKey) {
+    if (!configuredSecret && (isUsingRealSiteKey || process.env.NODE_ENV === 'production')) {
       return NextResponse.json(
         {
           success: false,

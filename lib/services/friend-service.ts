@@ -52,7 +52,7 @@ export interface FriendshipsSnapshot {
   relationByUserId: Record<string, FriendshipRelationState>;
 }
 
-export function buildFriendshipDocId(uid1: string, uid2: string): string {
+function buildFriendshipDocId(uid1: string, uid2: string): string {
   const [a, b] = getSortedParticipants(uid1, uid2);
   return `fr_${a}_${b}`;
 }

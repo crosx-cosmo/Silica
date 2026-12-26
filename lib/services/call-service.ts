@@ -91,12 +91,28 @@ export const RTC_ICE_SERVERS: RTCIceServer[] = [
   },
 ];
 
+export interface TurnDiagnosticsInfo {
+  provider: string;
+  hasTurnServer: boolean;
+  reason?: string;
+}
+
 let cachedTurnServers: RTCIceServer[] | null = null;
 let cachedTurnExpiresAtMs = 0;
+let lastTurnDiagnostics: TurnDiagnosticsInfo = {
+  provider: 'pending',
+  hasTurnServer: false,
+};
+
+export function getLastTurnDiagnostics(): TurnDiagnosticsInfo {
+  return lastTurnDiagnostics;
+}
 
 /**
  * Fetches short-lived TURN credentials from `/api/turn-credentials` authenticated
- * with the current user's Firebase ID token.
+ * with the current user's Firebase ID token. Only caches for ~1 hour when real TURN
+ * servers are returned; `stun-only` responses expire after 15 seconds so newly
+ * configured TURN secrets take effect immediately.
  */
 export async function fetchAuthenticatedTurnIceServers(): Promise<RTCIceServer[]> {
   if (typeof window === 'undefined') return RTC_ICE_SERVERS;
@@ -111,19 +127,47 @@ export async function fetchAuthenticatedTurnIceServers(): Promise<RTCIceServer[]
       headers,
       cache: 'no-store',
     });
-    if (!res.ok) return RTC_ICE_SERVERS;
+    if (!res.ok) {
+      lastTurnDiagnostics = {
+        provider: 'stun-only',
+        hasTurnServer: false,
+        reason: `turn-api-http-${res.status}`,
+      };
+      return RTC_ICE_SERVERS;
+    }
     const data = (await res.json()) as {
       iceServers?: RTCIceServer[];
       ttl?: number;
+      provider?: string;
+      hasTurnServer?: boolean;
+      reason?: string;
+    };
+    const hasTurn =
+      Boolean(data.hasTurnServer) ||
+      Boolean(
+        data.iceServers?.some((s) =>
+          (Array.isArray(s.urls) ? s.urls : [s.urls]).some((u) => /^turns?:/i.test(String(u)))
+        )
+      );
+    lastTurnDiagnostics = {
+      provider: data.provider || (hasTurn ? 'turn' : 'stun-only'),
+      hasTurnServer: hasTurn,
+      reason: data.reason,
     };
     if (Array.isArray(data.iceServers) && data.iceServers.length > 0) {
       cachedTurnServers = data.iceServers;
-      const ttlMs = Math.max(60_000, ((data.ttl || 3600) - 60) * 1000);
+      const ttlMs = hasTurn
+        ? Math.max(60_000, ((data.ttl || 3600) - 60) * 1000)
+        : 15_000;
       cachedTurnExpiresAtMs = now + ttlMs;
       return data.iceServers;
     }
   } catch {
-    // Fallback to STUN servers if offline
+    lastTurnDiagnostics = {
+      provider: 'stun-only',
+      hasTurnServer: false,
+      reason: 'turn-fetch-error',
+    };
   }
   return RTC_ICE_SERVERS;
 }
@@ -144,7 +188,6 @@ function isRelayShardDocId(docId: string): boolean {
 }
 
 let sharedCallAudioCtx: AudioContext | null = null;
-let keepAliveOscillator: OscillatorNode | null = null;
 let sharedVoiceMasterInputNode: AudioNode | null = null;
 
 /**
@@ -261,8 +304,8 @@ export function enhanceSdpForSmoothMedia(
       if (opusPts.has(pt)) {
         touchedFmtp.add(pt);
         let nextLine = line;
-        nextLine = upsertFmtpParam(nextLine, 'minptime', '20');
-        nextLine = upsertFmtpParam(nextLine, 'ptime', '20');
+        // RFC 7587: minptime belongs in fmtp; omit invalid fmtp `ptime` attribute
+        nextLine = upsertFmtpParam(nextLine, 'minptime', '10');
         nextLine = upsertFmtpParam(nextLine, 'useinbandfec', '1');
         nextLine = upsertFmtpParam(nextLine, 'usedtx', '1');
         nextLine = upsertFmtpParam(nextLine, 'cbr', '0');
@@ -275,11 +318,11 @@ export function enhanceSdpForSmoothMedia(
       }
       if (videoPts.has(pt)) {
         touchedFmtp.add(pt);
-        // Fast ramp-up bitrate hints so calls look sharp immediately without starving weak links
+        // Fast ramp-up bitrate hints so 50-60fps HD starts crisp immediately without stalling
         let nextLine = line;
-        nextLine = upsertFmtpParam(nextLine, 'x-google-min-bitrate', '250');
-        nextLine = upsertFmtpParam(nextLine, 'x-google-start-bitrate', '1200');
-        nextLine = upsertFmtpParam(nextLine, 'x-google-max-bitrate', '3200');
+        nextLine = upsertFmtpParam(nextLine, 'x-google-min-bitrate', '350');
+        nextLine = upsertFmtpParam(nextLine, 'x-google-start-bitrate', '1800');
+        nextLine = upsertFmtpParam(nextLine, 'x-google-max-bitrate', '4000');
         return nextLine;
       }
       return line;
@@ -292,14 +335,14 @@ export function enhanceSdpForSmoothMedia(
       const opusRtpmap = line.match(/^a=rtpmap:(\d+)\s+opus\/48000/i);
       if (opusRtpmap && !touchedFmtp.has(opusRtpmap[1])) {
         finalLines.push(
-          `a=fmtp:${opusRtpmap[1]} minptime=20;ptime=20;useinbandfec=1;usedtx=1;cbr=0;stereo=0;sprop-stereo=0;maxaveragebitrate=${maxAudioBitrate};maxplaybackrate=48000;sprop-maxcapturerate=48000`
+          `a=fmtp:${opusRtpmap[1]} minptime=10;useinbandfec=1;usedtx=1;cbr=0;stereo=0;sprop-stereo=0;maxaveragebitrate=${maxAudioBitrate};maxplaybackrate=48000;sprop-maxcapturerate=48000`
         );
         continue;
       }
       const videoRtpmap = line.match(/^a=rtpmap:(\d+)\s+(h264|vp8|vp9|av1)\/90000/i);
       if (videoRtpmap && !touchedFmtp.has(videoRtpmap[1])) {
         finalLines.push(
-          `a=fmtp:${videoRtpmap[1]} x-google-min-bitrate=250;x-google-start-bitrate=1200;x-google-max-bitrate=3200`
+          `a=fmtp:${videoRtpmap[1]} x-google-min-bitrate=350;x-google-start-bitrate=1800;x-google-max-bitrate=4000`
         );
       }
     }
@@ -403,59 +446,53 @@ export function applyAdaptiveSenderParameters(params: {
 
       if (kind === 'audio') {
         enc.maxBitrate =
-          tier === 'low' ? 24_000 : tier === 'good' ? 36_000 : 48_000;
+          tier === 'low' ? 24_000 : tier === 'good' ? 40_000 : 48_000;
         enc.priority = 'high';
         enc.networkPriority = 'high';
       } else if (kind === 'video') {
-        const sourceFps =
-          typeof track?.getSettings === 'function'
-            ? Number(track.getSettings().frameRate || 0)
-            : 0;
-        const supports60 = sourceFps >= 45;
         enc.priority = 'medium';
         enc.networkPriority = 'medium';
-        enc.scalabilityMode = 'L1T3';
+        // Avoid forcing L1T3 temporal SVC: many mobile H.264/VP8 hardware encoders drop to
+        // software encoding (~18-22fps) when scalabilityMode is requested.
+        if ('scalabilityMode' in enc) {
+          delete enc.scalabilityMode;
+        }
 
         if (isScreenSharing) {
           p.degradationPreference = 'maintain-resolution';
           if (tier === 'low') {
-            enc.maxBitrate = 520_000;
+            enc.maxBitrate = 900_000;
             enc.scaleResolutionDownBy = 1.25;
-            enc.maxFramerate = 15;
+            enc.maxFramerate = 30;
           } else if (tier === 'good') {
-            enc.maxBitrate = 1_400_000;
+            enc.maxBitrate = 2_200_000;
             enc.scaleResolutionDownBy = 1.0;
-            enc.maxFramerate = 24;
+            enc.maxFramerate = 50;
           } else {
-            enc.maxBitrate = 3_000_000;
+            enc.maxBitrate = 3_800_000;
             enc.scaleResolutionDownBy = 1.0;
-            enc.maxFramerate = supports60 ? 60 : 30;
+            enc.maxFramerate = 60;
           }
         } else {
+          // Drop resolution on weak networks instead of crushing frame rate to 20fps.
           p.degradationPreference = 'maintain-framerate';
           if (tier === 'low') {
-            enc.maxBitrate = 340_000;
+            enc.maxBitrate = 650_000;
             enc.scaleResolutionDownBy = 1.5;
-            enc.maxFramerate = 20;
-          } else if (tier === 'good') {
-            enc.maxBitrate = 1_050_000;
-            enc.scaleResolutionDownBy = 1.15;
             enc.maxFramerate = 30;
-          } else {
-            enc.maxBitrate = 2_400_000;
+          } else if (tier === 'good') {
+            enc.maxBitrate = 1_800_000;
             enc.scaleResolutionDownBy = 1.0;
-            enc.maxFramerate = supports60 ? 60 : 30;
+            enc.maxFramerate = 50;
+          } else {
+            enc.maxBitrate = 3_200_000;
+            enc.scaleResolutionDownBy = 1.0;
+            enc.maxFramerate = 60;
           }
         }
       }
 
-      void sender.setParameters(p).catch(() => {
-        // Fallback: retry cleanly without scalabilityMode if browser/codec rejects L1T3
-        if (kind === 'video' && 'scalabilityMode' in enc) {
-          delete enc.scalabilityMode;
-          void sender.setParameters(p).catch(() => {});
-        }
-      });
+      void sender.setParameters(p).catch(() => {});
     } catch {
       // Ignore if browser rejects parameter mutation during negotiation
     }
@@ -470,8 +507,8 @@ export function applyAdaptiveReceiverJitterBuffer(
   pc: RTCPeerConnection,
   tier: CallNetworkQualityTier
 ): void {
-  const audioDelaySec = tier === 'low' ? 0.18 : tier === 'good' ? 0.1 : 0.04;
-  const videoDelaySec = tier === 'low' ? 0.22 : tier === 'good' ? 0.13 : 0.06;
+  const audioDelaySec = tier === 'low' ? 0.14 : tier === 'good' ? 0.07 : 0.03;
+  const videoDelaySec = tier === 'low' ? 0.16 : tier === 'good' ? 0.09 : 0.04;
 
   for (const receiver of pc.getReceivers()) {
     const kind = receiver.track?.kind;
@@ -525,17 +562,6 @@ export function unlockCallAudioOutput(): AudioContext | null {
     source.connect(sharedCallAudioCtx.destination);
     source.start(0);
 
-    if (!keepAliveOscillator) {
-      const osc = sharedCallAudioCtx.createOscillator();
-      const gain = sharedCallAudioCtx.createGain();
-      gain.gain.value = 0.00001;
-      osc.frequency.value = 1;
-      osc.connect(gain);
-      gain.connect(sharedCallAudioCtx.destination);
-      osc.start();
-      keepAliveOscillator = osc;
-    }
-
     return sharedCallAudioCtx;
   } catch {
     return null;
@@ -553,15 +579,6 @@ export function getSharedCallAudioContext(): AudioContext | null {
 }
 
 export function releaseCallAudioOutput(): void {
-  if (keepAliveOscillator) {
-    try {
-      keepAliveOscillator.stop();
-      keepAliveOscillator.disconnect();
-    } catch {
-      // Ignore already-stopped oscillator
-    }
-    keepAliveOscillator = null;
-  }
   if (sharedVoiceMasterInputNode) {
     try {
       sharedVoiceMasterInputNode.disconnect();
@@ -650,6 +667,18 @@ function mapCallSessionDoc(
   };
 }
 
+function sanitizeCallAvatarUrl(avatar?: string | null): string {
+  const rawAvatar = sanitizeSafeMediaUrl(avatar) || '';
+  if (!rawAvatar) return '';
+  if (rawAvatar.startsWith('data:image/')) {
+    return rawAvatar.length <= 60_000 ? rawAvatar : '';
+  }
+  if (rawAvatar.startsWith('data:')) {
+    return '';
+  }
+  return rawAvatar.length <= 2048 ? rawAvatar : '';
+}
+
 /**
  * Zero-Delay Real-Time Pre-Ring:
  * Immediately writes `/calls/{callId}` with `status: 'ringing'` the exact millisecond
@@ -668,11 +697,7 @@ export async function preRingOutgoingCallSession(params: {
   const callId = buildCallDocId(params.conversationId);
   const callRef = doc(db, 'calls', callId);
 
-  const rawAvatar = sanitizeSafeMediaUrl(params.callerAvatar) || '';
-  const safeAvatar =
-    rawAvatar.startsWith('data:') && rawAvatar.length > 1800
-      ? ''
-      : rawAvatar.slice(0, 1800);
+  const safeAvatar = sanitizeCallAvatarUrl(params.callerAvatar);
 
   try {
     await setDoc(callRef, {
@@ -749,11 +774,7 @@ export async function initiateOutgoingCallSession(params: {
     return { callId };
   } catch {
     // Fallback if preRing document hadn't been created yet
-    const rawAvatar = sanitizeSafeMediaUrl(params.callerAvatar) || '';
-    const safeAvatar =
-      rawAvatar.startsWith('data:') && rawAvatar.length > 1800
-        ? ''
-        : rawAvatar.slice(0, 1800);
+    const safeAvatar = sanitizeCallAvatarUrl(params.callerAvatar);
 
     try {
       await setDoc(callRef, {

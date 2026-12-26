@@ -161,19 +161,15 @@ async function getCurrentAuthSession(): Promise<{ uid: string | null; isSuperAdm
  */
 export async function fetchAllUsersForAdmin(): Promise<AdminUserRecord[]> {
   const { uid, isSuperAdmin } = await getCurrentAuthSession();
-  if (!uid) {
+  if (!uid || !isSuperAdmin) {
     return [];
   }
 
-  const profilesQuery = isSuperAdmin
-    ? query(collection(db, 'publicProfiles'), limit(200))
-    : query(collection(db, 'publicProfiles'), where('isDiscoverable', '==', true), limit(200));
+  const profilesQuery = query(collection(db, 'publicProfiles'), limit(200));
 
   const [profilesSnap, presenceSnap] = await Promise.all([
     getDocs(profilesQuery).catch(() => null),
-    isSuperAdmin
-      ? getDocs(query(collection(db, 'presence'), limit(200))).catch(() => null)
-      : Promise.resolve(null),
+    getDocs(query(collection(db, 'presence'), limit(200))).catch(() => null),
   ]);
 
   if (!profilesSnap) {

@@ -1,24 +1,19 @@
 /**
  * Validation utilities for authentication fields and profile inputs.
- * Strictly aligned with database constraints and security requirements.
+ * Strictly aligned with Firestore security rule constraints.
  */
 
 export function isValidEmail(email: string): boolean {
   if (!email || typeof email !== 'string') return false;
-  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-  return emailRegex.test(email.trim());
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
 }
 
 /**
- * Username must be:
- * - 3 to 30 characters
- * - Lowercase alphanumeric, underscores, or dots
- * - Matches PostgreSQL constraint: ^[a-z0-9_.]{3,30}$
+ * Username must be 3-30 chars: lowercase alphanumeric, underscores, or dots (^[a-z0-9_.]{3,30}$).
  */
 export function isValidUsername(username: string): boolean {
   if (!username || typeof username !== 'string') return false;
-  const usernameRegex = /^[a-z0-9_.]{3,30}$/;
-  return usernameRegex.test(username.trim().toLowerCase());
+  return /^[a-z0-9_.]{3,30}$/.test(username.trim().toLowerCase());
 }
 
 export function sanitizeUsername(username: string): string {

@@ -19,8 +19,8 @@ import { db, getRtdb } from '@/lib/firebase/client';
 import type { UserStatus } from '@/types/database.types';
 
 // Strict staleness windows to prevent permanent stuck "Active now" green dots
-export const PRESENCE_STALE_MS = 95_000;
-export const RTDB_PRESENCE_STALE_MS = 120_000;
+const PRESENCE_STALE_MS = 95_000;
+const RTDB_PRESENCE_STALE_MS = 120_000;
 
 const VALID_UID_PATTERN = /^[a-zA-Z0-9_\-]{1,128}$/;
 

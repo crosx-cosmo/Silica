@@ -1,7 +1,7 @@
 const DEFAULT_SITE_URL =
   'https://ais-pre-yajavjypntxlkyoged3fhu-972943682516.asia-southeast1.run.app';
 
-export function getSiteUrl(): string {
+function getSiteUrl(): string {
   const raw = (process.env.APP_URL || DEFAULT_SITE_URL).trim();
   try {
     const parsed = new URL(raw);

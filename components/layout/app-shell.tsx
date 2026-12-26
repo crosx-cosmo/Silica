@@ -749,6 +749,31 @@ export function AppShell() {
     friendshipsState.blockedByThemIds,
   ]);
 
+  const resolveCallPeerAvatar = React.useCallback(
+    (call: CallSessionDoc | null): string | null => {
+      if (!call) return null;
+      if (call.callerAvatar) return call.callerAvatar;
+      const conv = conversations.find((c) => c.id === call.conversationId);
+      const callerProfile = (conv?.participant_profiles || []).find(
+        (p) => p.id === call.callerId
+      );
+      return callerProfile?.avatar_url || conv?.avatar_url || null;
+    },
+    [conversations]
+  );
+
+  const resolvedIncomingCall = React.useMemo<CallSessionDoc | null>(() => {
+    if (!incomingCall) return null;
+    const avatar = resolveCallPeerAvatar(incomingCall);
+    if (!avatar || avatar === incomingCall.callerAvatar) return incomingCall;
+    return { ...incomingCall, callerAvatar: avatar };
+  }, [incomingCall, resolveCallPeerAvatar]);
+
+  const resolvedAcceptedCallAvatar = React.useMemo(
+    () => resolveCallPeerAvatar(acceptedIncomingCall),
+    [acceptedIncomingCall, resolveCallPeerAvatar]
+  );
+
   const activeConversations = React.useMemo(
     () => conversations.filter((c) => !c.is_archived),
     [conversations]
@@ -2194,7 +2219,7 @@ export function AppShell() {
 
       {/* Real-Time Incoming Audio / Video Call Banner */}
       <IncomingCallBanner
-        incomingCall={incomingCall}
+        incomingCall={resolvedIncomingCall}
         onAccept={(call) => {
           setIncomingCall(null);
           setAcceptedIncomingCall(call);
@@ -2217,7 +2242,7 @@ export function AppShell() {
           role="receiver"
           conversationId={acceptedIncomingCall.conversationId}
           title={acceptedIncomingCall.callerName}
-          avatarUrl={acceptedIncomingCall.callerAvatar || null}
+          avatarUrl={resolvedAcceptedCallAvatar}
           isRecipientOnline
           currentUserId={user.id}
           currentUserName={profile?.display_name || user.displayName || 'Silica User'}

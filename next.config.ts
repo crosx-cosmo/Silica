@@ -104,6 +104,27 @@ const nextConfig: NextConfig = {
             key: 'Permissions-Policy',
             value: 'camera=(self), microphone=(self), geolocation=(), payment=(), usb=()',
           },
+          {
+            key: 'Content-Security-Policy',
+            value: [
+              "default-src 'self'",
+              process.env.NODE_ENV === 'production'
+                ? "script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com https://apis.google.com https://www.gstatic.com"
+                : "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://challenges.cloudflare.com https://apis.google.com https://www.gstatic.com",
+              "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+              "img-src 'self' data: blob: https:",
+              "font-src 'self' data: https://fonts.gstatic.com",
+              "media-src 'self' data: blob: https:",
+              "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com https://*.firebasedatabase.app wss://*.firebasedatabase.app https://*.firebasestorage.app https://*.r2.cloudflarestorage.com https://*.cloudflarestorage.com https://*.r2.dev https://challenges.cloudflare.com https://rtc.live.cloudflare.com https://api.twilio.com https://accounts.google.com",
+              "frame-src 'self' https://challenges.cloudflare.com https://accounts.google.com https://*.firebaseapp.com https://*.google.com",
+              "worker-src 'self' blob:",
+              "object-src 'none'",
+              "base-uri 'self'",
+              "form-action 'self'",
+              "frame-ancestors 'self' https://aistudio.google.com https://*.google.com",
+              ...(process.env.NODE_ENV === 'production' ? ['upgrade-insecure-requests'] : []),
+            ].join('; '),
+          },
         ],
       },
     ];

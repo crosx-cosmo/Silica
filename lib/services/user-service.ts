@@ -1,16 +1,11 @@
 /**
- * User Service — Firestore Public Profile Discovery, Shared TTL Cache & Handle Registry
- * Queries non-PII /publicProfiles with strict isDiscoverable == true filter.
+ * User Service — Firestore Public Profile Lookup, Shared TTL Cache & Handle Registry
+ * Resolves profiles strictly via exact UID or exact /usernames/{handle} lookup.
  */
 
 import {
-  collection,
   doc,
   getDoc,
-  getDocs,
-  limit,
-  query,
-  where,
   type Timestamp,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '@/lib/firebase/client';
@@ -173,34 +168,6 @@ export async function searchUsers(
         }
       } catch {
         // Fallback to exact discoverable usernameLower lookup below
-      }
-    }
-
-    // 3. Exact match against discoverable profiles strictly by usernameLower
-    if (matched.length === 0 && /^[a-z0-9_.]{3,30}$/.test(clean)) {
-      const profilesRef = collection(db, 'publicProfiles');
-      const byUsernameSnap = await getDocs(
-        query(
-          profilesRef,
-          where('isDiscoverable', '==', true),
-          where('usernameLower', '==', clean),
-          limit(maxResults)
-        )
-      ).catch(() => null);
-
-      if (byUsernameSnap) {
-        byUsernameSnap.forEach((docSnap) => {
-          if (currentUserId && docSnap.id === currentUserId) return;
-          if (seenIds.has(docSnap.id)) return;
-          const data = docSnap.data() as Record<string, unknown>;
-          const uname = String(data.usernameLower || data.username || '')
-            .trim()
-            .toLowerCase();
-          if (uname === clean) {
-            matched.push(mapPublicProfileDoc(docSnap.id, data));
-            seenIds.add(docSnap.id);
-          }
-        });
       }
     }
 

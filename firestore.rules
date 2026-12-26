@@ -128,7 +128,7 @@ service cloud.firestore {
       allow get: if isSignedIn()
         && isValidId(userId)
         && (isOwner(userId) || isAdmin() || resource == null || existing().isDiscoverable == true);
-      allow list: if isSignedIn() && (existing().isDiscoverable == true || isAdmin());
+      allow list: if isAdmin();
       allow create: if isSignedIn()
         && isValidId(userId)
         && isOwner(userId)

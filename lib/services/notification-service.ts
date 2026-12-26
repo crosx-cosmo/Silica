@@ -68,7 +68,7 @@ let swRegistrationPromise: Promise<ServiceWorkerRegistration | null> | null = nu
 let autoPermissionBound = false;
 const notificationSelectCallbacks = new Map<string, (conversationId: string) => void>();
 
-export function ensureNotificationServiceWorker(): Promise<ServiceWorkerRegistration | null> {
+function ensureNotificationServiceWorker(): Promise<ServiceWorkerRegistration | null> {
   if (typeof window === 'undefined' || !('serviceWorker' in navigator)) {
     return Promise.resolve(null);
   }

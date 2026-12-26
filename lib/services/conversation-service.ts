@@ -131,7 +131,7 @@ async function resolvePartnerProfile(uid: string): Promise<UserProfile | null> {
 // Prevents race conditions where a parent conversation snapshot arrives before the member sub-doc write completes.
 const localConversationReadMsMap = new Map<string, number>();
 
-export function recordLocalConversationRead(conversationId: string, userId: string, readMs = Date.now()): void {
+function recordLocalConversationRead(conversationId: string, userId: string, readMs = Date.now()): void {
   if (!conversationId || !userId) return;
   const key = `${userId}:${conversationId}`;
   const prev = localConversationReadMsMap.get(key) ?? 0;
@@ -158,7 +158,7 @@ if (typeof window !== 'undefined') {
 
 const LOCAL_DELETED_CHATS_KEY = 'silica_deleted_chats_v1';
 
-export function getLocallyDeletedConversationsMap(userId: string): Record<string, number> {
+function getLocallyDeletedConversationsMap(userId: string): Record<string, number> {
   if (typeof window === 'undefined' || !userId) return {};
   try {
     const raw = window.localStorage.getItem(`${LOCAL_DELETED_CHATS_KEY}_${userId}`);
@@ -170,7 +170,7 @@ export function getLocallyDeletedConversationsMap(userId: string): Record<string
   }
 }
 
-export function setLocallyDeletedConversation(
+function setLocallyDeletedConversation(
   userId: string,
   conversationId: string,
   deletedAtMs: number | null

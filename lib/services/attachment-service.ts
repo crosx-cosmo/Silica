@@ -5,9 +5,9 @@ import {
 } from '@/lib/crypto/e2ee-service';
 import type { MessageAttachment, NewAttachmentPayload } from '@/types/chat.types';
 
-export const MAX_IMAGE_SIZE = 15 * 1024 * 1024;
-export const MAX_VIDEO_SIZE = 100 * 1024 * 1024;
-export const MAX_FILE_SIZE = 25 * 1024 * 1024;
+const MAX_IMAGE_SIZE = 15 * 1024 * 1024;
+const MAX_VIDEO_SIZE = 100 * 1024 * 1024;
+const MAX_FILE_SIZE = 25 * 1024 * 1024;
 
 const DANGEROUS_EXTENSIONS = new Set([
   'exe', 'bat', 'cmd', 'vbs', 'vbe', 'wsf', 'wsh',
@@ -948,7 +948,7 @@ export function formatFileSize(bytes: number): string {
   return `${(bytes / Math.pow(1024, i)).toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
 }
 
-export function getSupportedAudioMimeType(): string {
+function getSupportedAudioMimeType(): string {
   if (typeof window === 'undefined' || !window.MediaRecorder) return '';
   const types = [
     'audio/webm;codecs=opus',

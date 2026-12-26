@@ -76,6 +76,22 @@ function getGradientIndex(text?: string): number {
   return Math.abs(hash) % avatarGradients.length;
 }
 
+const NEXT_IMAGE_ALLOWED_HOSTS = new Set([
+  'picsum.photos',
+  'lh3.googleusercontent.com',
+]);
+
+function shouldUsePlainImg(src: string): boolean {
+  if (src.startsWith('data:image/') || src.startsWith('blob:')) return true;
+  if (src.startsWith('/')) return false;
+  try {
+    const parsed = new URL(src);
+    return !NEXT_IMAGE_ALLOWED_HOSTS.has(parsed.hostname.toLowerCase());
+  } catch {
+    return true;
+  }
+}
+
 export const Avatar = React.memo(function Avatar({
   src,
   alt = 'Avatar',
@@ -93,17 +109,15 @@ export const Avatar = React.memo(function Avatar({
   const initials = getInitials(fallbackText || alt);
   const gradient = avatarGradients[getGradientIndex(fallbackText || alt)];
   const px = sizePixels[size];
-  const isDataOrBlobUrl = Boolean(
-    src && (src.startsWith('data:image/') || src.startsWith('blob:'))
-  );
+  const usePlainImg = Boolean(src && shouldUsePlainImg(src));
 
-  const innerClassName = `relative flex h-full w-full aspect-square shrink-0 items-center justify-center overflow-hidden rounded-full ring-2 ring-violet-500/20 font-medium text-white shadow-xs ${sizeClasses[size]} ${
+  const innerClassName = `relative flex h-full w-full aspect-square shrink-0 items-center justify-center overflow-hidden rounded-full ring-2 ring-violet-500/20 font-medium text-white shadow-xs ${
     !src || imageError ? `bg-gradient-to-br ${gradient}` : 'bg-zinc-200 dark:bg-zinc-800'
   }`;
 
   const innerContent =
     src && !imageError ? (
-      isDataOrBlobUrl ? (
+      usePlainImg ? (
         // eslint-disable-next-line @next/next/no-img-element
         <img
           src={src}
